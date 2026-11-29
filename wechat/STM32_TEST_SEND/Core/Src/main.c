@@ -288,9 +288,9 @@ static const uint8_t gpsDaysInMonth[12] =   /* 平年每月天数（闰�?2 月
 
 static GpsFix_t     gpsFix;
 static uint8_t      gpsFixValid = 0;   /* 最近一�?GGA 是否有效定位 */
-static uint8_t      gpsPowerState = 0; /* 当前 PB15 状态：1=上电搜星, 0=断电
+static volatile uint8_t gpsPowerState = 0; /* 当前 PB15 状态：1=上电搜星, 0=断电
                                         * （断电诊断用：断电时不该有串口数据） */
-static uint32_t     gpsRxCount = 0;    /* 收到的字节数（诊断用�?*/
+static volatile uint32_t gpsRxCount = 0;    /* 收到的字节数（诊断用�?*/
 static uint32_t     gpsFixTick = 0;    /* 最近一次拿到有效定位的时刻（HAL_GetTick�?*/
 static uint8_t      gpsPrintEn = 0;    /* GPS 打印总开关（1=打印, 0=静默�?
                                         * 默认 0：正常启�?运行不打任何 GPS 日志�?
@@ -385,6 +385,7 @@ static void    gpsPreSearch(void);                /* 提前搜星（到点前必
 static void    openRxWindow3000(void);    /* 开 3 秒接收窗口并解析（可重复调用�?*/
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart);
 static void gpsPowerOn(void);               /* GPS 唤醒：PB1(WAKE_UP) 置高 �?Full on */
+static void gpsUartOff(void);
 static void gpsPowerOff(void);              /* GPS 休眠：PB1(WAKE_UP) 置低 �?Standby */
 static uint16_t ADC1_Read(void);            /* ADC1 单次读取�?2 位） */
 static uint8_t  GetBatteryPercent(void);    /* ADC �?�?电池电压 �?电量百分�?*/
@@ -624,6 +625,7 @@ static void loraTx(const char *msg)
   while (rf_get_transmit_flag() == RADIO_FLAG_IDLE) {
     if ((uint32_t)(HAL_GetTick() - start) >= 5000u) Safety_Reset(RESET_TX);
     wdg_feed();
+    if (gpsPowerState) gpsTask(); /* Keep receiving NMEA during LoRa TX. */
   }
   rf_set_transmit_flag(RADIO_FLAG_IDLE);
   Safety_Begin(STAGE_MAIN, 15000u);
@@ -3159,86 +3161,67 @@ int main(void)
     HAL_Delay(100);
 #endif /* production loop off */
 
-    /* ==== TX burst test mode: countdown 5s -> 5 sync frames, 2s apart,
-     * NO rx windows -> deep sleep 24h -> wake and repeat the burst ==== */
+    /* ==== TEST_SEND v3-88: 开机倒计时 5s -> LoRa 初始化 -> GPS 上电 ->
+     * GPS 常供电持续搜星，每 6 秒上报一次定位（类型 5 = MSG_TYPE_UP_GPS：
+     * 5|设备名|lat,lng|轮次|计数|；未定位时坐标段为 0.0,0.0|串口字节数）。
+     * 永久循环，不休眠不进接收窗口 ==== */
     {
-      char     tx_msg[TX_LEN];
-      int      n, i;
+      int      i;
+      uint32_t cycle = 0;
+      uint32_t rxReported = 0;
 
-      Safety_Begin(STAGE_MAIN, 15000u);
-      gpsPowerOff();                       /* GPS never used here: force off */
+      strncpy(deviceName, "v3-88", sizeof(deviceName) - 1u);
+      deviceName[sizeof(deviceName) - 1u] = '\0';   /* 测试机固定设备名（不落盘） */
+      printf("[TEST] device=%s\r\n", deviceName);
+
+      gpsPowerOff();                    /* 先归零再上电，保证 GPS 冷启动计时 */
       cachedBatteryPercent = GetBatteryPercent();
 
-      for (i = 5; i > 0; i--) {
+      for (i = 5; i > 0; i--) {         /* 开机倒计时 5 秒 */
         printf("[TEST] countdown %d\r\n", i);
         wdg_feed();
         HAL_Delay(1000);
       }
 
-      loraInitFirstTime();
+      loraInitFirstTime();              /* LoRa 上电初始化 */
+      gpsPowerOn();                     /* GPS 上电并保持常供电 */
+      printf("[TEST] ready: LoRa on, GPS on, report type5 every 6s\r\n");
 
-      /* field 3 = full Unix timestamp (production uses day-seconds, but in
-       * test mode the device is unsynced and that decays to boot counter).
-       * GPS satellite sync (gpsTrySyncFromSat during the GPS window) makes
-       * this real from cycle 2 onward; cycle 1 reports boot seconds. */
-      for (n = 1; n <= 5; n++) {
-        txCountNext();
-#if TX_COUNT_ENABLE
-        snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|%lu",
-                 MSG_TYPE_TIME, deviceName,
-                 (unsigned long)getCurrentTimestamp(),
-                 cachedBatteryPercent, (unsigned long)tx_count);
-#else
-        snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|",
-                 MSG_TYPE_TIME, deviceName,
-                 (unsigned long)getCurrentTimestamp(),
-                 cachedBatteryPercent);
-#endif
-        loraTx(tx_msg);
-        printf("[TEST] #%d tx -> \"%s\"\r\n", n, tx_msg);
-        if (n < 5)
-          HAL_Delay(3000);
-      }
+      while (1) {
+        uint32_t t0 = HAL_GetTick();
+        uint32_t lastPbSample = t0;
+        uint32_t rxTotal, rxBytes;
+        uint8_t  pbHi = 0, pbLo = 0;
 
-      gpsPowerOff();
-      printf("[TEST] 5 frames done, LoRa deep sleep, 5s gap\r\n");
-      rf_deepsleep();
-      loraInitialized = 0;
-      enterStopUntil(getCurrentTimestamp() + 5u);   /* all asleep for 5s */
-      SystemClock_Config();
-
-      /* GPS on for a fixed 20s search window: report the current fix
-       * (or "0.0,0.0" when no fix) every 10s. LoRa chip is in deep sleep
-       * after the 5s gap -> re-init before the first report. Stage GPS
-       * (45s) instead of MAIN(15s): Safety_Feed enforces deadlines even
-       * with IWDG disabled, MAIN would reset the MCU mid-window. */
-      printf("[TEST] GPS on 20s\r\n");
-      gpsPowerOn();
-      Safety_Begin(STAGE_GPS, 45000u);
-      loraInitFirstTime();
-      for (i = 0; i < 20; i++) {
+        cycle++;
+        Safety_Begin(STAGE_MAIN, 15000u);
         wdg_feed();
-        gpsTask();                      /* drain NMEA ring -> gpsFix */
-        if (i == 9 || i == 19) {
-          sendGpsPositionMessage(gpsFixFresh(), 1,
-                                 (uint32_t)(i + 1), gpsRxCount);
-          printf("[TEST] GPS report @%ds\r\n", i + 1);
-        }
-        HAL_Delay(1000);
-      }
-      gpsPowerOff();
+        gpsTask();                      /* NMEA 环形缓冲 -> gpsFix */
+        /* 无论是否定位成功都上报；类型 5（useGpsType=0 -> MSG_TYPE_UP_GPS） */
+        /* Snapshot the previous reporting interval; ISR keeps counting. */
+        rxTotal = gpsRxCount;
+        rxBytes = rxTotal - rxReported;
+        rxReported = rxTotal;
+        sendGpsPositionMessage(gpsFixFresh(), 0, cycle, rxBytes);
+        printf("[TEST] GPS report #%lu bytes=%lu total=%lu\r\n",
+               (unsigned long)cycle, (unsigned long)rxBytes, (unsigned long)rxTotal);
 
-      /* chip is in STB3 after the last report: deep-sleep it before the
-       * 120s STOP, otherwise it burns ~30mA all night. NOTE: STANDBY was
-       * tried and measured WORSE than STOP (GPIO-freeze beats analog-input
-       * when external floating nets - GPS power-switch base - leak); STOP
-       * is the final choice for this board. */
-      printf("[TEST] GPS off, LoRa deep sleep, STOP 120s\r\n");
-      rf_deepsleep();
-      loraInitialized = 0;
-      enterStopUntil(getCurrentTimestamp() + 120u);
-      SystemClock_Config();
-      /* loop back: next burst after the 120s STOP */
+        while (HAL_GetTick() - t0 < 6000u) {    /* 周期补足到 6 秒 */
+          Safety_Begin(STAGE_MAIN, 15000u);
+          wdg_feed();
+          gpsTask();                    /* 等待期间持续解析定位 */
+          if ((uint32_t)(HAL_GetTick() - lastPbSample) >= 1000u) {
+            lastPbSample = HAL_GetTick();
+            if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_11)) pbHi++; else pbLo++;
+          }
+          HAL_Delay(10); /* Drain the 512-byte ring well before it fills. */
+        }
+        /* PB11 电平诊断（绕过 UART 直接读引脚）：
+         *   hi 多且常夹 lo 跳变 = 模块通电且 TX 在吐数（查波特率/帧格式）
+         *   恒 lo             = 模块没供电或 TX 网络断
+         *   恒 hi             = TX 有电平但无数据跳变（模块通电但没吐 NMEA） */
+        printf("[TEST] PB11 diag: hi=%u lo=%u\r\n", (unsigned)pbHi, (unsigned)pbLo);
+      }
     }
 
     /* USER CODE END 3 */
@@ -3320,6 +3303,11 @@ static void MX_USART1_UART_Init(void)
   */
 static void MX_USART3_UART_Init(void)
 {
+  /* HAL MSP init runs only for a RESET handle: restore the clock explicitly. */
+  HAL_NVIC_DisableIRQ(USART3_IRQn);
+  __HAL_RCC_USART3_CLK_ENABLE();
+  if (huart3.Instance == USART3 &&
+      HAL_UART_AbortReceive(&huart3) != HAL_OK) Safety_Reset(RESET_INIT);
   /* USER CODE BEGIN USART3_Init 0 */
 
   /* USER CODE END USART3_Init 0 */
@@ -3342,11 +3330,15 @@ static void MX_USART3_UART_Init(void)
   /* USER CODE BEGIN USART3_Init 2 */
 
   HAL_NVIC_SetPriority(USART3_IRQn, 2, 0);
-  HAL_NVIC_EnableIRQ(USART3_IRQn);
-
-  /* 开�?GPS 逐字节中断接�?*/
-  HAL_UART_Receive_IT(&huart3, (uint8_t *)&gpsByte, 1);
-
+  if (gpsPowerState) {
+    __HAL_UART_CLEAR_OREFLAG(&huart3);
+    if (HAL_UART_Receive_IT(&huart3, (uint8_t *)&gpsByte, 1) != HAL_OK)
+      Safety_Reset(RESET_INIT);
+    HAL_NVIC_ClearPendingIRQ(USART3_IRQn);
+    HAL_NVIC_EnableIRQ(USART3_IRQn);
+  } else {
+    gpsUartOff();
+  }
   /* USER CODE END USART3_Init 2 */
 }
 
@@ -3367,8 +3359,8 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
-  /* PB15 = GPS 电源开关：推挽输出，默认高电平 = GPS 断电（极�? �?上电）�?
-   * 搜星�?gpsPowerOn() 拉低上电，搜�?gpsPowerOff() 拉高断电 */
+  /* PB15 = GPS 电源开关：推挽输出，默认高电平 = GPS 断电（极性：低=上电，与 ONLY_SEND 一致）。
+   * gpsPowerOn() 拉低上电，gpsPowerOff() 拉高断电 */
   HAL_GPIO_WritePin(GPS_PWR_GPIO_Port, GPS_PWR_Pin, GPIO_PIN_SET);
   GPIO_InitStruct.Pin   = GPS_PWR_Pin;
   GPIO_InitStruct.Mode  = GPIO_MODE_OUTPUT_PP;
@@ -3594,15 +3586,15 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
  */
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
-  if (huart->Instance == USART3)
+  if (huart->Instance == USART3 && gpsPowerState)
   {
     uint16_t next = (gpsWr + 1u) % GPS_RING_LEN;
+    gpsRxCount++; /* Count UART bytes even when the parsing ring is full. */
 
     if (next != gpsRd)          /* 环形缓冲未满 */
     {
       gpsRing[gpsWr] = gpsByte;
       gpsWr = next;
-      gpsRxCount++;
     }
 
     HAL_UART_Receive_IT(&huart3, (uint8_t *)&gpsByte, 1);
@@ -3617,7 +3609,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
  */
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
-  if (huart->Instance == USART3)
+  if (huart->Instance == USART3 && gpsPowerState)
   {
     HAL_UART_Receive_IT(&huart3, (uint8_t *)&gpsByte, 1);
   }
@@ -3630,27 +3622,32 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
  *         2) 清掉环形缓冲里可能残留的半截语句，避免解析出�?
  *         3) 每次上电模块时钟域都是冷的，首次定位时间比热启动长，属正�?
  */
+/* Idempotent shutdown: abort RX before gating the clock（与 ONLY_SEND 一致） */
+static void gpsUartOff(void)
+{
+  HAL_NVIC_DisableIRQ(USART3_IRQn);
+  __HAL_RCC_USART3_CLK_ENABLE();
+  if (HAL_UART_AbortReceive(&huart3) != HAL_OK) Safety_Reset(RESET_INIT);
+  __HAL_UART_DISABLE(&huart3);
+  __HAL_UART_CLEAR_OREFLAG(&huart3);
+  HAL_NVIC_ClearPendingIRQ(USART3_IRQn);
+  __HAL_RCC_USART3_CLK_DISABLE();
+}
 static void gpsPowerOn(void)
 {
-  gpsRd = gpsWr;      /* 丢弃残留字节（关中断非必需：ISR 只改 gpsWr�?*/
+  HAL_NVIC_DisableIRQ(USART3_IRQn);
+  gpsRd = gpsWr;      /* 丢弃残留字节 */
   gpsLineLen = 0;
-  gpsRxCount = 0;     /* 本轮重新统计串口数据量，便于观察模块有没有在吐数�?*/
+  gpsRxCount = 0;     /* 本轮重新统计串口数据量，便于观察模块有没有在吐数 */
 
-#if GPS_PWR_CTRL_EN
-  /* 顺序关键：先�?WAKE_UP(PB1) 拉高，再上电 —�?
-   * 若上电瞬�?WAKE_UP 为低，模块会直接�?Standby 而不搜星�?
-   * 两种起始状态都覆盖�?
-   *   - 模块此前被断�?PB15=�?：上电时读到 WAKE_UP=�?�?直接 Full on�?
-   *   - 模块此前�?Standby(PB1=低保�?：拉高即完成唤醒（热启动 ~2 秒） */
-  HAL_GPIO_WritePin(GNSS_WAKE_GPIO_Port, GNSS_WAKE_Pin, GPIO_PIN_SET); /* �?= Full on */
-  HAL_GPIO_WritePin(GPS_PWR_GPIO_Port, GPS_PWR_Pin, GPIO_PIN_RESET);   /* �?= 上电 */
-  HAL_Delay(GPS_PWR_ON_DELAY_MS);
+  /* 顺序关键：先拉 WAKE_UP(PB1) 高再上电——若上电瞬间 WAKE_UP 为低，
+   * 模块会直接进 Standby 而不搜星（PB15 低=通电，与 ONLY_SEND 一致） */
+  HAL_GPIO_WritePin(GNSS_WAKE_GPIO_Port, GNSS_WAKE_Pin, GPIO_PIN_SET); /* 高 = Full on */
+  HAL_GPIO_WritePin(GPS_PWR_GPIO_Port, GPS_PWR_Pin, GPIO_PIN_RESET);   /* 低 = 上电 */
   gpsPowerState = 1;
+  MX_USART3_UART_Init(); /* 每次上电重新初始化并武装接收（修复开机错误风暴卡死接收链） */
+  HAL_Delay(GPS_PWR_ON_DELAY_MS);
   printf("[GPS] Power ON (PB15 low, PB1 Full on)\r\n");
-#else
-  gpsPowerState = 1;   /* 核对阶段：PB15 未驱动，模块由外部电源供�?*/
-  printf("[GPS] search start(check: PB15 undriven, ext power)\r\n");
-#endif
 }
 
 /**
@@ -3660,25 +3657,16 @@ static void gpsPowerOn(void)
  */
 static void gpsPowerOff(void)
 {
-#if GPS_PWR_CTRL_EN
-  HAL_GPIO_WritePin(GPS_PWR_GPIO_Port, GPS_PWR_Pin, GPIO_PIN_SET);     /* �?= 断电 */
-  /* WAKE_UP(PB1) 拉低 �?模块�?Standby(20uA)�?
-   *   - 若模块已断电：低电平被保持，下次上电�?PowerOn 会先拉高�?
-   *   - 若模块仍供电（硬件过渡期常供电）：进�?Standby 低功耗待机，
-   *     RTC 域保持，下次拉高即热启动(~2 �?，比冷启动省大量搜星电流 */
-  HAL_GPIO_WritePin(GNSS_WAKE_GPIO_Port, GNSS_WAKE_Pin, GPIO_PIN_RESET); /* �?= Standby */
-#endif
-
+  /* 先停回调与串口、再撤电（与 ONLY_SEND 一致） */
+  gpsPowerState = 0;
+  gpsUartOff();
+  HAL_GPIO_WritePin(GNSS_WAKE_GPIO_Port, GNSS_WAKE_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPS_PWR_GPIO_Port, GPS_PWR_Pin, GPIO_PIN_SET);
   gpsFixValid = 0;
-  gpsPowerState = 0;   /* 断电后串口数据一律在 gpsTask 里丢�?*/
   gpsRd = gpsWr;
   gpsLineLen = 0;
 
-#if GPS_PWR_CTRL_EN
   printf("[GPS] Power OFF (PB15 high, PB1 Standby)\r\n");
-#else
-  printf("[GPS] search end(check: PB15 undriven, state unchanged)\r\n");
-#endif
 }
 
 /* USER CODE END 4 */
