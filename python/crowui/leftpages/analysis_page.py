@@ -19,7 +19,9 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QPainter, QPen, QBrush, QFont
 
 from crowui import theme
-from crowui.ots_sync import DeviceLogSyncer, SYNC_DONE_CALLBACKS
+from crowui.ots_sync import (DeviceLogSyncer, SYNC_DONE_CALLBACKS,
+                             GROUP_SETTING_KEY, load_ui_setting,
+                             save_ui_setting)
 
 # 分析技能定义：(key, 图标, 标题, 说明)
 SKILLS = [
@@ -33,6 +35,10 @@ SKILLS = [
      '统计近 1~10 天内发生过重启（POR/IWDG/SW/DTU）的设备'),
     ('timesync', '🕐', '对时校验',
      '检查某台设备最近 20 条对时：帧内时间与上报时隙是否正确'),
+    ('broadcast', '📢', '群发指令',
+     '给定位器分时间隔下发 DTU 指令；多行指令逐条发、通道可选全量下发（中继默认不发送）'),
+    ('type8', '🧾', '指令响应查询',
+     '按起止时间查询各设备是否上报过某类 type=8 帧（指令响应核对）'),
     # 后续技能往这里加
 ]
 
@@ -136,6 +142,11 @@ class AnalysisPage(QWidget):
         """当前选中的设备组 → 'V3' 等；'全部' → None"""
         return self.group_combo.currentData()
 
+    def _on_group_changed(self, *_):
+        """用户切换设备组：记住选择，下次启动程序自动恢复"""
+        save_ui_setting(GROUP_SETTING_KEY, self._cur_group())
+        self.refresh_stats()
+
     def _refresh_group_options(self):
         """同步后可能出现新组：只在选项变化时重建，并保留当前选择"""
         groups = self._syncer.device_groups()
@@ -202,7 +213,13 @@ class AnalysisPage(QWidget):
             self.group_combo.addItem(g, g)
         self.group_combo.setFixedHeight(28)
         self.group_combo.setMinimumWidth(78)
-        self.group_combo.currentIndexChanged.connect(self.refresh_stats)
+        # 上次退出时选择过设备组 → 本次启动直接恢复（连接信号前设置，不触发刷新）
+        saved = load_ui_setting(GROUP_SETTING_KEY)
+        if saved is not None:
+            idx = self.group_combo.findData(saved)
+            if idx >= 0:
+                self.group_combo.setCurrentIndex(idx)
+        self.group_combo.currentIndexChanged.connect(self._on_group_changed)
         head.addWidget(self.group_combo)
         head.addSpacing(10)
         head.addWidget(time_lbl)
@@ -518,6 +535,18 @@ class AnalysisPage(QWidget):
         if key == 'timesync':
             from crowui.leftpages.analysis_timesync import TimeSyncDialog
             dlg = TimeSyncDialog(self.api, self.notify, self)
+            dlg.setWindowModality(Qt.WindowModality.NonModal)
+            dlg.show()
+            return
+        if key == 'broadcast':
+            from crowui.leftpages.analysis_broadcast import BroadcastDialog
+            dlg = BroadcastDialog(self.api, self.notify, self)
+            dlg.setWindowModality(Qt.WindowModality.NonModal)
+            dlg.show()
+            return
+        if key == 'type8':
+            from crowui.leftpages.analysis_type8 import Type8Dialog
+            dlg = Type8Dialog(self.api, self.notify, self)
             dlg.setWindowModality(Qt.WindowModality.NonModal)
             dlg.show()
             return

@@ -123,6 +123,7 @@ class WxApi:
         self._hub = _CallbackHub()   # 异步回调派发中心（主线程亲和，随程序存活）
         self._road_cache = None   # getRoadListFromCache 的永久缓存
         self._place_cache = None  # getPlaceListFromCache 的永久缓存
+        self._device_cache = []   # getDeviceList 成功后缓存的设备行（含定位器/中继分类）
 
     # ==================== OTS 基础 ====================
 
@@ -254,7 +255,69 @@ class WxApi:
                 'visible': _visible_str(row.get('visible', '1')),
                 'time': '',
             })
+        self._save_device_cache(rows)
         return rows
+
+    # ==================== 设备列表缓存（对标 data-cache.js deviceCache） ====================
+
+    DEVICE_CACHE_PATH = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        'res', 'local_cache', 'device_list.json')
+
+    @staticmethod
+    def is_relay_row(row):
+        """带阿里云三元组（ProductKey+DeviceName）的是中继，可直连云端下发；
+        其余是定位器（自身无密钥，指令要经中继转发，msg 里带目标 deviceId）"""
+        return bool(str(row.get('ProductKey', '') or '')
+                    and str(row.get('DeviceName', '') or ''))
+
+    def _save_device_cache(self, rows):
+        """getDeviceList(getDeviceTaleAll) 成功后缓存一份：内存 + 本地 JSON。
+        relays/locators 是按 deviceId 分类好的列表，供群发等技能直接取用"""
+        self._device_cache = list(rows)
+        cache = {
+            'saved_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+            'relays': [d.get('deviceId', '') for d in rows
+                       if self.is_relay_row(d)],
+            'locators': [d.get('deviceId', '') for d in rows
+                         if not self.is_relay_row(d)],
+            'devices': rows,
+        }
+        try:
+            os.makedirs(os.path.dirname(self.DEVICE_CACHE_PATH), exist_ok=True)
+            with open(self.DEVICE_CACHE_PATH, 'w', encoding='utf-8') as f:
+                json.dump(cache, f, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
+
+    def cached_devices(self):
+        """最近一次设备列表：内存优先 → 内存为空时回读本地 JSON 缓存文件"""
+        if self._device_cache:
+            return list(self._device_cache)
+        try:
+            with open(self.DEVICE_CACHE_PATH, encoding='utf-8') as f:
+                rows = list(json.load(f).get('devices') or [])
+            self._device_cache = rows
+            return list(rows)
+        except (OSError, ValueError):
+            return []
+
+    def cached_saved_at(self):
+        """设备缓存文件的保存时间（无缓存返回 ''）"""
+        try:
+            with open(self.DEVICE_CACHE_PATH, encoding='utf-8') as f:
+                return str(json.load(f).get('saved_at', '') or '')
+        except (OSError, ValueError):
+            return ''
+
+    def relay_devices(self):
+        """中继（有密钥，可直发）"""
+        return [d for d in self.cached_devices() if self.is_relay_row(d)]
+
+    def locator_devices(self):
+        """定位器（无密钥，需经中继转发）"""
+        return [d for d in self.cached_devices()
+                if not self.is_relay_row(d)]
 
     def getDeviceSyncAll(self, limit=30):
         """对时/状态表 → {deviceId: {rawTime,battery,lorastr,upDateDevice,rssi,snr,ts}}"""

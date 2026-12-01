@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """设备设置/DTU指令页（对标小程序 pages/dtu-cmd 普通设备 + pages/relay-dtu-cmd 中继设备）
 - 布局完全对照：📡目标设备 / 🔄中继转发设备 / ⚡指令内容(time参数+快捷指令) / 发送指令 / 📋发送日志
-- 普通设备快捷指令：上报GPS/上报模式/位置跟踪/获取信息/设备重启/发射功率/GPS测试/配置下发/农场中心
+- 普通设备快捷指令（4行12个，对齐最新小程序）：上报GPS/上报模式/位置跟踪
+  /获取信息/设备重启/发射功率/GPS测试/搜星时间/配置下发
+  /农场中心/设备数量/接收成功率
 - 中继设备快捷指令：工作时间/获取信息/发射功率/开关LORA/重启中继/配置下发/开关Debug
 - 配置下发弹框：普通 ①上报周期②开机时间③GPS工作时间④主周期；中继 ①上报周期②开机时间
 - 发送路径：手动选中继 → 设备自带密钥直发 → 自动查 RSSI 最优至多 2 台中继转发
@@ -265,6 +267,7 @@ class CmdPage(QWidget):
         self._upgps_idx = 0
         self._readinfo_idx = -1
         self._sendmode_val = 0
+        self._searchtime_val = 1       # 搜星时间：下一次点击将发送的 value
         self._relayreboot_val = 0
         self._lorasw_val = 0
         self._debug_val = 0
@@ -416,8 +419,12 @@ class CmdPage(QWidget):
                  self._quick_relay_reboot),
                 ('📡 发射功率', 'txpower', self._quick_txpower),
                 ('🧪 GPS测试', 'test_gps', self._quick_test_gps),
+                (f'🔍 搜星时间({self._searchtime_val})', 'searchtime',
+                 self._quick_searchtime),
                 ('⚙️ 配置下发', 'config', self._quick_config),
                 ('🏠 农场中心', 'c', self._quick_farm_center),
+                ('🔢 设备数量', 'devicecount', self._quick_devicecount),
+                ('📈 接收成功率', 'rxstat', self._quick_rxstat),
             ]
         row = None
         for i, (text, key, handler) in enumerate(defs):
@@ -496,6 +503,22 @@ class CmdPage(QWidget):
 
     def _quick_test_gps(self):
         self._fill_cmd({'cmd': 'test_gps', 'value': 1}, 'test_gps')
+
+    def _quick_searchtime(self):
+        # 每点一次 value +1（1→2→…→10→1），按钮显示下一次将发送的值
+        val = self._searchtime_val
+        self._searchtime_val = 1 if val >= 10 else val + 1
+        self.quick_btns['searchtime'].setText(
+            f'🔍 搜星时间({self._searchtime_val})')
+        self._fill_cmd({'cmd': 'searchtime', 'value': val}, 'searchtime')
+
+    def _quick_devicecount(self):
+        # 设备台数默认填 15，用户在文本框改成实际台数后再点发送
+        self._fill_cmd({'cmd': 'devicecount', 'value': '15'}, 'devicecount')
+
+    def _quick_rxstat(self):
+        # 查询型指令，value 固定 "0"
+        self._fill_cmd({'cmd': 'rxstat', 'value': '0'}, 'rxstat')
 
     def _quick_lorasw(self):
         self._lorasw_val = 1 if self._lorasw_val == 0 else 0
@@ -639,7 +662,7 @@ class CmdPage(QWidget):
                 if obj.get('tm') is not None and Number_gt(obj['tm'], 60):
                     obj['tm'] = 60
                     cmd_text = _json.dumps(obj, ensure_ascii=False)
-                    self._add_log('info', 'tm超限，已自动调整为60')
+                    self._add_log('info', 'tm不能超过60，已自动调整')
                 if 'time' not in obj:
                     obj['time'] = self._time_value()
                     cmd_text = _json.dumps(obj, ensure_ascii=False)

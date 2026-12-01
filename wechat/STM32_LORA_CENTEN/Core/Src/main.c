@@ -239,7 +239,7 @@ typedef struct {
 #define TIME_DICT "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 /* 待执行指令缓存：每个设备最多缓存一�?DTU 下发的指�?*/
-#define PENDING_CMD_MAX_SLOTS 8 // 最多缓�?8 个设备的待执行指�?
+#define PENDING_CMD_MAX_SLOTS 30 // 最多缓存 30 个设备的待执行指令（30*112B=3.4KB，RAM 20KB 余量充足）
 
 typedef struct {
   uint8_t used;      // 该槽位是否被占用
@@ -1305,27 +1305,38 @@ static void cachePendingCommand(const char *deviceId, const char *cmd,
       freeSlot = i;
   }
 
-  /* 未找到已有槽位，使用空闲槽位 */
-  if (freeSlot >= 0) {
-    pendingCmdCache[freeSlot].used = 1;
-    pendingCmdCache[freeSlot].expireTick = expire;
-    pendingCmdCache[freeSlot].hasExpiry = timeMin != 0;
-    pendingCmdCache[freeSlot].generation = ++pendingGeneration;
-    strncpy(pendingCmdCache[freeSlot].deviceId, deviceId,
-            sizeof(pendingCmdCache[freeSlot].deviceId) - 1);
-    pendingCmdCache[freeSlot]
-        .deviceId[sizeof(pendingCmdCache[freeSlot].deviceId) - 1] = '\0';
-    strncpy(pendingCmdCache[freeSlot].cmd, cmd,
-            sizeof(pendingCmdCache[freeSlot].cmd) - 1);
-    pendingCmdCache[freeSlot].cmd[sizeof(pendingCmdCache[freeSlot].cmd) - 1] =
-        '\0';
-    strncpy(pendingCmdCache[freeSlot].val, val,
-            sizeof(pendingCmdCache[freeSlot].val) - 1);
-    pendingCmdCache[freeSlot].val[sizeof(pendingCmdCache[freeSlot].val) - 1] =
-        '\0';
-  } else {
-    printf("[PENDING CMD] full, drop=%s\r\n", deviceId);
+  /* 未找到已有槽位：优先用空闲槽位；全满时按 FIFO 驱逐最早收到的指令
+   * （generation 全局递增，最小 = 接收时间最早），保留最后接收到的 DTU 指令。
+   * 若被驱逐槽位的指令正在 LoRa 发送中，generation 已变化会让发送完成
+   * 处理放弃清除该槽，新指令不受影响。 */
+  if (freeSlot < 0) {
+    int oldest = 0;
+    int j;
+    for (j = 1; j < PENDING_CMD_MAX_SLOTS; j++) {
+      if (pendingCmdCache[j].generation < pendingCmdCache[oldest].generation)
+        oldest = j;
+    }
+    printf("[PENDING CMD] full, evict %s for %s\r\n",
+           pendingCmdCache[oldest].deviceId, deviceId);
+    freeSlot = oldest;
   }
+
+  pendingCmdCache[freeSlot].used = 1;
+  pendingCmdCache[freeSlot].expireTick = expire;
+  pendingCmdCache[freeSlot].hasExpiry = timeMin != 0;
+  pendingCmdCache[freeSlot].generation = ++pendingGeneration;
+  strncpy(pendingCmdCache[freeSlot].deviceId, deviceId,
+          sizeof(pendingCmdCache[freeSlot].deviceId) - 1);
+  pendingCmdCache[freeSlot]
+      .deviceId[sizeof(pendingCmdCache[freeSlot].deviceId) - 1] = '\0';
+  strncpy(pendingCmdCache[freeSlot].cmd, cmd,
+          sizeof(pendingCmdCache[freeSlot].cmd) - 1);
+  pendingCmdCache[freeSlot].cmd[sizeof(pendingCmdCache[freeSlot].cmd) - 1] =
+      '\0';
+  strncpy(pendingCmdCache[freeSlot].val, val,
+          sizeof(pendingCmdCache[freeSlot].val) - 1);
+  pendingCmdCache[freeSlot].val[sizeof(pendingCmdCache[freeSlot].val) - 1] =
+      '\0';
 }
 
 /**

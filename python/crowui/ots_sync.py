@@ -20,6 +20,40 @@ _OTS_PAGE = 1000      # OTS get_range 每页条数
 
 SYNC_DONE_CALLBACKS = []   # 同步完成回调（工作线程中调用，UI 方自行派发主线程）
 
+# ---- 本地 UI 偏好（跨启动保留，如"设备组"下拉选择） ----
+_UI_SETTINGS_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    'res', 'local_cache', 'ui_settings.json')
+GROUP_SETTING_KEY = 'device_group'   # 设备组下拉选择（分析主页/技能弹窗共用）
+
+
+def load_ui_setting(key, default=None):
+    """读取本地 UI 偏好；文件不存在/损坏时返回 default"""
+    try:
+        with open(_UI_SETTINGS_PATH, encoding='utf-8') as f:
+            return json.load(f).get(key, default)
+    except (OSError, ValueError):
+        return default
+
+
+def save_ui_setting(key, value):
+    """保存本地 UI 偏好（与其它键合并写入；失败静默不影响功能）"""
+    data = {}
+    try:
+        with open(_UI_SETTINGS_PATH, encoding='utf-8') as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            data = loaded
+    except (OSError, ValueError):
+        pass         # 文件不存在/损坏 → 覆盖重建
+    data[key] = value
+    try:
+        os.makedirs(os.path.dirname(_UI_SETTINGS_PATH), exist_ok=True)
+        with open(_UI_SETTINGS_PATH, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+
 # ---- 脏设备 ID 过滤 ----
 # LoRa 传输误码会造出 v5-1\x03u:.. / w%,!1 / v4-017928... 等乱码 ID，
 # 它们各自只有 1~2 条记录，把「设备数」从 69 台虚增到 330 台。
@@ -319,6 +353,22 @@ class DeviceLogSyncer:
     _RF_F_RE = re.compile(r'(?<![\d-])(\d{3})\s*HZ\b', re.I)
     _RF_V_RE = re.compile(r'[Vv](\d+(?:\.\d+)*)$')
 
+    # type=8 子类型（帧内段级标识符 → 中文名/触发来源），
+    # 对标 STM32_ONLY_SEND 固件 readinfo/rxstat/开机复位上报
+    TYPE8_KINDS = {
+        'info':    ('设备概况', 'readinfo 0/默认/越界'),
+        'drift':   ('晶振偏差', 'readinfo 1'),
+        'rssi':    ('最近接收RSSI', 'readinfo 2'),
+        'coord':   ('农场中心坐标', 'readinfo 3'),
+        'uid':     ('芯片UID', 'readinfo 5'),
+        'srch':    ('最大搜星时间', 'readinfo 7'),
+        'txrx':    ('RX收发统计', 'readinfo 8 / rxstat'),
+        'errstat': ('收发错误统计', 'readinfo 9 / rxstat 连发'),
+        'rst':     ('开机复位上报', '每次开机自动'),
+        'test':    ('干扰测试帧', 'TEST_SEND 测试机'),
+    }
+    _TYPE8_KIND_KEYS = set(TYPE8_KINDS)
+
     @classmethod
     def _parse_rf_params(cls, lorastr):
         """从 type=8 参数记录解析 (组台数, 发射功率dBm, 固件版本, 频率MHz)。
@@ -589,6 +639,58 @@ class DeviceLogSyncer:
             kept_ts[key] = ts
             out.append({'device': str(did), 'time': str(tm),
                         'ts': ts, 'lorastr': s, 'kind': kind})
+        out.sort(key=lambda r: r['ts'])
+        return out
+
+    @classmethod
+    def type8_kind(cls, lorastr):
+        """type=8 帧子类型 → TYPE8_KINDS 的 key（小写）。
+        V2.5 段级标识符在 segs[2]（如 8|dev|txrx||win,ok|cnt|）；
+        旧格式无标识符：8|dev|rst:IWDG|2 → rst；8|dev|15T|16dbm|V1.4| → info"""
+        segs = str(lorastr).split('|')
+        for i in (2, 3):
+            if i >= len(segs):
+                break
+            s = segs[i].strip().lower()
+            if s.startswith('rst:'):
+                return 'rst'
+            if s in cls._TYPE8_KIND_KEYS:
+                return s
+        return 'info'
+
+    def type8_records(self, start_ts, end_ts, group=None):
+        """[start_ts, end_ts] 时间段内的 type=8 记录：
+        多中继重复上云去重（同内容 600s 窗）、剔脏时间/脏设备ID，
+        group='V3' 时只留该组 → [{'device','time','ts','lorastr','kind'}]
+        时间正序。纯本地查询"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                'SELECT deviceId, lorastr, time FROM devicelog '
+                'WHERE type=8 ORDER BY auto_id DESC LIMIT 50000').fetchall()
+        from crowui import wx_codec
+        valid = self.canonical_devices()
+        kept_ts = {}                 # (did, lorastr) → 已保留记录的 ts
+        out = []
+        for did, ls, tm in rows:
+            if group and self.device_group_of(did) != group:
+                continue
+            if str(did) not in valid:
+                continue
+            s = str(ls)
+            try:
+                ts = wx_codec.parse_time_to_ts(str(tm or ''))
+            except Exception:
+                ts = None
+            if ts is None or ts < start_ts or ts > end_ts:
+                continue
+            key = (str(did), s)
+            prev = kept_ts.get(key)
+            if prev is not None and prev - ts < self._RELAY_DUP_SEC:
+                continue     # 多中继重复上云（内容相同、时间差几秒），去重
+            kept_ts[key] = ts
+            out.append({'device': str(did), 'time': str(tm),
+                        'ts': ts, 'lorastr': s,
+                        'kind': self.type8_kind(s)})
         out.sort(key=lambda r: r['ts'])
         return out
 
