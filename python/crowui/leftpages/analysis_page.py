@@ -123,13 +123,35 @@ class AnalysisPage(QWidget):
 
     def _on_sync_done(self, _result):
         try:
-            r = self._syncer.analyze(days=self._cur_days())
+            r = self._syncer.analyze(days=self._cur_days(),
+                                     group=self._cur_group())
             self.api.report(self._apply_analysis, r)
         except Exception:
             pass
 
     def _cur_days(self):
         return self.window_combo.currentData()
+
+    def _cur_group(self):
+        """当前选中的设备组 → 'V3' 等；'全部' → None"""
+        return self.group_combo.currentData()
+
+    def _refresh_group_options(self):
+        """同步后可能出现新组：只在选项变化时重建，并保留当前选择"""
+        groups = self._syncer.device_groups()
+        have = [self.group_combo.itemData(i)
+                for i in range(self.group_combo.count())]
+        if [None] + groups == have:
+            return
+        cur = self._cur_group()
+        self.group_combo.blockSignals(True)
+        self.group_combo.clear()
+        self.group_combo.addItem('全部', None)
+        for g in groups:
+            self.group_combo.addItem(g, g)
+        idx = self.group_combo.findData(cur)
+        self.group_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.group_combo.blockSignals(False)
 
     def _setup_ui(self):
         outer = QVBoxLayout(self)
@@ -168,18 +190,37 @@ class AnalysisPage(QWidget):
                             'background:transparent;')
         head.addWidget(title)
         head.addStretch()
-        head.addWidget(QLabel('时间段:'))
+        group_lbl = QLabel('设备组:')
+        time_lbl = QLabel('时间段:')
+        for lbl in (group_lbl, time_lbl):
+            lbl.setStyleSheet('color:#555; font-size:12px;'
+                              'background:transparent;')
+        head.addWidget(group_lbl)
+        self.group_combo = QComboBox()
+        self.group_combo.addItem('全部', None)
+        for g in self._syncer.device_groups():
+            self.group_combo.addItem(g, g)
+        self.group_combo.setFixedHeight(28)
+        self.group_combo.setMinimumWidth(78)
+        self.group_combo.currentIndexChanged.connect(self.refresh_stats)
+        head.addWidget(self.group_combo)
+        head.addSpacing(10)
+        head.addWidget(time_lbl)
         self.window_combo = QComboBox()
         for label, d in _WINDOW_OPTIONS:
             self.window_combo.addItem(label, d)
         self.window_combo.setCurrentIndex(0)      # 默认近30天
+        self.window_combo.setFixedHeight(28)
+        self.window_combo.setMinimumWidth(88)
         self.window_combo.currentIndexChanged.connect(
             self.refresh_stats)
         head.addWidget(self.window_combo)
+        head.addSpacing(8)
         refresh_btn = QPushButton('刷新')
-        refresh_btn.setFixedSize(64, 26)
+        refresh_btn.setFixedHeight(28)
+        refresh_btn.setMinimumWidth(72)
         refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        refresh_btn.setStyleSheet(theme.GREEN_BUTTON_QSS)
+        refresh_btn.setStyleSheet(theme.COMPACT_GREEN_BUTTON_QSS)
         refresh_btn.clicked.connect(self.refresh_stats)
         head.addWidget(refresh_btn)
         lay.addLayout(head)
@@ -204,18 +245,37 @@ class AnalysisPage(QWidget):
         dirty_row.addWidget(self.dirty_hint)
         dirty_row.addStretch()
         dirty_btn = QPushButton('查看被过滤的 ID →')
-        dirty_btn.setFixedHeight(24)
+        dirty_btn.setFixedHeight(28)
         dirty_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        dirty_btn.setStyleSheet(theme.GRAY_BUTTON_QSS)
+        dirty_btn.setStyleSheet(theme.COMPACT_GRAY_BUTTON_QSS)
         dirty_btn.clicked.connect(self._show_dirty_devices)
         dirty_row.addWidget(dirty_btn)
         lay.addLayout(dirty_row)
 
-        # ---- 分析技能 ----
+        # ---- 分析技能（默认折叠，标题后的一杠 / 按钮点击展开）----
+        sec_row = QHBoxLayout()
+        sec_row.setSpacing(8)
         sec = QLabel('分析技能')
         sec.setStyleSheet('color:#666; font-size:13px; font-weight:600;'
                           'background:transparent;')
-        lay.addWidget(sec)
+        sec_row.addWidget(sec)
+        # "一杠"：细长可点击横条，作为展开手柄
+        self.skill_bar = QPushButton()
+        self.skill_bar.setFixedHeight(10)
+        self.skill_bar.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                     QSizePolicy.Policy.Fixed)
+        self.skill_bar.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.skill_bar.setToolTip('点击展开分析技能')
+        self.skill_bar.clicked.connect(self._toggle_skills)
+        sec_row.addWidget(self.skill_bar, stretch=1)
+        self.skill_toggle = QPushButton('展开 ▾')
+        self.skill_toggle.setFixedHeight(26)
+        self.skill_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.skill_toggle.setStyleSheet(theme.COMPACT_GRAY_BUTTON_QSS)
+        self.skill_toggle.clicked.connect(self._toggle_skills)
+        sec_row.addWidget(self.skill_toggle)
+        lay.addLayout(sec_row)
+
         grid_holder = QWidget()
         grid_holder.setStyleSheet('background:transparent;')
         grid = QGridLayout(grid_holder)
@@ -226,6 +286,10 @@ class AnalysisPage(QWidget):
                            i // 3, i % 3)
         for col in range(3):
             grid.setColumnStretch(col, 1)
+        self.skill_grid = grid_holder
+        self._skills_open = False
+        grid_holder.setVisible(False)      # 默认关闭
+        self._style_skill_bar()
         lay.addWidget(grid_holder)
 
         # ---- 设备状态摘要 ----
@@ -314,6 +378,24 @@ class AnalysisPage(QWidget):
         card.setStyleSheet('background:#FFFFFF; border:1px solid #eee;'
                            'border-radius:8px;')
         return card
+
+    def _style_skill_bar(self):
+        """横杠颜色随展开状态变化（收起浅灰 / 展开浅绿），hover 变绿"""
+        color = '#B7E4C7' if self._skills_open else '#E2E8F0'
+        self.skill_bar.setStyleSheet(
+            f'QPushButton {{ background:{color}; border:none;'
+            ' border-radius:5px; }'
+            'QPushButton:hover { background:#07C160; }')
+
+    def _toggle_skills(self):
+        """默认是关闭；点标题后的横杠或「展开」才显示技能卡片"""
+        self._skills_open = not self._skills_open
+        self.skill_grid.setVisible(self._skills_open)
+        self.skill_toggle.setText(
+            '收起 ▴' if self._skills_open else '展开 ▾')
+        self.skill_bar.setToolTip(
+            '点击收起分析技能' if self._skills_open else '点击展开分析技能')
+        self._style_skill_bar()
 
     def _make_skill_btn(self, key, icon, name, desc):
         btn = QPushButton(f'{icon}  {name}\n{desc}')
@@ -452,20 +534,23 @@ class AnalysisPage(QWidget):
 
     # ==================== 数据刷新 ====================
 
-    def refresh_stats(self):
-        st = self._syncer.stats()
+    def refresh_stats(self, *_):
+        self._refresh_group_options()
+        group = self._cur_group()
+        st = self._syncer.stats(group=group)
         self.total_label.setText(f"{st['total']:,} 条")
         self.device_label.setText(f"{st['devices']} 台")
         self.last_sync_label.setText(st['last_sync'] or '未同步')
         self.dirty_label.setText(f"{st['dirty_devices']} 台")
+        scope = f'{group} 组' if group else '库里'
         self.dirty_hint.setText(
-            f"⚠ 库里共 {st['total_devices']} 个设备ID，其中 "
+            f"⚠ {scope}共 {st['total_devices']} 个设备ID，其中 "
             f"{st['dirty_devices']} 个是传输误码/测试ID（{st['dirty_rows']:,} 条记录）"
             f"，已从全部分析中剔除；原始库未改动")
         # 聚合分析放工作线程，避免卡界面
         days = self._cur_days()
         syncer = self._syncer
-        self.api.run_async(lambda: syncer.analyze(days=days),
+        self.api.run_async(lambda: syncer.analyze(days=days, group=group),
                            self._apply_analysis, self._on_analysis_err)
 
     def _on_analysis_err(self, err):
@@ -473,23 +558,29 @@ class AnalysisPage(QWidget):
 
     def _apply_analysis(self, r):
         """填充分析结果（主线程）"""
+        # 用户已切换设备组/时间段时丢弃过期结果，避免异步乱序覆盖
+        if (r.get('group') != self._cur_group()
+                or r.get('days') != self._cur_days()):
+            return
         s = r['summary']
+        group = r.get('group')
+        g_pre = f'{group} · ' if group else ''
         self.online_label.setText(str(s['online']))
         self.lag_label.setText(str(s['lag']))
         self.offline_label.setText(str(s['offline']))
         self.lowbat_label.setText(f"{s['lowbat']} 台")
         days = r.get('days')
         self.trend_title.setText(
-            f"📈 上报量趋势（近 {len(r['daily'])} 天"
+            f"📈 上报量趋势（{g_pre}近 {len(r['daily'])} 天"
             f"{'' if days in (None, 14) else '，受时间段过滤影响'}）")
         self.trend_bars.set_data(r['daily'])
         self.dev_table_title.setText(
-            f'📡 设备健康总览（本时间段 {len(r["devices"])} 台有上报；'
+            f'📡 设备健康总览（{g_pre}本时间段 {len(r["devices"])} 台有上报；'
             f'间隔取 type=6、组台数/功率取含 dbm 的 type=8 最新记录；'
             f'点击表头可排序）')
         self._fill_device_table(r['devices'], r.get('intervals') or {},
                                 r.get('params') or {})
-        self._fill_composition(r['types'], s)
+        self._fill_composition(r['types'], s, group)
 
     def _fill_device_table(self, devs, intervals=None, params=None):
         intervals = intervals or {}
@@ -542,7 +633,7 @@ class AnalysisPage(QWidget):
         self.dev_table.setSortingEnabled(True)
         self.dev_table.sortItems(0, Qt.SortOrder.AscendingOrder)
 
-    def _fill_composition(self, types, summary):
+    def _fill_composition(self, types, summary, group=None):
         parts = []
         for typ, name, useful in _TYPE_CHIPS:
             cnt = types.get(typ)
@@ -553,7 +644,7 @@ class AnalysisPage(QWidget):
             parts.append(f'{name} {cnt:,} 条（{pct:.0f}%）{mark}')
         gps_pct = (summary['gps_ok'] / summary['gps_total'] * 100
                    if summary['gps_total'] else 0)
-        parts.append(f'定位成功率（全群）{gps_pct:.0f}%'
+        parts.append(f'定位成功率（{group or "全群"}）{gps_pct:.0f}%'
                      f'（有效 {summary["gps_ok"]:,} / 定位类 {summary["gps_total"]:,} 条）')
         extra = (f"🧹 本次分析已剔除 {summary['dirty_devices']} 个乱码设备ID"
                  f"（{summary['dirty_rows']:,} 条记录），不计入上方任何指标")

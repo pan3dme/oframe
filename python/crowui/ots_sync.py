@@ -25,6 +25,7 @@ SYNC_DONE_CALLBACKS = []   # 同步完成回调（工作线程中调用，UI 方
 # 它们各自只有 1~2 条记录，把「设备数」从 69 台虚增到 330 台。
 _DEVICE_ID_RE = re.compile(r'^v[0-9]+-[0-9]{1,3}$')  # v3-0 / v4-102 / v5-17
 MIN_DEVICE_RECORDS = 3          # 少于 3 条视为误码碎片（3~20 实测设备数恒为 69）
+_GROUP_RE = re.compile(r'^v(\d+)-', re.I)             # v3-12 → 组 V3
 
 
 class DeviceLogSyncer:
@@ -98,6 +99,21 @@ class DeviceLogSyncer:
         self._valid_ids = valid
         return valid
 
+    @classmethod
+    def device_group_of(cls, device_id):
+        """设备ID → 组标签：'v3-12' → 'V3'；不符合 v数字- 格式 → None"""
+        m = _GROUP_RE.match(str(device_id or ''))
+        return 'V' + m.group(1) if m else None
+
+    def device_groups(self):
+        """合法设备里的设备组（按数字自然排序）→ ['V0','V3','V4','V5']"""
+        groups = set()
+        for d in self.canonical_devices():
+            g = self.device_group_of(d)
+            if g:
+                groups.add(g)
+        return sorted(groups, key=lambda g: int(g[1:]))
+
     def dirty_devices(self):
         """被过滤的乱码ID → [(deviceId, 记录数)] 按记录数降序"""
         with self._connect() as conn:
@@ -106,8 +122,9 @@ class DeviceLogSyncer:
         valid = self.canonical_devices()
         return [(str(d), n) for d, n in rows if str(d) not in valid]
 
-    def stats(self):
-        """本地行数 / 有效设备数 / 脏数据 / 最近一次同步时间"""
+    def stats(self, group=None):
+        """本地行数 / 有效设备数 / 脏数据 / 最近一次同步时间。
+        group='V3' 时只统计该组（含该组前缀下的脏ID），供页面设备组下拉联动"""
         with self._connect() as conn:
             total = conn.execute('SELECT COUNT(*) FROM devicelog').fetchone()[0]
             dev_rows = conn.execute('SELECT deviceId, COUNT(*) FROM devicelog '
@@ -115,12 +132,19 @@ class DeviceLogSyncer:
             last = conn.execute("SELECT value FROM meta WHERE key='last_sync'"
                                 ).fetchone()
         valid = self.canonical_devices()
+        if group:
+            dev_rows = [(d, n) for d, n in dev_rows
+                        if self.device_group_of(d) == group]
+            total = sum(n for _, n in dev_rows)
+            valid = {d for d in valid
+                     if self.device_group_of(d) == group}
         dirty_rows = sum(n for d, n in dev_rows if str(d) not in valid)
         return {'total': total, 'devices': len(valid),
                 'total_devices': len(dev_rows),
                 'dirty_devices': len(dev_rows) - len(valid),
                 'dirty_rows': dirty_rows,
-                'last_sync': last[0] if last else ''}
+                'last_sync': last[0] if last else '',
+                'group': group}
 
     def query_device(self, device_id, limit=100, log_type=None, backward=True):
         """本地查某设备日志（新→旧），替代 getDeviceLogbyId 走云端"""
@@ -349,10 +373,12 @@ class DeviceLogSyncer:
             return None
         return int(v) if v == int(v) else v
 
-    def analyze(self, days=None):
+    def analyze(self, days=None, group=None):
         """全库一次扫描聚合：设备健康、数据构成、每日趋势。
-        days=N 时只统计最近 N 天（过老数据不参与分析）。
-        返回 {'types', 'daily', 'devices', 'summary', 'days'}"""
+        days=N 时只统计最近 N 天（过老数据不参与分析）；
+        group='V3' 时只统计 v3-* 设备（全部指标口径一致）。
+        返回 {'types', 'daily', 'devices', 'summary', 'days', 'group',
+              'intervals', 'params'}"""
         import datetime
         from crowui import wx_codec
         now = time.time()
@@ -378,6 +404,8 @@ class DeviceLogSyncer:
         dirty_rows = 0
         dirty_ids = set()
         for did, typ, lorastr, tm in rows_all:
+            if group and self.device_group_of(did) != group:
+                continue                 # 设备组过滤：其它组记录完全不参与统计
             if str(did) not in valid_ids:
                 dirty_rows += 1          # 乱码设备ID的记录不参与任何分析
                 dirty_ids.add(str(did))
@@ -469,6 +497,7 @@ class DeviceLogSyncer:
         daily = [(day_keys[k], daily_counts[k]) for k in day_keys]
         return {'types': type_counts, 'daily': daily,
                 'devices': devices, 'summary': summary, 'days': days,
+                'group': group,
                 'intervals': intervals, 'params': params}
 
     def iwdg_resets(self, days=1, kind='rst:IWDG'):

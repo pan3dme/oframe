@@ -45,14 +45,14 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER     "V2.13"
+#define DEMO_VER     "V2.14"
 #define GPS_MIN_BATTERY_PCT 30u /* below this: GPS off; LoRa remains available */
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
-#define LORA_TX_MAX  36    /* policy cap: max 36 bytes on air INCLUDING the trailing NUL */
+#define LORA_TX_MAX  56    /* policy cap: max 56 bytes on air INCLUDING the trailing NUL (rxstat RXW frame with labels ~48B; airtime ~2.0s @SF11/BW125) */
 #define RX_LEN       64
-#define TX_RX_FALLBACK_MS 1500u /* no TX_DONE: force RX for windowed uplinks */
-#define RX_WINDOW_MS 5000u /* one RX window; CRC retries share this budget */
+#define TX_DONE_WAIT_MS 5500u /* TX_DONE 最长等待：SF11/BW125 满帧空口~4.4s+余量；超时=发送失败 */
+#define RX_WINDOW_MS 4000u /* one RX window; CRC retries share this budget */
 #define RX_IRQ_GUARD_MS (RX_WINDOW_MS + 1000u) /* lost RX IRQ software guard */
 #define RX_STAGE_LIMIT_MS (RX_WINDOW_MS + 2000u) /* final watchdog deadline */
 
@@ -102,7 +102,7 @@ static uint8_t centerValid  = 0;
 #define SRCHTM_MAGIC        0xA5A55A5F  /* change to invalidate flash data */
 #define VER_FLASH_ADDR      0x0800E000  /* firmware version marker (8th page from end) */
 #define VER_MAGIC           0xA5A55A60  /* change to invalidate version marker */
-#define APP_VERSION         24u          /* bump on EVERY new program: if it differs
+#define APP_VERSION         25u          /* bump on EVERY new program: if it differs
                                        * from the Flash marker, the first cycle
                                        * reports all readinfo items once, then
                                        * the new version is stored */
@@ -159,11 +159,13 @@ static uint8_t  readInfoNeedReport = 0;/* 设备信息需要上报（收到 read
 /* readinfo 指令�?value 参数（每次只上报一�?8 帧，帧长 �?2 字节）：
  *   0=设备概况(默认,无value/乱码)  1=晶振偏差  2=最近收�?RSSI/SNR */
 static uint8_t  readInfoValue = 0;
+static uint8_t  rxStatBothNeeded = 0; /* rxstat 指令=1：txrx 帧后再补发 errstat 帧 */
 /* readinfo value: 1=drift 2=last rssi/snr 3=farm center 4=device overview
  * 5=chip UID (tail word, 8 hex) 6=device settings (existing config frame)
  * 7=configured max GPS search time (SRCH, searchtime cmd);
- * 8=RX window stats (RXW open/ok counts since boot, rxstat cmd);
- * 0 (default/missing/garbled) or >8 (out of range) = report all (1..7) back
+ * 8=txrx 帧（窗口开启/成功收到计数，rxstat cmd 也用 8 并连带 9）
+ * 9=errstat 帧（CRC错误/带窗上行发送失败计数）;
+ * 0 (default/missing/garbled) or >9 (out of range) = report all (1..7) back
  * to back, in order */
 static uint8_t  lastRxRssi = 0;        /* 最近一次接收窗口收到的 RSSI 原�?上报�?-256) */
 static uint8_t  lastRxSnr  = 0;        /* 最近一次接收窗口收到的 SNR */
@@ -174,8 +176,11 @@ static uint8_t  gpsWaitReport = 0;     /* 收到 upgps 指令=1，处理完自�
  * 通过 rxstat / readinfo 8 指令触发 8|dev|RXW|开窗数/收到数|cnt| 上报 */
 static uint32_t rxWinCount = 0;
 static uint32_t rxOkCount = 0;
+static uint32_t rxCrcErrCount = 0; /* 窗口内 CRC 错误帧累计（rxstat） */
+static uint32_t txFailCount = 0;    /* 带窗上行发送超时/失败累计（rxstat） */
 static uint32_t rxWindowStart;
 static uint8_t rxWindowArmed; /* armed by loraTx before logging/GPS cleanup */
+static uint8_t txFailSkipWindow; /* TX 失败：跳过本轮接收窗口，由补发的 8 提示帧代替 */
 static uint8_t txTimeoutNeedReport; /* RAM diagnostic, sent after the RX window */
 static uint32_t txTimeoutSourceCount; /* wire sequence of the affected uplink */
 /* gpsNeedRetry removed: a failed upgps search reports once and is DONE - no automatic re-search at later slots (each retry cycle burned ~4-8min of GPS power when no satellites were visible). */
@@ -680,27 +685,41 @@ static void loraTx(const char *msg, uint8_t withRx)
   /* Keep the existing on-air cap, including the trailing NUL. */
   uint32_t len = strlen(msg);
   uint32_t tx_time = 1000u, start;
-  uint8_t forcedRx = 0u;
+  uint8_t txFail = 0u;
   if (len > LORA_TX_MAX - 1u)
     len = LORA_TX_MAX - 1u;
-  Safety_Begin(STAGE_TX, 6000u);
+  Safety_Begin(STAGE_TX, 8000u);
   rf_set_transmit_flag(RADIO_FLAG_IDLE);
   start = HAL_GetTick();
   if (rf_single_tx_data((uint8_t *)msg, len + 1u, &tx_time) != RF_OK)
     Safety_Reset(RESET_TX);
   while (rf_get_transmit_flag() == RADIO_FLAG_IDLE) {
-    if (withRx && (uint32_t)(HAL_GetTick() - start) >= TX_RX_FALLBACK_MS) {
-      forcedRx = 1u;
-      txTimeoutSourceCount = tx_count;
-      txTimeoutNeedReport = 1u;
+    if ((uint32_t)(HAL_GetTick() - start) >= TX_DONE_WAIT_MS) {
+      txFail = 1u;
       break;
     }
-    if ((uint32_t)(HAL_GetTick() - start) >= 5000u) Safety_Reset(RESET_TX);
     wdg_feed();
   }
-  if (withRx) {
-    /* Exclude a late TX ISR while retiring TX and arming RX. Clear MCU
-     * pending state BEFORE RX so an immediate downlink is preserved. */
+  if (txFail && !withRx) {
+    Safety_Reset(RESET_TX);   /* 辅助帧发送失败：按原硬复位自愈 */
+  }
+  if (txFail && withRx) {
+    txFailCount++;          /* 统计：上行发送失败，供 rxstat 查询 */
+    /* 等不到 TX_DONE = 帧没发出去：保守退役射频（STB3+PA断电+清IRQ），
+     * 不开接收窗口；置标记由 reportPendingMessages 补发 8 提示帧 */
+    txTimeoutSourceCount = tx_count;
+    txTimeoutNeedReport = 1u;
+    txFailSkipWindow = 1u;
+    HAL_NVIC_DisableIRQ(EXTI2_IRQn);
+    if (rf_set_mode(RF_MODE_STB3) != RF_OK || rf_set_ldo_pa_off() != RF_OK)
+      Safety_Reset(RESET_RX);
+    rf_clr_irq(0x7Fu);
+    rf_set_recv_flag(RADIO_FLAG_IDLE);
+    __HAL_GPIO_EXTI_CLEAR_IT(GPIO_PIN_2);
+    HAL_NVIC_ClearPendingIRQ(EXTI2_IRQn);
+  } else if (withRx) {
+    /* 发送成功才开窗：排除迟到 TX ISR，先清 MCU 挂起态再进 RX，
+     * 紧随其后的下行指令不丢 */
     HAL_NVIC_DisableIRQ(EXTI2_IRQn);
     if (rf_set_mode(RF_MODE_STB3) != RF_OK || rf_set_ldo_pa_off() != RF_OK)
       Safety_Reset(RESET_RX);
@@ -715,8 +734,7 @@ static void loraTx(const char *msg, uint8_t withRx)
   }
   rf_set_transmit_flag(RADIO_FLAG_IDLE);
   Safety_Begin(withRx ? STAGE_RX : STAGE_MAIN, withRx ? RX_STAGE_LIMIT_MS : 15000u);
-  /* RX is already listening here; timeout is not reported as TX success. */
-  printf("[TX%s] %luB: %s\r\n", forcedRx ? " timeout RX" : "",
+  printf("[TX%s] %luB: %s\r\n", txFail ? " FAIL" : "",
          (unsigned long)(len + 1u), msg);
 }
 
@@ -850,17 +868,29 @@ static void sendReadInfoMessage(void)
              MSG_TYPE_READINFO, deviceName, (unsigned long)(gpsSearchMaxMs / 1000u));
 #endif
   } else if (readInfoValue == 8) {
-    /* RX 窗口收发统计：8|dev|RXW|开窗数/收到数|cnt|（开机起累计）
-     * 帧长上限: 8|v3-109|RXW|99999/99999|999| = 30 字节, 36 上限内 */
+    /* 帧A 8|dev|txrx||win,ok|cnt|   窗口开启数,窗口内成功收到数（开机起累计）
+     * readinfo 8 只报这一条；rxstat 指令=8+连发标记，报完再补 errstat */
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RXW|%lu/%lu|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|txrx||%lu,%lu|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)rxWinCount, (unsigned long)rxOkCount,
              (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RXW|%lu/%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|txrx||%lu,%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)rxWinCount, (unsigned long)rxOkCount);
+#endif
+  } else if (readInfoValue == 9) {
+    /* 帧B 8|dev|errstat||crc,fail|cnt|  CRC错误数,带窗上行发送失败数（开机起累计） */
+#if TX_COUNT_ENABLE
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|%lu|",
+             MSG_TYPE_READINFO, deviceName,
+             (unsigned long)rxCrcErrCount, (unsigned long)txFailCount,
+             (unsigned long)tx_count);
+#else
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|",
+             MSG_TYPE_READINFO, deviceName,
+             (unsigned long)rxCrcErrCount, (unsigned long)txFailCount);
 #endif
   } else {
 #if TX_COUNT_ENABLE
@@ -875,6 +905,24 @@ static void sendReadInfoMessage(void)
   }
 
   loraTx(tx_msg, 0u);
+
+  /* rxstat 连发第二条：errstat 帧（延迟 1 秒，与 reportPendingMessages 间隔惯例一致） */
+  if (rxStatBothNeeded) {
+    rxStatBothNeeded = 0u;
+    HAL_Delay(1000u);
+    txCountNext();
+#if TX_COUNT_ENABLE
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|%lu|",
+             MSG_TYPE_READINFO, deviceName,
+             (unsigned long)rxCrcErrCount, (unsigned long)txFailCount,
+             (unsigned long)tx_count);
+#else
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|",
+             MSG_TYPE_READINFO, deviceName,
+             (unsigned long)rxCrcErrCount, (unsigned long)txFailCount);
+#endif
+    loraTx(tx_msg, 0u);
+  }
 }
 
 /**
@@ -2593,15 +2641,18 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
         }
         /* txpower: 9|v3-3|txpower|15  �? 动态修改发射功�?
          * @note 范围 10~20 dBm（保证接收范围下�?模块上限）；乱码 atoi=0 也被�?*/
-        /* rxstat: 9|v0-0|rxstat  → 上报 RX 窗口收发统计（类型8帧）
-         * 回帧: 8|dev|RXW|开窗数/收到数|cnt|（开机起累计）
-         * readinfo 8 也走同一分支；收到指令后同轮窗口结束即回包 */
+        /* rxstat: 9|v0-0|rxstat  → 上报 RX 收发统计两条 8 帧（间隔 1 秒）
+         * 帧A 8|dev|txrx||win,ok|cnt|  帧B 8|dev|errstat||crc,fail|cnt|
+         * readinfo 8=只报 txrx，readinfo 9=只报 errstat（可单独点播）；
+         * 收到指令后同轮窗口结束即回包 */
         else if (strcmp(fields[2], "rxstat") == 0) {
           if (cmdIsForMe(fields)) {
             readInfoValue = 8u;
+            rxStatBothNeeded = 1u;
             readInfoNeedReport = 1;
-            printf("[CMD] rxstat: 开窗%lu 收到%lu\r\n",
-                   (unsigned long)rxWinCount, (unsigned long)rxOkCount);
+            printf("[CMD] rxstat: open=%lu ok=%lu crcErr=%lu txFail=%lu\r\n",
+                   (unsigned long)rxWinCount, (unsigned long)rxOkCount,
+                   (unsigned long)rxCrcErrCount, (unsigned long)txFailCount);
           }
         }
         else if (strcmp(fields[2], "txpower") == 0 && field_count >= 4) {
@@ -2726,6 +2777,11 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
   */
 static void openRxWindow5000(void)
 {
+  if (txFailSkipWindow) {
+    txFailSkipWindow = 0u;
+    printf("[TX] 上帧发送失败，跳过本轮接收窗口\r\n");
+    return;
+  }
   /* single-mode window: at most ONE frame, but a CRC-failed frame must not
    * kill the window - re-arm with the remaining budget so a later clean
    * frame (relay timesync after a weak command) still gets through */
@@ -2756,6 +2812,7 @@ static void openRxWindow5000(void)
     if (rf_get_recv_flag() == RADIO_FLAG_RXDONE)
       break;                     /* got one - parse below */
     if (rf_get_recv_flag() == RADIO_FLAG_RXERR) {
+      rxCrcErrCount++;       /* 统计：窗口内 CRC 错误帧，供 rxstat 查询 */
       rf_set_recv_flag(RADIO_FLAG_IDLE);
       spent = HAL_GetTick() - rxStart; /* refresh after waiting for the CRC IRQ */
       if (!windowPrintOff)
@@ -2838,11 +2895,11 @@ static void sendTxTimeoutWarning(void)
   txCountNext();
 #if TX_COUNT_ENABLE
   snprintf(tx_msg, sizeof(tx_msg), "%d|%s|TXTO|%lu,%lu|%lu|",
-           MSG_TYPE_READINFO, deviceName, (unsigned long)TX_RX_FALLBACK_MS,
+           MSG_TYPE_READINFO, deviceName, (unsigned long)TX_DONE_WAIT_MS,
            (unsigned long)txTimeoutSourceCount, (unsigned long)tx_count);
 #else
   snprintf(tx_msg, sizeof(tx_msg), "%d|%s|TXTO|%lu,%lu|",
-           MSG_TYPE_READINFO, deviceName, (unsigned long)TX_RX_FALLBACK_MS,
+           MSG_TYPE_READINFO, deviceName, (unsigned long)TX_DONE_WAIT_MS,
            (unsigned long)txTimeoutSourceCount);
 #endif
   loraTx(tx_msg, 0u);

@@ -12,6 +12,7 @@ from display3d.google_scene3d import GoogleScene3D
 from crowui.right_panel_container import RightPanelContainer
 from crowui.leftpanel import LeftPanel
 from crowui.wx_api import WxApi
+from crowui import theme
 from config import settings
 
 
@@ -22,7 +23,7 @@ class MainWindow(QMainWindow):
         self.wx_api = WxApi()
         settings.current_mode = "small_2d"  # 跟踪当前模式："small_2d" 或 "large_2d"
         self.setWindowTitle("牛羊GPS管理")
-        self.setGeometry(200, 50, 1500, 750)
+        self.setGeometry(100, 50, 1680, 860)
 
         # 初始化OTS客户端（右侧面板用；左侧走小程序HTTP API）
         if not self.initTabelClient():
@@ -121,6 +122,7 @@ class MainWindow(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    theme.apply_app_style(app)      # 全局修下拉弹层黑屏（深色主题/OpenGL 合成）
     win = MainWindow()
     win.show()
     sys.exit(app.exec())

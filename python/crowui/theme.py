@@ -13,7 +13,9 @@
 
 import os
 
-from PyQt6.QtGui import QFont, QIcon
+from PyQt6.QtCore import QEvent, QObject, Qt
+from PyQt6.QtGui import QFont, QIcon, QColor, QPalette
+from PyQt6.QtWidgets import QAbstractItemView, QWidget
 
 # ==================== 色板 ====================
 
@@ -142,6 +144,43 @@ GREEN_BUTTON_QSS = f"""
     QPushButton:disabled {{
         background-color: {GREEN_DISABLED};
     }}
+"""
+
+# 紧凑工具栏按钮（顶部筛选栏等）：padding 与字号/尺寸匹配，文字不会被裁切。
+# 大胶囊 GREEN_BUTTON_QSS/GRAY_BUTTON_QSS 的 padding:8px 24px + min-height:30px
+# 只适合弹窗底部大按钮，套到 64x26 的小按钮上会把文字挤出显示区。
+COMPACT_GREEN_BUTTON_QSS = f"""
+    QPushButton {{
+        background-color: {GREEN};
+        color: white;
+        border: 1px solid {GREEN};
+        border-radius: 7px;
+        padding: 0 14px;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+    QPushButton:hover {{ background-color: {GREEN_HOVER}; border-color: {GREEN_HOVER}; }}
+    QPushButton:pressed {{ background-color: #059B4D; border-color: #059B4D; }}
+    QPushButton:disabled {{ background-color: {GREEN_DISABLED}; border-color: {GREEN_DISABLED}; }}
+"""
+
+COMPACT_GRAY_BUTTON_QSS = f"""
+    QPushButton {{
+        background-color: {CARD_BG};
+        color: {TEXT_SECONDARY};
+        border: 1px solid {CARD_BORDER};
+        border-radius: 7px;
+        padding: 0 12px;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+    QPushButton:hover {{
+        background-color: {GREEN_BG_A};
+        border-color: {GREEN};
+        color: {GREEN};
+    }}
+    QPushButton:pressed {{ background-color: {PRIMARY_LIGHT}; }}
+    QPushButton:disabled {{ color: {TEXT_MUTED}; background-color: {SCROLL_TRACK}; }}
 """
 
 # 灰色次要按钮（弹窗"取消"等，对标 features.wxss .track-btn-gray #999）
@@ -290,3 +329,92 @@ STACK_QSS = f"""
         border-radius: 10px;
     }}
 """
+
+
+# ==================== 下拉框（QComboBox）防黑屏 ====================
+# QComboBox 弹出的列表是 Qt 内部顶层窗口 QComboBoxPrivateContainer(Qt::Popup)。
+# Windows 深色主题 / 远程桌面 / 与 3D OpenGL 场景合成时，这个窗口偶发整块发黑、
+# 条目文字看不见（"下拉常会黑"，时好时坏，不是数据问题）。
+# 只修弹出层，不给 QComboBox 本体套样式，避免原生下拉箭头被 QSS 吃掉。
+
+# 直接设给 popup 内的 view（顶层窗口不保证继承 app 样式的后代选择器）
+COMBO_POPUP_QSS = f"""
+    QAbstractItemView {{
+        background-color: {CARD_BG};
+        color: {TEXT_MAIN};
+        border: 1px solid {CARD_BORDER};
+        border-radius: 4px;
+        selection-background-color: {PRIMARY_LIGHT};
+        selection-color: {PRIMARY};
+        outline: none;
+        padding: 2px;
+        font-size: 12px;
+    }}
+    QAbstractItemView::item {{
+        min-height: 22px;
+        padding: 3px 8px;
+    }}
+    QAbstractItemView::item:selected {{
+        background-color: {PRIMARY_LIGHT};
+        color: {PRIMARY};
+    }}
+"""
+
+# 应用级样式：后代选择器覆盖所有页面/弹窗的 QComboBox 弹出层
+APP_COMBO_QSS = f"""
+    QComboBox QAbstractItemView {{
+        background-color: {CARD_BG};
+        color: {TEXT_MAIN};
+        border: 1px solid {CARD_BORDER};
+        selection-background-color: {PRIMARY_LIGHT};
+        selection-color: {PRIMARY};
+        outline: none;
+    }}
+    QComboBox QAbstractItemView::item {{ min-height: 22px; padding: 3px 8px; }}
+    QComboBox QAbstractItemView::item:selected {{
+        background-color: {PRIMARY_LIGHT};
+        color: {PRIMARY};
+    }}
+"""
+
+
+class _ComboPopupFix(QObject):
+    """全局事件过滤器：下拉窗口每次显示前强制浅色、不透明。
+    setAutoFillBackground + 关闭 WA_TranslucentBackground 可绕过 DWM/OpenGL
+    合成失败导致的整窗黑块；palette 兜底深色主题下的黑底黑字。"""
+
+    def eventFilter(self, obj, event):
+        if (event.type() == QEvent.Type.Show and isinstance(obj, QWidget)
+                and obj.isWindow()
+                and 'QComboBox' in obj.metaObject().className()):
+            self._fix(obj)
+        return super().eventFilter(obj, event)
+
+    @staticmethod
+    def _fix(popup):
+        popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        popup.setAutoFillBackground(True)
+        pal = popup.palette()
+        pal.setColor(QPalette.ColorRole.Window, QColor(CARD_BG))
+        pal.setColor(QPalette.ColorRole.Base, QColor(CARD_BG))
+        pal.setColor(QPalette.ColorRole.Text, QColor(TEXT_MAIN))
+        pal.setColor(QPalette.ColorRole.Highlight, QColor(PRIMARY_LIGHT))
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor(PRIMARY))
+        popup.setPalette(pal)
+        for view in popup.findChildren(QAbstractItemView):
+            view.setAutoFillBackground(True)
+            view.setPalette(pal)
+            # 顶层 popup 窗口不一定继承 app 的后代选择器，显式再设一次
+            if not view.styleSheet():
+                view.setStyleSheet(COMBO_POPUP_QSS)
+
+
+def apply_app_style(app):
+    """应用入口（QApplication 创建后、窗口创建前）调用一次：
+    全局下拉样式 + 防黑屏事件过滤器。仅作用于 QComboBox 弹出层，
+    不影响各控件自己 setStyleSheet 的样式。"""
+    app.setStyleSheet(APP_COMBO_QSS)
+    fix = _ComboPopupFix(app)
+    app.installEventFilter(fix)
+    app._combo_popup_fix = fix      # 持有引用，防止被 GC
+    return fix
