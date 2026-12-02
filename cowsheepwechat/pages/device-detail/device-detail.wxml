@@ -37,6 +37,11 @@
           <text class="hi-label">GPS时间</text>
           <text class="hi-value">{{deviceInfo.gpsReportTime || '-'}}</text>
         </view>
+        <!-- 中继设备(有ProductKey)：配置第3段为接收时间窗口 -->
+        <view class="hi-item" wx:if="{{deviceInfo.ProductKey}}">
+          <text class="hi-label">接收时间</text>
+          <text class="hi-value">{{deviceInfo.recvTime || '-'}}</text>
+        </view>
         <!-- 中继设备(有ProductKey)为太阳能供电，无法判断电量/换电，不显示上次换电 -->
         <view class="hi-item">
           <block wx:if="{{!deviceInfo.ProductKey}}">

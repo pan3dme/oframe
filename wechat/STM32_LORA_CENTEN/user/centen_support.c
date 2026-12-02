@@ -358,19 +358,35 @@ int centen_command_frame(char *output, size_t size, const char *device,
 
 int centen_config_valid(const char *config)
 {
-    const char *comma = strchr(config, ',');
+    /* 格式: "上报周期,开机时间,接收时间"（固定三段，两段为非法旧格式）
+     *   第 1 段: 上报周期 5~60 分钟
+     *   第 2 段: 开机时间（2 字符 62 进制时段编码，值 0~275）
+     *   第 3 段: 接收时间（同上编码） */
     const char *dict = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    const char *hi, *lo;
-    char interval[4];
-    uint32_t minutes;
-    size_t len;
-    if (!comma || strlen(comma + 1) != 2u) return 0;
-    len = (size_t)(comma - config);
-    if (!len || len >= sizeof(interval)) return 0;
-    memcpy(interval, config, len); interval[len] = 0;
-    if (!centen_parse_uint(interval, 5, 60, &minutes)) return 0;
-    hi = strchr(dict, comma[1]); lo = strchr(dict, comma[2]);
-    return hi && lo && (hi - dict) * 62 + (lo - dict) < 276;
+    const char *p = config;
+    int seg;
+    if (!config || !*config) return 0;
+    for (seg = 0; seg < 3; seg++) {
+        const char *comma = strchr(p, ',');
+        size_t len = comma ? (size_t)(comma - p) : strlen(p);
+        if (!len) return 0; /* 空段拒绝 */
+        if (seg == 0) {
+            char interval[4];
+            uint32_t minutes;
+            if (len >= sizeof(interval)) return 0;
+            memcpy(interval, p, len); interval[len] = 0;
+            if (!centen_parse_uint(interval, 5, 60, &minutes)) return 0;
+        } else {
+            const char *hi = strchr(dict, p[0]);
+            const char *lo = strchr(dict, p[1]);
+            if (len != 2u || !hi || !lo ||
+                (hi - dict) * 62 + (lo - dict) >= 276) return 0;
+        }
+        if (!comma) break;
+        p = comma + 1;
+    }
+    /* seg==2: 恰好三段；seg==1: 只有两段（非法旧格式）；seg==3: 循环耗尽=还有第 4 段 */
+    return seg == 2;
 }
 
 static int parse_coordinate(const char **cursor, double *value)

@@ -30,7 +30,7 @@ Page({
     loraSwValue: 0,
 
     // ===== 配置下发弹框 =====
-    // 中继为太阳能供电，无GPS定位/主周期概念，弹窗只含：上报周期 + 开机时间
+    // 中继为太阳能供电，无GPS定位/主周期概念，弹窗含：上报周期 + 开机时间 + 接收时间
     showConfigModal: false,
     hourRange: (() => { const arr = []; for (let i = 0; i <= 24; i++) arr.push(i); return arr })(),      // 结束时间可选 0-24
     startHourRange: (() => { const arr = []; for (let i = 0; i <= 23; i++) arr.push(i); return arr })(),  // 开始时间可选 0-23
@@ -38,6 +38,8 @@ Page({
     configPeriodIndex: 1,        // 上报周期滚轮索引（默认10分钟）
     configWorkStart: 0,          // 开机时间开始（小时索引）
     configWorkEnd: 24,           // 开机时间结束（24=23:59）
+    configRecvStart: 0,          // 接收时间开始（小时索引）
+    configRecvEnd: 24,           // 接收时间结束（24=23:59）
 
     // 发送日志
     sendLog: []
@@ -234,7 +236,9 @@ Page({
       showConfigModal: true,
       configPeriodIndex: pIdx,
       configWorkStart: d.configWorkStart !== undefined ? d.configWorkStart : 0,
-      configWorkEnd: d.configWorkEnd !== undefined ? d.configWorkEnd : 24
+      configWorkEnd: d.configWorkEnd !== undefined ? d.configWorkEnd : 24,
+      configRecvStart: d.configRecvStart !== undefined ? d.configRecvStart : 0,
+      configRecvEnd: d.configRecvEnd !== undefined ? d.configRecvEnd : 24
     })
   },
 
@@ -250,11 +254,20 @@ Page({
     const workWin = timeWindowCodec.parseTimeWindow(segs[1])
     if (!workWin) return null
 
+    // 第3段可选：接收时间窗口代号，旧配置无此段时用默认全天 0-24
+    let recvWin = { start: 0, end: 24 }
+    if (segs.length >= 3) {
+      const w = timeWindowCodec.parseTimeWindow(segs[2])
+      if (w) recvWin = w
+    }
+
     // end=23 代表 23:59，弹框结束时间回填为 24（对应"当天最后一刻"）
     return {
       configPeriod: String(isNaN(period) || period < 5 ? 10 : (period > 60 ? 60 : period)),
       configWorkStart: workWin.start,
-      configWorkEnd: workWin.end === 23 ? 24 : workWin.end
+      configWorkEnd: workWin.end === 23 ? 24 : workWin.end,
+      configRecvStart: recvWin.start,
+      configRecvEnd: recvWin.end === 23 ? 24 : recvWin.end
     }
   },
 
@@ -272,6 +285,14 @@ Page({
     this.setData({ configWorkEnd: parseInt(e.detail.value, 10) })
   },
 
+  onConfigRecvStartChange(e) {
+    this.setData({ configRecvStart: parseInt(e.detail.value, 10) })
+  },
+
+  onConfigRecvEndChange(e) {
+    this.setData({ configRecvEnd: parseInt(e.detail.value, 10) })
+  },
+
   onConfigModalCancel() {
     this.setData({ showConfigModal: false })
   },
@@ -282,7 +303,7 @@ Page({
   },
 
   // 确定：时间窗口编码为两位代号，生成指令内容并填入 cmdText
-  // 中继无GPS/主周期，value 只含: 周期,开机代号 （如 10,0K）
+  // 中继无GPS/主周期，value 含: 周期,开机代号,接收时间代号 （如 10,0K,3t）
   onConfigModalConfirm() {
     // 滚轮选择的周期恒定在 5-60 之间，无需再校验
     const period = this.data.configPeriodRange[this.data.configPeriodIndex]
@@ -292,8 +313,13 @@ Page({
       wx.showToast({ title: '开机时间需为当天整点且持续≥1小时', icon: 'none' })
       return
     }
+    const recvCode = timeWindowCodec.encodeTimeWindow(this.data.configRecvStart, this.data.configRecvEnd)
+    if (!recvCode) {
+      wx.showToast({ title: '接收时间需为当天整点且持续≥1小时', icon: 'none' })
+      return
+    }
 
-    const value = period + ',' + workCode
+    const value = period + ',' + workCode + ',' + recvCode
 
     this.setData({
       cmdText: JSON.stringify({ cmd: 'A', value, time: Number(this.data.cmdTime) || 0 }),

@@ -107,9 +107,14 @@ int test_entry(void)
     CHECK(!centen_parse_uint("-1", 0, 120, &v));
     CHECK(!centen_parse_uint("", 0, 120, &v));
     CHECK(!centen_parse_uint("30junk", 0, 120, &v));
-    CHECK(centen_config_valid("30,0M") && centen_config_valid("5,00") && centen_config_valid("60,38"));
-    CHECK(!centen_config_valid("4,0M") && !centen_config_valid("61,0M") && !centen_config_valid("30,zz"));
-    CHECK(!centen_config_valid("30,0Mextra"));
+    /* 三段格式（固定）：间隔 + 两个时段编码 */
+    CHECK(centen_config_valid("30,0M,0M") && centen_config_valid("5,00,38") && centen_config_valid("60,38,00"));
+    /* 两段为非法旧格式 */
+    CHECK(!centen_config_valid("30,0M") && !centen_config_valid("5,00") && !centen_config_valid("60,38"));
+    /* 三段非法变体：间隔越界 / 段编码非法 / 空段 / 段数不是三 */
+    CHECK(!centen_config_valid("4,0M,0M") && !centen_config_valid("61,0M,0M") && !centen_config_valid("30,zz,0M"));
+    CHECK(!centen_config_valid("30,0Mextra,0M") && !centen_config_valid("30,0M,") && !centen_config_valid("30,0M,,38"));
+    CHECK(!centen_config_valid("30,0M,0M,0M"));
     CHECK(centen_center_parse("-90.00000,180.00000", &lat, &lng) && lat == -90.0 && lng == 180.0);
     CHECK(centen_center_parse("30.12345,109.39087", &lat, &lng) && lat > 30.123449 && lat < 30.123451);
     CHECK(!centen_center_parse("nan,1", &lat, &lng));
@@ -130,7 +135,7 @@ int test_entry(void)
     CHECK(centen_due(0, 0));
 
     CHECK(centen_crc32("123456789", 9) == 0xcbf43926u);
-    centen_record_prepare(&record, "30,0M", "30.12345,109.39087", 0xffffffffu);
+    centen_record_prepare(&record, "30,0M,0M", "30.12345,109.39087", 0xffffffffu);
     CHECK(centen_record_valid(&record));
     memset(&torn, 0xff, sizeof(torn));
     for (i = 0; i < sizeof(record); i += 2) {

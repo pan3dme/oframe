@@ -96,6 +96,25 @@
             </view>
           </view>
         </view>
+
+        <!-- ③ 接收时间（小时 0-24）：中继在该窗口内接收下行配置 -->
+        <view class="config-group">
+          <view class="config-group-title">③ 接收时间（小时）</view>
+          <view class="time-picker-dual">
+            <view class="time-picker-cell">
+              <text class="time-picker-label">开始时间</text>
+              <picker mode="selector" range="{{startHourRange}}" value="{{configRecvStart}}" bindchange="onConfigRecvStartChange">
+                <view class="time-picker-value">{{startHourRange[configRecvStart]}} 时</view>
+              </picker>
+            </view>
+            <view class="time-picker-cell">
+              <text class="time-picker-label">结束时间</text>
+              <picker mode="selector" range="{{hourRange}}" value="{{configRecvEnd}}" bindchange="onConfigRecvEndChange">
+                <view class="time-picker-value">{{hourRange[configRecvEnd]}} 时</view>
+              </picker>
+            </view>
+          </view>
+        </view>
       </view>
 
       <view class="config-hint">仅支持当天时间窗口（持续≥1小时），确定后将编码为两位代号填入指令内容</view>

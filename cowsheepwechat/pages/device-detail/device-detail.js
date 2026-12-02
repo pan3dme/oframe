@@ -370,13 +370,18 @@ Page({
     let mainPeriod = 0
     let powerOnTime = '-'
     let gpsReportTime = '-'
+    let recvTime = '-'
     if (configLorastr) {
       const parts = configLorastr.split('|')
       if (parts.length >= 3 && parts[2]) {
         const configParts = parts[2].split(',')
         if (configParts.length >= 1) reportInterval = configParts[0].trim()
         if (configParts.length >= 2) powerOnTime = timeWindowCodec.formatTimeRange(configParts[1].trim())
-        if (configParts.length >= 3) gpsReportTime = timeWindowCodec.formatTimeRange(configParts[2].trim())
+        // 第3段：普通设备=GPS工作时间；中继设备=接收时间窗口
+        if (configParts.length >= 3) {
+          gpsReportTime = timeWindowCodec.formatTimeRange(configParts[2].trim())
+          recvTime = gpsReportTime
+        }
         // 主周期（参数 1-10 = 10-100分钟），仅当存在且有效时记录，用于上报周期后显示（n×10分钟）
         if (configParts.length >= 4) {
           const mp = parseInt(configParts[3].trim(), 10)
@@ -391,7 +396,7 @@ Page({
       const isDormant = this._isDormantNow(configLorastr, rawTime)
       // 当前是否在开机时间窗口内（仅按窗口判断），用于"上报周期 X分钟（Y分钟）"高亮当前生效周期
       const inPowerOn = this._isInPowerOnNow(configLorastr)
-      const updated = Object.assign({}, this.data.deviceInfo, { configLorastr, reportInterval, mainPeriod, powerOnTime, gpsReportTime, isDormant, inPowerOn })
+      const updated = Object.assign({}, this.data.deviceInfo, { configLorastr, reportInterval, mainPeriod, powerOnTime, gpsReportTime, recvTime, isDormant, inPowerOn })
       this.setData({ deviceInfo: updated, deviceConfig: Object.assign({}, this.data.deviceConfig, { lorastr: configLorastr }) })
     } else {
       this.setData({ deviceConfig: Object.assign({}, this.data.deviceConfig, { lorastr: configLorastr }) })

@@ -38,7 +38,9 @@
  * proof). Platform polls e.g. "PING1200"; the number in the frame IS the
  * timeout window in seconds. Lost heartbeat -> link broken -> RST DTU,
  * then report "8|dev|DTURST|PING<win>| once the link recovers */
-static uint32_t dtuPingWinMs      = 1200000; /* default 1200s until 1st PING */
+#define DTU_PING_WIN_DEFAULT_MS 3600000u /* 平台未发 PING<N> 前的默认看门狗窗口 1 小时
+                                          *（首条带数字 PING 到达后精确覆盖） */
+static uint32_t dtuPingWinMs      = DTU_PING_WIN_DEFAULT_MS;
 static uint32_t dtuLastPingTick   = 0;       /* HAL_GetTick() of last PING */
 static uint8_t  dtuPingGot        = 0;       /* 1 = at least one PING seen */
 static uint32_t dtuPingGraceStart = 0;       /* grace start (boot / post-RST) */
@@ -157,6 +159,8 @@ static uint32_t radioJobsDropped;
 #define DTU_LINK_ON() (1u)
 #endif
 #define DTU_QUERY_WAIT_MS 5000u
+#define DTU_FIRST_QUERY_MS 3000u /* 开机首查 DTU 前最短延时：只给 DTU 上电稳定，
+                                  * 之后全部事件驱动（查询无应答自动重试） */
 #define CONFIG_PAGE_A 0x0800F800u
 #define CONFIG_PAGE_B 0x0800FC00u
 #define LORA_JOB_COUNT 8
@@ -186,7 +190,7 @@ static uint8_t dtuNetTimeFailCount = 0;  // DTU 网络时间连续失败计数�
 static uint32_t rtcSendCount = 0;    // 对时上报计数�?
 static uint8_t localTxPower = DEFAULT_PWR; /* Persisted with the complete settings snapshot. */
 static int batteryValue = 85;    /* 电量(%): 每次对时上报前 ADC 实测刷新，初值 85 */
-static char configStr[32] = "30,0M"; // 配置信息字符串（可通过DTU修改�?
+static char configStr[32] = "30,0M,0M"; // 默认配置: 30分钟上报周期,开机时间0M,接收时间0M（可通过DTU修改）�?
 static char centerStr[32] = "";      // 农场中心坐标 "lat,lng"（空=未设置）
 /* 中心坐标数值缓存（1e-5 度）：还原子设备"相对偏移"上报用�?
  * �?centerStr �?加载Flash / mapcenter 设置 两处同步 */
@@ -684,7 +688,7 @@ static uint32_t dateTimeToTimestamp(int year, int month, int day, int hour,
 
 /**
  * @brief  �?configStr 解析对时间隔（毫秒）
- * @note   configStr 格式�?"30,0M"，取逗号前的数字作为分钟�?
+ * @note   configStr 格式如 "30,0M,0M"（三段），取首段数字作为分钟�?
  *         限制范围�?~60 分钟，超出则按边界值处�?
  * @retval 间隔时间（毫秒）
  */
@@ -822,7 +826,9 @@ static uint8_t isInWorkWindow(void) {
 
 /* =====================================================================
  * @brief  �?configStr �?周期后面的那个参�?并解码成工作时间
- * @note   configStr 格式 "<周期分钟>,<工作时间2字符>"，如 "30,0M"
+ * @note   configStr 三段格式 "<上报周期分钟>,<开机时间2字符>,<接收时间2字符>"，如 "30,0M,0M"
+ *         本函数取**第一个逗号之后**的两个字符（第 2 段开机时间）；
+ *         第 3 段=接收时间，中继自身不解码（原样转发给节点用）
  *         �?*第一个逗号之后**的两个字�?
  * @retval >=0 = 工作时间(原始�?, -1 = 配置里没有该字段或解码失�?
  * ===================================================================== */
@@ -1666,23 +1672,25 @@ static void processDtuFrame(char *pBuf) {
    * words such as PING or config,csq must never suppress command execution. */
   if (pBuf[0] == '{') { parseDtuCommand(pBuf); return; }
       /* platform PING heartbeat: "PING1200" -> window=1200s.
-       * presence of this frame proves the full server->4G->DTU link is up */
+       * presence of this frame proves the full server->4G->DTU link is up.
+       * 裸 "PING"（不带数字/数字非法）也算心跳：窗口保持当前值
+       * （默认 DTU_PING_WIN_DEFAULT_MS），不丢弃整帧 */
       {
         char *pPing = strncmp(pBuf, "PING", 4) == 0 ? pBuf : NULL;
 
         if (pPing) {
           uint32_t pingSec;
-          if (!centen_parse_uint(pPing + 4, 60, 86400, &pingSec)) return;
-
-          if (pingSec >= 60 && pingSec <= 86400)
+          if (centen_parse_uint(pPing + 4, 60, 86400, &pingSec) &&
+              pingSec >= 60 && pingSec <= 86400)
             dtuPingWinMs = (uint32_t)pingSec * 1000u;
           noteDtuReply();
           dtuAutoResets = 0;
           dtuNextAutoReset = 0;
           dtuPingGot = 1;
           dtuLastPingTick = HAL_GetTick();
-          printf("[DTU PING] ok w=%lus\r\n",
-                 (unsigned long)(dtuPingWinMs / 1000u));
+          printf("[DTU PING] ok w=%lus%s\r\n",
+                 (unsigned long)(dtuPingWinMs / 1000u),
+                 centen_parse_uint(pPing + 4, 60, 86400, &pingSec) ? "" : " (def)");
         }
       }
 
@@ -1714,10 +1722,11 @@ static void processDtuFrame(char *pBuf) {
           dtuNetTimeFailCount = 0;
           printf("[DTU TIME] ts=%lu\r\n", (unsigned long)dtuTimestamp);  /* 重置连续失败计数�?*/
 
-          /* 上报延迟 10 秒：拿到 nettime �?DTU 已连上服务器——重启后
-           * DTU 注网/建立平台连接有窗口期，立即入队的 JSON 会被挤丢
-           * （实测对时帧丢失、配置帧成功）。到期后由主循环统一入队 */
-          syncReportDue = HAL_GetTick() + 10000;
+          /* 对时上报事件驱动：拿到 nettime 后，首条 PING 到达（平台→4G→
+           * DTU→串口端到端证据，DTU 已连上服务器）立即上报；
+           * 10 秒兜底（实测 DTU 注网稳定期，与旧固定延时一致）：
+           * PING 久等不到也照发，避免永不上报 */
+          syncReportDue = HAL_GetTick() + 10000u;
           syncReportPending = 1;
         }
       }
@@ -1821,7 +1830,7 @@ static void processDtuQueries(void) {
       if (dtuNetTimeFailCount >= 5u && dtuAutomaticReset(0)) return;
     }
   } else if (!dtuQueryStage && !dtuQueryPending &&
-      now - dtuCsqTick >= (dtuTimeValid ? getConfigIntervalMs() : 10000u)) {
+      now - dtuCsqTick >= (dtuTimeValid ? getConfigIntervalMs() : DTU_FIRST_QUERY_MS)) {
     dtuCsqTick = now; dtuQueryTick = now; dtuQueryStage = 1;
     cmd = "config,get,csq\r\n";
   } else if (!dtuQueryStage && !dtuQueryPending && dtuTimeValid &&
@@ -2074,9 +2083,11 @@ int main(void) {
     /* [调试] 每秒打印一�?STM32 实时时间 */
 
 
-    /* 上报到期：nettime 成功后延�?10 秒，DTU 平台连接已稳定，
-     * 统一入队 对时�?+ rst_dtu 告知（如有）+ 开机配置帧（如有） */
-    if (syncReportPending && dtuTimeValid && centen_due(HAL_GetTick(), syncReportDue)) {
+    /* 对时上报触发（事件驱动）：拿到 nettime 后，首条 PING 到达（DTU 已
+     * 连上服务器的端到端证据）立即上报；30 秒兜底到期也照发。
+     * 统一入队 对时帧 + rst_dtu 告知（如有）+ 开机配置帧（如有） */
+    if (syncReportPending && dtuTimeValid &&
+        (dtuPingGot || centen_due(HAL_GetTick(), syncReportDue))) {
       syncReportPending = 0;
       batteryValue = GetBatteryPercent();  /* 上报对时前实测一次电量（PA0 分压 ADC） */
       sendTimeSyncToDtu();

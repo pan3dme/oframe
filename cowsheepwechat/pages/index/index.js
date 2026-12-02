@@ -390,7 +390,7 @@ Page({
         that._configLorastr = ''
         if (that.data.deviceInfo) {
           const updated = Object.assign({}, that.data.deviceInfo, {
-            reportInterval: '-', mainPeriod: 0, powerOnTime: '-', gpsReportTime: '-', inPowerOn: true
+            reportInterval: '-', mainPeriod: 0, powerOnTime: '-', gpsReportTime: '-', recvTime: '-', inPowerOn: true
           })
           that.setData({ deviceInfo: updated })
         }
@@ -407,13 +407,18 @@ Page({
     let mainPeriod = 0
     let powerOnTime = '-'
     let gpsReportTime = '-'
+    let recvTime = '-'
     if (configLorastr) {
       const parts = configLorastr.split('|')
       if (parts.length >= 3 && parts[2]) {
         const configParts = parts[2].split(',')
         if (configParts.length >= 1) reportInterval = configParts[0].trim()
         if (configParts.length >= 2) powerOnTime = timeWindowCodec.formatTimeRange(configParts[1].trim())
-        if (configParts.length >= 3) gpsReportTime = timeWindowCodec.formatTimeRange(configParts[2].trim())
+        // 第3段：普通设备=GPS工作时间；中继设备=接收时间窗口
+        if (configParts.length >= 3) {
+          gpsReportTime = timeWindowCodec.formatTimeRange(configParts[2].trim())
+          recvTime = gpsReportTime
+        }
         if (configParts.length >= 4) {
           const mp = parseInt(configParts[3].trim(), 10)
           if (!isNaN(mp) && mp >= 1 && mp <= 10) mainPeriod = mp
@@ -421,7 +426,7 @@ Page({
       }
     }
     const parsed = {
-      reportInterval, mainPeriod, powerOnTime, gpsReportTime,
+      reportInterval, mainPeriod, powerOnTime, gpsReportTime, recvTime,
       inPowerOn: this._isInPowerOnNow(configLorastr)
     }
     // 缓存解析结果：deviceInfo 尚未就绪时先记录，就绪后再由 loadDeviceInfo 应用
