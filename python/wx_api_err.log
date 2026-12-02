@@ -150,3 +150,32 @@ AttributeError: 'RecordsPage' object has no attribute 'page_label'
     ^^^^^^^^^^^^^^^
 AttributeError: 'RecordsPage' object has no attribute 'page_label'
 
+[2026-12-02 16:04:56] 异步回调ok异常: Traceback (most recent call last):
+  File "D:\oframesrc\python\crowui\wx_api.py", line 101, in _dispatch
+    callback(arg)
+  File "D:\oframesrc\python\crowui\leftpages\map_panel.py", line 204, in _on_roads
+    self.scene.clear_all_load_line()
+  File "D:\oframesrc\python\display3d\google_scene3d.py", line 165, in clear_all_load_line
+    result = [obj for obj in self.scene3D.displayList if isinstance(obj, AreaMapDisplay3DSprite)]
+AttributeError: 'NoneType' object has no attribute 'displayList'
+
+[2026-12-02 16:04:57] 异步回调ok异常: Traceback (most recent call last):
+  File "D:\oframesrc\python\crowui\wx_api.py", line 101, in _dispatch
+    callback(arg)
+  File "D:\oframesrc\python\crowui\leftpages\map_panel.py", line 226, in _on_places
+    self.scene.clear_all_place()
+  File "D:\oframesrc\python\display3d\google_scene3d.py", line 118, in clear_all_place
+    result = [obj for obj in self.scene3D.displayList if isinstance(obj, BaseSpaceSprite3D)]
+AttributeError: 'NoneType' object has no attribute 'displayList'
+
+[2026-12-02 16:05:02] 异步回调ok异常: Traceback (most recent call last):
+  File "D:\oframesrc\python\crowui\wx_api.py", line 101, in _dispatch
+    callback(arg)
+  File "D:\oframesrc\python\crowui\leftpages\map_panel.py", line 123, in _on_loaded
+    self._render_devices()
+  File "D:\oframesrc\python\crowui\leftpages\map_panel.py", line 132, in _render_devices
+    self.scene.clear_all_device()
+  File "D:\oframesrc\python\display3d\google_scene3d.py", line 125, in clear_all_device
+    result = [obj for obj in self.scene3D.displayList if isinstance(obj, BaseDeviceSprite3D)]
+AttributeError: 'NoneType' object has no attribute 'displayList'
+
