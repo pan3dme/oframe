@@ -16,7 +16,8 @@ enum {
     CENTEN_FAULT_UART = 2,
     CENTEN_FAULT_DTU = 3,
     CENTEN_FAULT_CLOCK = 4,
-    CENTEN_FAULT_IWDG = 5
+    CENTEN_FAULT_IWDG = 5,
+    CENTEN_FAULT_CMD = 6 /* 用户指令重启：上报 RECBOOT，但不计入故障连续计数 */
 };
 
 typedef struct {

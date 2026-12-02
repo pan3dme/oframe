@@ -45,11 +45,13 @@ static uint32_t dtuLastPingTick   = 0;       /* HAL_GetTick() of last PING */
 static uint8_t  dtuPingGot        = 0;       /* 1 = at least one PING seen */
 static uint32_t dtuPingGraceStart = 0;       /* grace start (boot / post-RST) */
 static uint8_t  dtuRstByPing      = 0;       /* 1 = RST'd by PING timeout */
+static uint8_t  configBootSent = 1;  /* 配置帧待上报：开机置 1（每次重启待发），休眠唤醒重置 1，首次对时后清 0 */
 /* IWDG: nominal 10s; budget against the fastest LSI, not an exact ten seconds. */
 #define WDG_IWDG_RELOAD 1561u        /* LSI 40kHz/256 ≈ 156Hz → 1561 计数 ≈ 10s */
 #define WDG_STREAK_MAGIC CENTEN_BOOT_COOKIE   /* BKP DR1 魔术字：DR2 = 连续咬狗计数（跨复位保持） */
 static uint32_t wdgStreak = 0;       /* Clear only after 60s of stable local services. */
 static uint8_t  wdgIwdgBoot = 0;     /* 1=本次复位由 IWDG 咬狗引起，联网后上报 rst_iwdg */
+static uint8_t  wdgPorBoot = 0;      /* 1=本次复位由断电重启引起，联网后上报 rst_por */
 #define RF_CHK_INTERVAL_MS 30000u   /* RF 健康探针周期：30s 一次 */
 #define RF_CHK_FAIL_LIMIT  3u       /* 连续 3 次回读异常 → 重初始化射频 */
 static uint32_t rfChkTick = 0;       /* 探针节流时间戳 */
@@ -74,9 +76,7 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define EXAMPLE_NAME "CENTEN LoRa gateway" // 工程名称
 #define DEMO_VER "V1.3"                // 演示版本�?
-#define EXAMPLE_DATE "2026/11/26"      // 工程日期
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节�?
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
@@ -86,7 +86,6 @@ typedef struct {
 #define LORA_SYNCTIME_DELAY_MS 2300 // after uplink: wait past cmd frame air time (~1.0s @SF11) before timesync reply
 
 /* Work mode - 工作模式定义 */
-#define MODE_IDLE 0 // 空闲模式
 #define MODE_RX 1   // 接收模式
 /* MODE_TX 已删除：进入该模式的唯一途径是按�?K2，K2 移除后无触发源，
  * 连同 do_tx_send() / txMsg / lastTxTick 一并移除�?
@@ -197,7 +196,6 @@ static char centerStr[32] = "";      // 农场中心坐标 "lat,lng"（空=未�
 static int32_t relayCenterLat = 0;
 static int32_t relayCenterLng = 0;
 static uint8_t relayCenterValid = 0;
-static uint8_t configBootSent = 0;   // 开机配置是否已上报�?=未上�? 1=已上报）
 
 /* DTU 发送队列变�?*/
 static DtuQueueItem_t dtuQueue[DTU_QUEUE_SIZE];
@@ -278,9 +276,14 @@ static uint8_t loraSwOn = 1;         // LoRa 射频开关（1=开, 0=关）
  *       直到区间结束再进入才自动重开 —�?手动关在区间内才有效
  * @warning 工作区间优先级高�?lorasw 指令�?
  *          区间外一律休眠，且拒�?lorasw|1 开�?*/
-static uint8_t prevInWorkWindow = 1;   // 上次是否在工作区间内（边沿检测）
+static uint8_t prevInWorkWindow = 1;   // 上次是否在 DTU 开机时间窗内（边沿检测，第 2 段控制）
+static uint8_t prevLoraWin = 1;        // 上次是否在 LoRa 开启时间窗内（边沿检测，第 3 段控制）
 static uint32_t loraLastRxTick = 0;    // 最近一次收到有效 LoRa 帧的时刻（静默看门狗基准，0=开机未初始化）
 static uint32_t workWinCheckTick = 0;  // 工作区间检测节流时间戳
+
+/* ---- RTC/深度休眠：备份域 RTC 走时（STOP 休眠期间持续），窗外出窗休眠用 ---- */
+static uint8_t rtcTimeValid = 0;       /* 1 = RTC 计数已是真实 unix 时间（nettime 同步过） */
+static volatile uint8_t rtcAlarmFired = 0; /* RTC 报警 IRQ 置位（WFI 唤醒来源标记） */
 
 /* 按键 K1/K2 相关代码已整体移除：本板未焊�?K1/K2，只保留复位�?
  * 移除原因�?MX_GPIO_Init �?K1/K2 引脚配置处的说明（悬空会伪造中断） */
@@ -324,12 +327,14 @@ static uint32_t dateTimeToTimestamp(int year, int month, int day, int hour,
                                     int min, int sec); // 日期转Unix时间�?
 static uint32_t getConfigIntervalMs(void); // �?configStr 解析对时间隔（毫秒）
 static int twoCharToIndex(const char *str); // 2 字符�?TIME_DICT 解成 62 进制�?
-static int getWorkTimeFromConfig(void);    // 取配置里周期后的工作时间字段并解�?
+static int getWorkTimeFromConfig(void);    // 取配置第 2 段（开机时间）字段并解码 → DTU 开关窗
+static int getLoraTimeFromConfig(void);    // 取配置第 3 段（LoRa 开启时间）字段并解码 → LoRa 开关窗�?
 static uint8_t indexToTimeWindow(int idx, uint8_t *outStart,
                                 uint8_t *outEnd); // idx 转工作时间窗�?
 static uint8_t workWindowEndAdj(uint8_t end); // 工作窗口结束小时修正（方案C�?
 static uint8_t getWorkClockHour(void);        // 工作时钟：取当天小时(0~23)
-static uint8_t isInWorkWindow(void);          // 当前是否处于工作区间�?
+static uint8_t isInDtuWindow(void);           // 当前是否处于 DTU 开机时间窗内（第 2 段控制）
+static uint8_t isInLoraWindow(void);          // 当前是否处于 LoRa 开启时间窗内（第 3 段控制）�?
 static void cachePendingCommand(const char *deviceId, const char *cmd,
                                 const char *val, uint32_t timeMin); // 缓存待执行指�?
 static uint8_t
@@ -352,8 +357,18 @@ static void serviceRecovery(void);
 static void noteDtuReply(void);
 static uint8_t dtuAutomaticReset(uint8_t noReply);
 static void recoveryReboot(uint16_t reason);
+static void wdg_feed(void);
 static void wdg_capture_boot(void);
 static void wdg_boot_backoff(void);
+static void rtc_hw_start(void);              /* 备份域 RTC 启动（幂等）+ 恢复跨复位时间 */
+static uint32_t rtc_read_counter(void);      /* 读 RTC 秒计数（unix 秒） */
+static void rtc_sync_from_unix(uint32_t ts); /* nettime 同步 → 写 RTC + 置有效标志 */
+static uint8_t rtc_alarm_set(uint32_t ts);   /* 设 RTC 报警时刻（并清挂起），0=写失败 */
+static void enter_stop_wfi(void);            /* 进 STOP 深度休眠（RTC/EXTI 唤醒） */
+static void deepSleepUntilWorkWindow(void);  /* 窗外 STOP 休眠：周期喂狗，下窗唤醒 */
+static void parkUnusedPins(void);            /* 未用引脚全部置模拟输入（最低漏电） */
+static void dtuUartPinsOff(void);            /* DTU 断电时 PB10 TX 置模拟（防倒灌） */
+static void dtuUartPinsOn(void);             /* DTU 上电时恢复 PB10 TX 复用推挽 */
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -454,7 +469,7 @@ static void serviceRadio(void) {
   }
   if (centen_radio_spi_failed() && !radioRecoverPending) scheduleRadioRecovery();
   if (radioRecoverPending) {
-    if (isInWorkWindow()) {
+    if (isInLoraWindow()) {
       if (rfRecovery.failures >= CENTEN_RF_RECOVERY_LIMIT) recoveryReboot(CENTEN_FAULT_RF);
       if (now - radioRecoveryReportTick >= 60000u) {
         char report[48];
@@ -797,7 +812,7 @@ static uint8_t getWorkClockHour(void) {
  *           �?idx 越界�?275，无对应窗口�?
  * @retval 1=在区间内(可工�?, 0=在区间外(应休�?
  * ===================================================================== */
-static uint8_t isInWorkWindow(void) {
+static uint8_t isInDtuWindow(void) {
   uint8_t ws = 0;
   uint8_t we = 0;
   uint8_t hour;
@@ -809,11 +824,12 @@ static uint8_t isInWorkWindow(void) {
     return 1; /* 开机/复位后前 10 分钟强制视为在区间内：重启必能通信对时 */
 #endif
   if (!dtuTimeValid)
-    return 1; /* �?未对时：不做休眠判断，保持常开 */
+    return 1; /* 未拿到网络对时：不做窗口判断，保持常开（窗口判断必须
+               * 以 nettime 为准，RTC 恢复时间有 LSI 漂移不参与判断） */
 
   wt = getWorkTimeFromConfig();
   if (wt < 0)
-    return 1; /* �?配置无工作时间字�?*/
+    return 1; /* �?配置无开机时间字段 */
 
   if (!indexToTimeWindow(wt, &ws, &we))
     return 1; /* �?idx 越界 */
@@ -825,10 +841,40 @@ static uint8_t isInWorkWindow(void) {
 }
 
 /* =====================================================================
+ * @brief  当前是否处于 LoRa 开启时间窗内（配置第 3 段控制）
+ * @note   开机/复位后前 5 分钟强制视为在窗内（LoRa 必开，不受配置影响）；
+ *         未对时/无第 3 段字段/idx 越界时保持常开
+ * ===================================================================== */
+static uint8_t isInLoraWindow(void) {
+  uint8_t ws = 0;
+  uint8_t we = 0;
+  uint8_t hour;
+  uint8_t end;
+  int wt;
+
+  if (HAL_GetTick() < LORA_BOOT_GRACE_MS)
+    return 1; /* 开机后前 5 分钟 LoRa 强制开启 */
+  if (!dtuTimeValid)
+    return 1; /* 未拿到网络对时：不做窗口判断，保持常开（窗口判断必须
+               * 以 nettime 为准，RTC 恢复时间有 LSI 漂移不参与判断） */
+
+  wt = getLoraTimeFromConfig();
+  if (wt < 0)
+    return 1; /* 配置无 LoRa 开启时间字段 */
+
+  if (!indexToTimeWindow(wt, &ws, &we))
+    return 1; /* idx 越界 */
+
+  hour = getWorkClockHour();
+  end = workWindowEndAdj(we);
+
+  return (hour >= ws && hour < end) ? 1 : 0;
+}
+
+/* =====================================================================
  * @brief  �?configStr �?周期后面的那个参�?并解码成工作时间
  * @note   configStr 三段格式 "<上报周期分钟>,<开机时间2字符>,<接收时间2字符>"，如 "30,0M,0M"
- *         本函数取**第一个逗号之后**的两个字符（第 2 段开机时间）；
- *         第 3 段=接收时间，中继自身不解码（原样转发给节点用）
+ *         本函数取**第一个逗号之后**的两个字符（第 2 段开机时间）→ DTU 开关窗
  *         �?*第一个逗号之后**的两个字�?
  * @retval >=0 = 工作时间(原始�?, -1 = 配置里没有该字段或解码失�?
  * ===================================================================== */
@@ -848,6 +894,409 @@ static int getWorkTimeFromConfig(void) {
   field[2] = '\0';
 
   return twoCharToIndex(field);
+}
+
+/* =====================================================================
+ * @brief  解 configStr 第 3 段（LoRa 开启时间）并解码
+ * @note   三段格式 "<上报周期分钟>,<开机时间2字符>,<LoRa开启时间2字符>"
+ *         本函数取**第二个逗号之后**的两个字符 → LoRa 开关窗
+ * @retval >=0 = LoRa 开启时间(原始 idx), -1 = 无该字段或解码失败
+ * ===================================================================== */
+static int getLoraTimeFromConfig(void) {
+  const char *comma1;
+  const char *comma2;
+  char field[3];
+
+  comma1 = strchr(configStr, ',');
+  if (comma1 == NULL)
+    return -1;
+
+  comma2 = strchr(comma1 + 1, ',');
+  if (comma2 == NULL)
+    return -1;
+
+  if (comma2[1] == '\0' || comma2[2] == '\0')
+    return -1;
+
+  field[0] = comma2[1];
+  field[1] = comma2[2];
+  field[2] = '\0';
+
+  return twoCharToIndex(field);
+}
+
+/* =====================================================================
+ * @brief  A 指令窗口关系校验（三段格式专用，接在 centen_config_valid 之后）
+ * @note   规则: ①DTU 开机时间窗（第 2 段）时长不得小于 1 小时
+ *              ②LoRa 开启时间窗（第 3 段）必须完整落在 DTU 窗内
+ *         编码窗无跨天（end<=24，workWindowEndAdj 特例 23→24），直接比大小
+ * @retval 1=合法, 0=违反窗口关系（拒收：不写内存/Flash、不转发）
+ * ===================================================================== */
+static uint8_t configWindowsValid(const char *val) {
+  const char *c1;
+  const char *c2;
+  char field[3];
+  int dtuIdx;
+  int loraIdx;
+  uint8_t dS = 0, dE = 0;
+  uint8_t lS = 0, lE = 0;
+
+  c1 = strchr(val, ',');
+  if (c1 == NULL)
+    return 0;
+  c2 = strchr(c1 + 1, ',');
+  if (c2 == NULL || c2[1] == '\0' || c2[2] == '\0')
+    return 0;
+
+  field[0] = c1[1];
+  field[1] = c1[2];
+  field[2] = '\0';
+  dtuIdx = twoCharToIndex(field);
+  field[0] = c2[1];
+  field[1] = c2[2];
+  loraIdx = twoCharToIndex(field);
+  if (dtuIdx < 0 || loraIdx < 0)
+    return 0;
+
+  if (!indexToTimeWindow(dtuIdx, &dS, &dE) ||
+      !indexToTimeWindow(loraIdx, &lS, &lE))
+    return 0;
+
+  if ((int)workWindowEndAdj(dE) - (int)dS < 1)
+    return 0; /* DTU 开机窗不足 1 小时（窗口编码最小粒度 1 小时） */
+
+  if (lS < dS || (int)workWindowEndAdj(lE) > (int)workWindowEndAdj(dE))
+    return 0; /* LoRa 窗未完整落在 DTU 窗内 */
+
+  return 1;
+}
+
+/* =====================================================================
+ * @brief  打印当前配置的两个工作时间窗（解码后的可读时刻）
+ * @note   在开机加载配置、A 指令写入成功后各打印一次，供串口核对
+ * ===================================================================== */
+static void printConfigWindows(void) {
+  int wt = getWorkTimeFromConfig();
+  int lt = getLoraTimeFromConfig();
+  uint8_t dS = 0, dE = 0;
+  uint8_t lS = 0, lE = 0;
+
+  if (wt >= 0 && lt >= 0 &&
+      indexToTimeWindow(wt, &dS, &dE) && indexToTimeWindow(lt, &lS, &lE)) {
+    printf("[CFG] DTU=%02u:00~%02u:00(%uh) LORA=%02u:00~%02u:00(%uh)\r\n",
+           dS, workWindowEndAdj(dE),
+           (unsigned)(workWindowEndAdj(dE) - dS),
+           lS, workWindowEndAdj(lE),
+           (unsigned)(workWindowEndAdj(lE) - lS));
+  } else {
+    printf("[CFG] win decode fail\r\n");
+  }
+}
+
+/* =====================================================================
+ *                    RTC 备份域 + STOP 深度休眠
+ *  设计要点（F103 特性，勿动参数前先看这几条）：
+ *  1. IWDG 在 STOP 下持续计数（LSI 不停，且无停狗指令）。IWDG 与 RTC 同用
+ *     LSI，喂狗预算恒为 WDG_IWDG_RELOAD*256/40000 ≈ 10.0 个 RTC 秒，与
+ *     LSI 实际频率无关 → 喂狗周期 RTC_SLEEP_FEED_SEC=5s 有 2 倍余量；
+ *  2. RTC 报警（EXTI17）是 STOP 的唤醒源：每 5s 醒一次喂狗重挂报警，
+ *     到下个 DTU 工作窗开始前 RTC_WAKE_MARGIN_SEC 整体唤醒；
+ *  3. LSI 精度差（30-60kHz）→ RTC 走时漂移大。唤醒后用 RTC 视角判窗，
+ *     醒早了就再睡（醒来重判）；DTU 上电对时后再校准 RTC，自愈；
+ *  4. HAL tick 在 STOP 下冻结：醒来必须用 RTC 重挂 dtuTimestamp，否则
+ *     软件时钟永远停在睡前，窗口判断卡死；
+ *  5. 醒来喂狗路径不跑 HAL/printf（HSI 8MHz 直接再睡），只有整体唤醒才
+ *     SystemClock_Config 恢复 72MHz。
+ * ===================================================================== */
+#define RTC_SLEEP_FEED_SEC  5u   /* STOP 期间喂狗唤醒周期（RTC 秒，预算 10 个） */
+#define RTC_WAKE_MARGIN_SEC 60u  /* 下窗唤醒提前量（秒），吸收 RTC 漂移 */
+#define RTC_VALID_MAGIC     0xA55Au /* BKP DR4：RTC 时间已同步标志（跨复位保持） */
+#define RTC_RTOFF_TRIES     400000u /* RTOFF 超时上限：正常 ~2 RTCCLK(100µs)，
+                                     * 超时说明 RTC 时钟丢失（写会被丢弃） */
+
+/* 等 RTOFF（上次 RTC 写完成）。超时返回 0：RTC 时钟异常，任何后续写都会
+ * 被硬件丢弃——必须放弃 RTC 操作而不是原地死等（死等 = IWDG 咬死重启） */
+static uint8_t rtc_wait_rtoff(void) {
+  uint32_t n = RTC_RTOFF_TRIES;
+
+  while (!(RTC->CRL & RTC_CRL_RTOFF))
+    if (--n == 0u)
+      return 0;
+  return 1;
+}
+
+/* 备份域 RTC 启动（幂等）：LSI→1Hz 秒计数；曾同步过则恢复软件时钟 */
+static void rtc_hw_start(void) {
+  RCC->APB1ENR |= RCC_APB1ENR_PWREN | RCC_APB1ENR_BKPEN;
+  PWR->CR |= PWR_CR_DBP;                       /* 备份域写允许 */
+  RCC->CSR |= RCC_CSR_LSION;
+  while (!(RCC->CSR & RCC_CSR_LSIRDY)) { }
+
+  if (!rtc_wait_rtoff())
+    return;                                    /* RTC 接口异常：跳过，不休眠 */
+  if ((RCC->BDCR & RCC_BDCR_RTCSEL) == 0u) {
+    /* RTCSEL 备份域复位后仅可写一次：选 LSI（不 BDRST——会清 BKP DR1-3
+     * 看门狗跨复位 cookie） */
+    RCC->BDCR |= RCC_BDCR_RTCSEL_1 | RCC_BDCR_RTCEN;
+    RTC->CRL |= RTC_CRL_CNF;
+    RTC->PRLH = 0u;
+    RTC->PRLL = 40000u - 1u;                   /* LSI 40kHz → 1Hz 秒计数 */
+    RTC->CNTH = 0u;
+    RTC->CNTL = 0u;
+    RTC->CRL &= (uint16_t)~RTC_CRL_CNF;
+    /* ★关键修复：等这次配置写完成！CNF 退出写提交需 ~2 个 RTCCLK，
+     * 不等就发后续写（RSF 清除/CRH ALRIE）会被硬件丢弃——ALRIE 一旦
+     * 丢失，RTC 报警无法唤醒 STOP，MCU 带狗入睡被 IWDG ~10s 咬死重启 */
+    if (!rtc_wait_rtoff())
+      return;
+  } else if ((RCC->BDCR & RCC_BDCR_RTCEN) == 0u) {
+    RCC->BDCR |= RCC_BDCR_RTCEN;
+  }
+
+  /* APB 接口与备份域同步：清 RSF 后等硬件置位（复位后读寄存器前置条件）。
+   * RSF 重同步需 ~2 RTCCLK；超时非致命（只影响首次读数精度），继续 */
+  RTC->CRL &= (uint16_t)~RTC_CRL_RSF;
+  {
+    uint32_t n = RTC_RTOFF_TRIES * 4u;
+
+    while (!(RTC->CRL & RTC_CRL_RSF))
+      if (--n == 0u)
+        break;
+  }
+
+  RTC->CRH |= RTC_CRH_ALRIE;                   /* RTC 报警中断使能 */
+  EXTI->IMR |= EXTI_IMR_MR17;
+  EXTI->RTSR |= EXTI_RTSR_TR17;                /* EXTI17 上升沿 = RTC Alarm */
+  NVIC_SetPriority(RTC_Alarm_IRQn, 2u);
+  NVIC_EnableIRQ(RTC_Alarm_IRQn);
+
+  if (BKP->DR4 == RTC_VALID_MAGIC) {
+    rtcTimeValid = 1;
+    dtuTimestamp = rtc_read_counter();         /* 跨复位恢复软件时钟（时间戳展示用） */
+    dtuSyncTick = HAL_GetTick();
+    /* 注意：不置 dtuTimeValid——RTC 时间有 LSI 漂移，不能作为工作窗
+     * 判断依据；窗口门控以网络对时（nettime）为准，未对时一律常开，
+     * DTU 保持上电直到拿到正确的网络时间 */
+  }
+}
+
+static uint32_t rtc_read_counter(void) {
+  return ((uint32_t)RTC->CNTH << 16) | RTC->CNTL;
+}
+
+static uint8_t rtc_write_counter(uint32_t ts) {
+  if (!rtc_wait_rtoff())
+    return 0;
+  RTC->CRL |= RTC_CRL_CNF;
+  RTC->CNTH = ts >> 16;
+  RTC->CNTL = ts & 0xFFFFu;
+  RTC->CRL &= (uint16_t)~RTC_CRL_CNF;
+  return rtc_wait_rtoff();
+}
+
+/* nettime 同步成功后调用：写 RTC + 置跨复位有效标志（写失败不置标志） */
+static void rtc_sync_from_unix(uint32_t ts) {
+  if (!rtc_write_counter(ts))
+    return;
+  BKP->DR4 = RTC_VALID_MAGIC;
+  rtcTimeValid = 1;
+}
+
+/* 设报警时刻并清挂起（进配置模式写 ALRH/ALRL），0=写失败（RTC 异常） */
+static uint8_t rtc_alarm_set(uint32_t ts) {
+  if (!rtc_wait_rtoff())
+    return 0;
+  RTC->CRL |= RTC_CRL_CNF;
+  RTC->ALRH = ts >> 16;
+  RTC->ALRL = ts & 0xFFFFu;
+  RTC->CRL &= (uint16_t)~RTC_CRL_CNF;
+  if (!rtc_wait_rtoff())
+    return 0;
+  RTC->CRL &= (uint16_t)~RTC_CRL_ALRF;         /* F1 RTC 标志写 0 清除 */
+  EXTI->PR = EXTI_PR_PR17;
+  return 1;
+}
+
+/* =====================================================================
+ *                    省电引脚管理（参考 ONLY_SEND low_power.c 方案）
+ *  引脚占用：PA0=ADC PA1=RF_RST PA2=RF_IRQ PA3=DTU_RST PA4=TNOW(代码零引用)
+ *            PA5/6/7=SPI1 PA9/10=调试串口 PB0=RF_CSN PB10/11=DTU串口
+ *            PB15=DTU_PWR；未用：PA4/8/11/12/15、PB3-9、PB12-14、PC13
+ *            （BOOT1=PB2、SWD=PA13/14、LSE=PC14/15 不动）
+ * ===================================================================== */
+#define UNUSED_A (GPIO_PIN_4 | GPIO_PIN_8 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_15)
+#define UNUSED_B (GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7 | \
+                  GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14)
+/* STOP 期间悬空：PA2 IRQ + PA6 MISO（射频睡眠时无输入功能），
+ * PA9/PA10 调试串口（整段 STOP 期间不需要打印）。
+ * 直接改 CRL/CRH 保持 EXTI 边沿选择不动，醒来原样恢复 */
+#define STOP_CRL_MASK ((0xFu << 8) | (0xFu << 24)) /* PA2, PA6 的 CNF+MODE */
+#define STOP_CRH_MASK ((0xFu << 4) | (0xFu << 8))  /* PA9, PA10 的 CNF+MODE */
+
+static uint32_t stopSavedCrl;
+static uint32_t stopSavedCrh;
+
+/* 未用引脚全部置模拟输入（无上下拉）：消除输入缓冲漏电与悬空抖动 */
+static void parkUnusedPins(void) {
+  GPIO_InitTypeDef pin = {0};
+
+  pin.Mode = GPIO_MODE_ANALOG;
+  pin.Pull = GPIO_NOPULL;
+  pin.Pin = UNUSED_A;
+  HAL_GPIO_Init(GPIOA, &pin);
+  pin.Pin = UNUSED_B;
+  HAL_GPIO_Init(GPIOB, &pin);
+  pin.Pin = GPIO_PIN_13;
+  HAL_GPIO_Init(GPIOC, &pin);
+}
+
+/* DTU 断电：PB10(USART3 TX) 置模拟——UART 空闲态推高电平会给断电的 DTU
+ * 倒灌（经 ESD 二极管）。PB11(RX) 本就是输入高阻，无需处理 */
+static void dtuUartPinsOff(void) {
+  GPIO_InitTypeDef pin = {0};
+
+  pin.Mode = GPIO_MODE_ANALOG;
+  pin.Pull = GPIO_NOPULL;
+  pin.Pin = GPIO_PIN_10;
+  HAL_GPIO_Init(GPIOB, &pin);
+}
+
+/* DTU 上电：恢复 PB10 复用推挽（与 HAL_UART_MspInit 里的 USART3 配置一致） */
+static void dtuUartPinsOn(void) {
+  GPIO_InitTypeDef pin = {0};
+
+  pin.Mode = GPIO_MODE_AF_PP;
+  pin.Pull = GPIO_NOPULL;
+  pin.Speed = GPIO_SPEED_FREQ_HIGH;
+  pin.Pin = GPIO_PIN_10;
+  HAL_GPIO_Init(GPIOB, &pin);
+}
+
+static void enter_stop_wfi(void) {
+  /* 进 STOP 前：断开 IRQ/MISO/调试串口引脚 + 屏蔽 EXTI2（射频睡眠期间
+   * PA2 悬空可能误触发，醒来清挂起再恢复） */
+  stopSavedCrl = GPIOA->CRL & STOP_CRL_MASK;
+  stopSavedCrh = GPIOA->CRH & STOP_CRH_MASK;
+  CLEAR_BIT(EXTI->IMR, GPIO_PIN_2);
+  CLEAR_BIT(GPIOA->CRL, STOP_CRL_MASK);
+  CLEAR_BIT(GPIOA->CRH, STOP_CRH_MASK);
+
+  PWR->CR |= PWR_CR_LPDS;                      /* STOP 下 1.8V 域低功耗 */
+  SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
+  __DSB();
+  __WFI();
+  SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
+
+  /* 醒来：先恢复引脚，清掉睡眠期间的假边沿，再放开 EXTI2 */
+  MODIFY_REG(GPIOA->CRL, STOP_CRL_MASK, stopSavedCrl);
+  MODIFY_REG(GPIOA->CRH, STOP_CRH_MASK, stopSavedCrh);
+  EXTI->PR = GPIO_PIN_2;
+  NVIC_ClearPendingIRQ(EXTI2_IRQn);
+  SET_BIT(EXTI->IMR, GPIO_PIN_2);
+}
+
+/* RTC 视角：当前时刻是否已到 DTU 工作窗 */
+static uint8_t rtc_now_in_window(uint32_t ts, uint8_t ws, uint8_t endAdj) {
+  uint8_t hour = (uint8_t)((ts % 86400UL) / 3600UL);
+  return (hour >= ws && hour < endAdj) ? 1u : 0u;
+}
+
+/* 下一次 DTU 窗开始的 unix 时刻（窗起点 = 当天 ws 整点，已过则取明天） */
+static uint32_t next_window_start_ts(uint32_t now, uint8_t ws) {
+  uint32_t dayStart = now - (now % 86400UL);
+  uint32_t cand = dayStart + (uint32_t)ws * 3600UL;
+  if (cand <= now)
+    cand += 86400UL;
+  return cand;
+}
+
+/*
+ * @brief  窗外深度休眠：STOP + RTC 周期喂狗，下个 DTU 工作窗整体唤醒
+ * @note   前置条件（主循环判定）：DTU/LoRa 均在窗外、时间可信、无待发无恢复
+ * @warning IWDG 在 STOP 下持续计数，休眠循环必须 ≤10 RTC 秒喂一次狗
+ */
+static void deepSleepUntilWorkWindow(void) {
+  int wt;
+  uint8_t ws = 0;
+  uint8_t we = 0;
+  uint8_t endAdj;
+  uint32_t now;
+  uint32_t wakeTs;
+  uint32_t feedTs;
+
+  wt = getWorkTimeFromConfig();
+  if (wt < 0 || !indexToTimeWindow(wt, &ws, &we))
+    return;                                    /* 无窗配置：保持常开不休眠 */
+  endAdj = workWindowEndAdj(we);
+
+  now = rtc_read_counter();
+  wakeTs = next_window_start_ts(now, ws);
+  if (wakeTs > (uint32_t)RTC_WAKE_MARGIN_SEC)
+    wakeTs -= RTC_WAKE_MARGIN_SEC;
+
+  /* 防御性收口：正常时序下边沿块已在本秒内关过 DTU/LoRa，但这里不依赖
+   * 边沿是否触发，进 STOP 前强制收口，任何中间态都不带电入睡：
+   *   ① PB15 拉高 = DTU 断电（MOS 关断，STOP 期间电平保持）
+   *   ② PB10 置模拟 = 断电 DTU 防倒灌
+   *   ③ LoRa 若未睡（loraSwOn=1）强制 rf_deepsleep；已睡则跳过（无重复 SPI） */
+  HAL_GPIO_WritePin(DTU_PWR_GPIO_Port, DTU_PWR_Pin, DTU_PWR_OFF_LEVEL);
+  dtuUartPinsOff();
+  if (loraSwOn)
+    lora_rf_sleep();
+
+  /* ★报警链路自检（醒着做，入睡前必须通过）：挂 now+2 的报警，等它到点。
+   * rtcAlarmFired=1 证明 CNT→ALRF→ALRIE→NVIC→ISR 端到端可用——STOP 里
+   * 只有这套硬件链能唤醒，任何一环坏都不能入睡（否则必然 IWDG 咬死）。
+   * RTC 秒实际 0.67~2s（LSI 30-60kHz），给 4 个 tick 预算 */
+  rtcAlarmFired = 0;
+  if (!rtc_alarm_set(now + 2u)) {
+    printf("[SLEEP] rtc write fail, stay awake\r\n");
+    return;
+  }
+  {
+    uint32_t t0 = HAL_GetTick();
+
+    while (!rtcAlarmFired) {
+      wdg_feed();
+      if (HAL_GetTick() - t0 > 9000u) {
+        printf("[SLEEP] alarm selftest fail, stay awake\r\n");
+        return;
+      }
+    }
+  }
+  printf("[SLEEP] enter stop, DTU窗 %02u:00, wake in %lus\r\n",
+         ws, (unsigned long)(wakeTs - now));
+  wdg_feed();
+
+  do {
+    feedTs = now + (uint32_t)RTC_SLEEP_FEED_SEC;
+    if (!rtc_alarm_set(feedTs < wakeTs ? feedTs : wakeTs)) {
+      /* RTC 中途异常：不能带狗入睡，恢复时钟后回主循环保持常开 */
+      SystemClock_Config();
+      printf("[SLEEP] rtc err mid-sleep, stay awake\r\n");
+      return;
+    }
+    enter_stop_wfi();                          /* ← 主睡眠：仅 RTC 报警等唤醒 */
+    wdg_feed();                                /* HSI 8MHz 直接喂狗再睡，不跑 HAL */
+    now = rtc_read_counter();
+  } while (!rtc_now_in_window(now, ws, endAdj));
+
+  SystemClock_Config();                        /* 整体唤醒：恢复 72MHz PLL */
+  wdg_feed();
+  /* 软件时钟从 RTC 重挂（HAL tick 冻结过，不重挂窗口判断会卡死）。
+   * 不置 dtuTimeValid：醒来后未对时→窗口兜底常开→DTU 上电拿 nettime
+   * 重新锚定后，窗口门控才恢复生效（RTC 漂移不参与窗口判断） */
+  dtuTimestamp = now;
+  dtuSyncTick = HAL_GetTick();
+  configBootSent = 1;        /* 唤醒后首次对时也上报一次配置信息 */
+  printf("[SLEEP] wake in work window, resume\r\n");
+}
+
+/* RTC 报警唤醒中断（EXTI17）：清标志，由休眠循环继续 */
+void RTCAlarm_IRQHandler(void) {
+  RTC->CRL &= (uint16_t)~RTC_CRL_ALRF;
+  EXTI->PR = EXTI_PR_PR17;
+  rtcAlarmFired = 1;
 }
 
 /* =====================================================================
@@ -999,7 +1448,10 @@ static void loadConfigFromFlash(void) {
       char text[32];
       if (*(const uint32_t *)CONFIG_FLASH_ADDR == CONFIG_MAGIC) {
         flash_read_str(CONFIG_FLASH_ADDR + 4u, text, sizeof(text));
-        if (centen_config_valid(text)) strcpy(configStr, text);
+        /* 恢复同样要求窗口关系合规（与 A 指令接收口径一致），
+         * 旧固件存的不合规配置 → 回退默认 "30,0M,0M" */
+        if (centen_config_valid(text) && configWindowsValid(text))
+          strcpy(configStr, text);
       }
       if (*(const uint32_t *)(CONFIG_FLASH_ADDR + CENTER_FLASH_OFF) == CENTER_MAGIC) {
         flash_read_str(CONFIG_FLASH_ADDR + CENTER_FLASH_OFF + 4u, text, sizeof(text));
@@ -1011,6 +1463,7 @@ static void loadConfigFromFlash(void) {
   loraSwOn = 1;
   printf("[FLASH] cfg=%s center=%s sequence=%lu\r\n", configStr, centerStr,
          (unsigned long)configSequence);
+  printConfigWindows();
 }
 
 static void loadNameFromFlash(void) {
@@ -1497,7 +1950,7 @@ static void parseDtuCommand(char *buf) {
   if (strcmp(cmd, "relayreboot") == 0) {
     printf("[DTU] reboot\r\n");
     HAL_Delay(500);
-    NVIC_SystemReset();
+    recoveryReboot(CENTEN_FAULT_CMD); /* 记录重启原因，重启后上报 RECBOOT|6 */
   } else if (strcmp(cmd, "mapcenter") == 0) {
     /* 设置农场中心坐标：先验格式和地理范围，只有合法才写内�?+ Flash�?
      * �?double 解析，避�?109.39087 这类 8 位有效数字被 float 截断�?*/
@@ -1533,16 +1986,20 @@ static void parseDtuCommand(char *buf) {
       printf("[DTU] dbg=%d\r\n", debugVal);
     }
   } else if (strcmp(cmd, "A") == 0) {
-    if (centen_config_valid(val)) {
+    if (!centen_config_valid(val)) {
+      printf("[DTU] badval\r\n");
+    } else if (!configWindowsValid(val)) {
+      /* 格式合法但窗口关系不合规：DTU 窗<1h 或 LoRa 窗不在 DTU 窗内 → 跳过 */
+      printf("[DTU] badwin %s\r\n", val);
+    } else {
       char previous[32];
       strcpy(previous, configStr);
       strncpy(configStr, val, sizeof(configStr) - 1);
       configStr[sizeof(configStr) - 1] = '\0';
       if (!flash_save_all()) strcpy(configStr, previous);
       printf("[DTU] cfg %s\r\n", configStr);
+      printConfigWindows();
       sendConfigToDtu();
-    } else {
-      printf("[DTU] badval\r\n");
     }
   } else if (strcmp(cmd, "gpstm") == 0) {
     /* gpstm 中继指令：仅�?deviceId 匹配本机时激活，记录当前时间和有效时�?*/
@@ -1574,7 +2031,7 @@ static void parseDtuCommand(char *buf) {
       /* 1 �?唤醒
        * @warning 工作时间优先：不在工作区间内时一律拒绝开启，
        *          lorasw 只能在区间内生效，不能越权把区间外的射频打开 */
-      if (!isInWorkWindow()) {
+      if (!isInLoraWindow()) {
         printf("[DTU] lorasw no\r\n");
       } else if (loraSwOn) {
         printf("[DTU] rf on\r\n");
@@ -1717,6 +2174,7 @@ static void processDtuFrame(char *pBuf) {
           dtuTimestamp = dateTimeToTimestamp(y, mo, d, h, mi, s);
           dtuSyncTick = HAL_GetTick(); // 记录对时时刻
           dtuTimeValid = 1;
+          rtc_sync_from_unix(dtuTimestamp); /* RTC 校准（备份域走时，休眠调度用） */
           dtuQueryAnswered = 1;
           dtuQueryPending = 0; // 标记网络时间已获�?
           dtuNetTimeFailCount = 0;
@@ -1913,7 +2371,7 @@ static void serviceUartRecovery(void) {
 static void serviceRecovery(void) {
   uint32_t now = HAL_GetTick();
   uint32_t replyWindow = dtuTimeValid ? getConfigIntervalMs() + 60000u : DTU_RECOVERY_GRACE_MS;
-  int radioExpected = isInWorkWindow() && (loraSwOn || radioRecoverPending);
+  int radioExpected = isInLoraWindow() && (loraSwOn || radioRecoverPending);
   int radioHealthy = !radioExpected || (loraSwOn && !radioRecoverPending &&
       radioProbeGood && now - radioProbeTick < 90000u && !centen_radio_spi_failed());
   int uartHealthy = !uartRecoveryPending && !centenDtuRxRecover &&
@@ -1965,8 +2423,9 @@ static void wdg_capture_boot(void) {
       (bootResetFlags & (RCC_CSR_SFTRSTF | RCC_CSR_IWDGRSTF)))
     reason = (uint16_t)BKP->DR4;
   wdgIwdgBoot = !powerOn && (bootResetFlags & RCC_CSR_IWDGRSTF) != 0;
+  wdgPorBoot = powerOn;                /* 断电重启：联网后上报 rst_por（参考 SEND） */
   wdgStreak = centen_boot_streak(previous, valid, powerOn, wdgIwdgBoot, reason);
-  recoveryBootReason = reason >= CENTEN_FAULT_RF && reason <= CENTEN_FAULT_CLOCK ?
+  recoveryBootReason = reason >= CENTEN_FAULT_RF && reason <= CENTEN_FAULT_CMD ?
       reason : (wdgIwdgBoot ? CENTEN_FAULT_IWDG : CENTEN_FAULT_NONE);
   recoveryBootReportPending = recoveryBootReason != CENTEN_FAULT_NONE;
   BKP->DR1 = WDG_STREAK_MAGIC;
@@ -2025,6 +2484,10 @@ int main(void) {
   MX_USART3_UART_Init(); // USART3 初始化（DTU 通信�?15200 波特率）
   MX_ADC1_Init();      /* ADC1 初始化（PA0 电池分压采样，与 SEND 项目同方案：100K+100K 1:1） */
 
+  /* 未用引脚置模拟输入省电（PA4/8/11/12/15、PB3-9、PB12-14、PC13，
+   * 方案与 ONLY_SEND low_power.c 一致） */
+  parkUnusedPins();
+
   /* 初始�?NVIC 中断控制器（LoRa IRQ 使用 PA2 EXTI�?*/
   MX_NVIC_Init();
   /* USER CODE BEGIN 2 */
@@ -2041,6 +2504,13 @@ int main(void) {
   /* �?Flash 加载配置 */
   loadConfigFromFlash();
   loadNameFromFlash();   /* override default if a bindDeviceId was saved */
+
+  /* RTC 备份域启动（休眠调度 + 跨复位时间恢复）；曾同步过则软件时钟立即
+   * 从 RTC 恢复，避免复位后按 1970 基准误判工作窗 */
+  rtc_hw_start();
+  printf("[RTC] %s ts=%lu\r\n",
+         rtcTimeValid ? "restored" : "not set",
+         (unsigned long)rtc_read_counter());
 
   /* 开机打印一次工作时间解码结果，供核对字典顺序是否正�?*/
 
@@ -2107,6 +2577,13 @@ int main(void) {
         wdgIwdgBoot = 0;
         recoveryBootReportPending = 0;
       }
+      /* 断电重启（POR）：参考 SEND，联网后上报一次告知服务器 */
+      if (wdgPorBoot) {
+        char porStr[48];
+        snprintf(porStr, sizeof(porStr), "8|%s|rst_por", (char *)deviceName);
+        sendToDtu(porStr, dtuCsqRssi, 0);
+        wdgPorBoot = 0;
+      }
       if (dtuRstByCsq) {
         char rstStr[48];
         snprintf(rstStr, sizeof(rstStr), "8|%s|rst_dtu", (char *)deviceName);
@@ -2123,9 +2600,10 @@ int main(void) {
         sendToDtu(rstStr, dtuCsqRssi, 0);
         dtuRstByPing = 0;
       }
-      // 开机后首次获取到网络时间，上报一次配置信息（仅上报一次）
-      if (!configBootSent) {
-        configBootSent = 1;
+      /* 每次重启 / 每次休眠唤醒后的首次对时：上报一次配置信息
+       * （configBootSent 开机初始化为 1，休眠唤醒路径重新置 1） */
+      if (configBootSent) {
+        configBootSent = 0;
         sendConfigToDtu();
       }
     }
@@ -2161,15 +2639,16 @@ int main(void) {
      * 直到区间结束再进入才自动重开，手动关在区间内因此仍然有效
      * 工作区间优先级高�?lorasw 指令：区间外一律休�?*/
     if (HAL_GetTick() - workWinCheckTick >= 1000) {
-      uint8_t inWin = isInWorkWindow();
+      uint8_t inDtuWin = isInDtuWindow();   /* 第 2 段开机时间 → DTU 开关窗 */
+      uint8_t inLoraWin = isInLoraWindow(); /* 第 3 段 LoRa 开启时间 → LoRa 开关窗 */
 
       workWinCheckTick = HAL_GetTick();
 
-      /* 链路静默看门狗：工作区间内且 LoRa 接收开启时，连续 10 分钟未收到
+      /* 链路静默看门狗：LoRa 窗内且接收开启时，连续 10 分钟未收到
        * 任何有效 LoRa 帧 → 经 DTU 上报识别帧 8|dev|DTUSILENT|静默秒数|，
        * 然后重新计时；再静默 10 分钟则再次上报。
-       * 区间外或手动 lorasw|0 关射频期间不计时，恢复后从零重算 */
-      if (inWin && loraSwOn) {
+       * 窗外或手动 lorasw|0 关射频期间不计时，恢复后从零重算 */
+      if (inLoraWin && loraSwOn) {
         if (loraLastRxTick == 0u) {
           loraLastRxTick = HAL_GetTick();          /* 开机首次检查先建立基准 */
         } else {
@@ -2196,7 +2675,7 @@ int main(void) {
 
       /* Check the stored frequency AND RX mode every 30s. These are local
        * register probes, not proof that an over-the-air packet can arrive. */
-      if (inWin && loraSwOn && !radioTxActive && !radioRecoverPending &&
+      if (inLoraWin && loraSwOn && !radioTxActive && !radioRecoverPending &&
           HAL_GetTick() - rfChkTick >= RF_CHK_INTERVAL_MS) {
         uint32_t freq = rf_read_freq();
         uint8_t mode = rf_get_mode();
@@ -2222,34 +2701,53 @@ int main(void) {
         }
       }
 
-      if (inWin != prevInWorkWindow) {
-        if (inWin) {
-          printf("[WORK] on\r\n");
+      /* LoRa 开关窗（第 3 段）：进出窗边沿自动开/关射频 */
+      if (inLoraWin != prevLoraWin) {
+        if (inLoraWin) {
+          printf("[LORA窗] on\r\n");
           if (!loraSwOn)
             lora_rf_wake();
+        } else {
+          printf("[LORA窗] off\r\n");
+          if (loraSwOn)
+            lora_rf_sleep();
+        }
+        prevLoraWin = inLoraWin;
+      }
+
 #if DTU_WIN_GATE
-          /* 工作区间开始：DTU 上电，重置链路状态重新握手/对时 */
+      /* DTU 开关窗（第 2 段开机时间）：进窗上电并重置链路状态重新握手/对时；
+       * 出窗清队列后断电（RTC 时间保持；不上报、不跑 DTU 看门狗/复位链，
+       * 下次进窗重新握手对时） */
+      if (inDtuWin != prevInWorkWindow) {
+        if (inDtuWin) {
+          printf("[DTU窗] on\r\n");
+          dtuUartPinsOn(); /* 先恢复 PB10 复用推挽，再给 DTU 上电 */
           HAL_GPIO_WritePin(DTU_PWR_GPIO_Port, DTU_PWR_Pin, DTU_PWR_ON_LEVEL);
           dtuCsqTick = dtuQueryTick = dtuRecoveryStart = dtuPingGraceStart =
             dtuLastPingTick = dtuCsqAnswerTick = HAL_GetTick();
           dtuQueryStage = dtuQueryPending = 0;
           dtuNetTimeFailCount = 0;
           dtuPingGot = 0;
-#endif
         } else {
-          printf("[WORK] off\r\n");
-          if (loraSwOn)
-            lora_rf_sleep();
-#if DTU_WIN_GATE
-          /* 工作区间结束：清队列后 DTU 断电（RTC 时间保持；
-           * 不上报、不跑 DTU 看门狗/复位链，下次进区间重新握手对时） */
-          printf("[DTU窗] 区间结束，清队列 %u 条，DTU 断电\r\n",
+          printf("[DTU窗] off：清队列 %u 条，DTU 断电\r\n",
                  (unsigned)dtuQueueCount);
           dtuQueueCount = 0; dtuQueueHead = dtuQueueTail = 0;
           HAL_GPIO_WritePin(DTU_PWR_GPIO_Port, DTU_PWR_Pin, DTU_PWR_OFF_LEVEL);
-#endif
+          dtuUartPinsOff(); /* 断电后 PB10 置模拟，UART 空闲高电平不再倒灌 DTU */
         }
-        prevInWorkWindow = inWin;
+        prevInWorkWindow = inDtuWin;
+      }
+#endif
+
+      /* 窗外深度休眠：DTU 窗外（校验保证 LoRa 窗⊆DTU 窗，此时 LoRa 必然
+       * 也已关）且时间可信、无待发/无恢复任务 → STOP 休眠，RTC 每 5s 喂
+       * IWDG（STOP 下 IWDG 持续计数，预算 ~10 个 RTC 秒），下个 DTU 窗
+       * 开始前 1 分钟整体唤醒，回主循环由边沿逻辑自动 DTU 上电 */
+      if (!inDtuWin && !inLoraWin && rtcTimeValid && dtuTimeValid &&
+          dtuQueueCount == 0 && syncReportPending == 0 &&
+          !radioTxActive && !radioRecoverPending && !uartRecoveryPending) {
+        deepSleepUntilWorkWindow();
       }
     }
 
