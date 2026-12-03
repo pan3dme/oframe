@@ -2,7 +2,7 @@
 """树莓派 4B DEMO：复刻桌面端功能，两个模块独立、可切换。
 
 模块一：数据分析（AnalysisPage + 卫星地图）
-模块二：功能中心（LeftPanel：登录/设备详情/列表/功能/地图/牛羊/记录/电量/指令/道路地名）
+模块二：设备中心（LeftPanel：登录/设备详情/列表/功能/地图/牛羊/记录/电量/指令/道路地名）
 
 原项目左右并排的 QSplitter 在这里改为顶层 QTabWidget，一次只显示一个模块，
 点顶部标签即可切换；3D 场景用 NullScene 桩替代（本项目不启用 3D 引擎）。
@@ -52,8 +52,8 @@ class MainWindow(QMainWindow):
         self.left_panel = LeftPanel(self.api, self.scene)
 
         self.tabs.addTab(self.analysis_page, "数据分析")
-        self.tabs.addTab(self.left_panel, "功能中心")
-        self.tabs.setCurrentIndex(1)  # 默认进功能中心（登录页）
+        self.tabs.addTab(self.left_panel, "设备中心")
+        self.tabs.setCurrentIndex(1)  # 默认进设备中心（登录页）
 
 
 def main() -> int:
