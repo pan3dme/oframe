@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rpi4b-demo001"
+version = "0.2.0"
+description = "Raspberry Pi 4B dual-module desktop demo (data analysis + functional center)"
+requires-python = ">=3.9"
+dependencies = [
+    "PyQt6>=6.6",
+    "requests>=2.31",
+    "tablestore>=5.0",
+]
+
+[tool.setuptools]
+py-modules = ["main", "config", "coord_transform"]
