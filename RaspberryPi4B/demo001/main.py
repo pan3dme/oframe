@@ -17,6 +17,7 @@ from crowui import theme
 from crowui.leftpages.analysis_page import AnalysisPage
 from crowui.leftpanel import LeftPanel
 from crowui.null_scene import NullScene
+from crowui.pan3d_view import Pan3DView
 from crowui.wx_api import WxApi
 
 
@@ -53,6 +54,7 @@ class MainWindow(QMainWindow):
 
         self.tabs.addTab(self.analysis_page, "数据分析")
         self.tabs.addTab(self.left_panel, "设备中心")
+        self.tabs.addTab(Pan3DView(), "3D视屏")
         self.tabs.setCurrentIndex(1)  # 默认进设备中心（登录页）
 
 

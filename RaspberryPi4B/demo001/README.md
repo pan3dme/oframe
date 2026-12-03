@@ -17,7 +17,7 @@ demo001/
 ├── config.py            # 轻量配置（去掉 pan3d 依赖）
 ├── coord_transform.py   # 坐标转换
 ├── crowui/              # 从原项目复刻的 UI/网络层
-│   ├── leftpanel.py     # 功能中心总控
+│   ├── leftpanel.py     # 设备中心总控
 │   ├── wx_api.py        # WxApi（HTTP + OTS，异步回调中心）
 │   ├── wx_codec.py / theme.py / ots_sync.py / battery_swap.py / sat_map_widget.py
 │   ├── null_scene.py    # 3D 场景空桩
@@ -49,7 +49,7 @@ pip3 install tablestore
 python3 main.py
 ```
 
-首次启动默认进入「功能中心」登录页；登录后可用底部 4 个 Tab 切换设备详情/列表/功能/地图。点顶部「数据分析」切换模块。
+首次启动默认进入「设备中心」登录页；登录后可用底部 4 个 Tab 切换设备详情/列表/功能/地图。点顶部「数据分析」切换模块。
 
 ## 说明
 
