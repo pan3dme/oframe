@@ -295,12 +295,15 @@ Page({
       // 工作时段内按"上报周期"推算；不在工作时段按"主周期"推算（未配置主周期则回退上报周期）
       const nowMs = Date.now()
       const effIntervalMin = this._effectiveIntervalFor({ reportIntervalMin, mainPeriodMin, cadenceWin }, nowMs)
-      const cd = this._buildCountdownState(lastTs, effIntervalMin, nowMs)
+      const isRelay = this._isRelay(item)
+      // 中继：不在开DTU时间窗口（配置第2段）时，倒计时指向下一次开DTU时间点
+      const cd = this._buildCountdownState(lastTs, effIntervalMin, nowMs, { isRelay, cadenceWin })
+      // 中继当前处于非DTU工作时间 → 设备名后显示（关机中）（实时判断，随每秒定时器在 tick 中更新）
+      const relayOff = isRelay && !!cadenceWin && this._nextRelayOpenTs(cadenceWin, nowMs) !== 0
 
       // 信号图标颜色：
       // 中继设备（有 ProductKey）：不在工作区间 → 灰色
       // 其它设备（GPS设备）：超过2个上报周期未上报数据 → 灰色
-      const isRelay = !!(item.ProductKey && item.ProductKey !== '-')
       const signalColor = isRelay
         ? (isDormant ? '#999999' : '#4caf50')
         : (cd.overdue ? '#999999' : '#4caf50')
@@ -335,6 +338,8 @@ Page({
         battery,
         batteryColor: isDormant ? '#999999' : (battery && parseFloat(battery) < 50) ? '#f44336' : '#333',
         isDormant: isDormant,
+        isRelay: isRelay,
+        relayOff: relayOff,
         powerOnTime: (cfg && cfg.powerOnTime) || '-',
         signalColor: signalColor,
         nameColor: nameColor,
@@ -522,11 +527,26 @@ Page({
   //   未到下次预计 → 绿色（倒计时中）
   //   已过下次预计、未超过1个完整周期 → 红色（超时）
   //   已超过1个完整周期仍未上报（约2个周期无数据）→ 灰色（久未上报）
-  _buildCountdownState(lastTs, intervalMin, now) {
+  _buildCountdownState(lastTs, intervalMin, now, item) {
     const empty = { text: '', color: '#999', bgColor: '#f5f5f5', nextText: '', overdue: false }
     if (!lastTs || isNaN(lastTs)) return empty
 
     const fmtTime = (ts) => this._formatFullTime(ts)
+    // 中继设备：不在开DTU时间窗口（配置第2段 powerWin）时不会上报，
+    // 倒计时不再按"最后上报时间+周期"推算，而是指向"下一次开DTU的时间点"；
+    // 与信号图标/设备名的休眠态一致，徽章也用灰色（非异常，不标绿）
+    if (item && item.isRelay && item.cadenceWin) {
+      const nextOpenTs = this._nextRelayOpenTs(item.cadenceWin, now)
+      if (nextOpenTs) {
+        return {
+          text: '距下次 ' + this._formatClock(nextOpenTs - now),
+          color: '#999',
+          bgColor: '#f5f5f5',
+          nextText: '下次开DTU ' + fmtTime(nextOpenTs),
+          overdue: false
+        }
+      }
+    }
     if (!intervalMin || intervalMin <= 0) {
       // 配置表无上报间隔 → 无法推算下次预计时间
       return {
@@ -575,6 +595,20 @@ Page({
     }
   },
 
+  // 中继下一次"开DTU"的时间戳；当前已在窗口内返回 0
+  // win: 配置第2段开机窗口 { start, end }（小时），end=23 代表 23:59
+  // 窗口未开始 → 今天 start:00；窗口已过 → 明天 start:00
+  _nextRelayOpenTs(win, now) {
+    if (!win || typeof win.start !== 'number' || typeof win.end !== 'number') return 0
+    const d = now ? new Date(now) : new Date()
+    const cur = d.getHours() * 60 + d.getMinutes()
+    const start = win.start * 60
+    const end = win.end === 23 ? 23 * 60 + 59 : win.end * 60
+    if (cur >= start && cur < end) return 0 // 正在开DTU窗口内，按正常周期倒计时
+    const todayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate(), win.start, 0, 0, 0).getTime()
+    return cur < start ? todayStart : todayStart + 86400000
+  },
+
   // 毫秒 → 倒计时文本（≥1小时 HH:MM:SS，不足1小时 MM:SS）
   _formatClock(ms) {
     const total = Math.max(0, Math.floor(ms / 1000))
@@ -617,13 +651,15 @@ Page({
     for (let i = 0; i < list.length; i++) {
       const it = list[i]
       const effMin = this._effectiveIntervalFor(it, now)
-      const cd = this._buildCountdownState(it.lastReportTs, effMin, now)
+      const cd = this._buildCountdownState(it.lastReportTs, effMin, now, it)
       patch['deviceList[' + i + '].countdownText'] = cd.text
       patch['deviceList[' + i + '].timeColor'] = cd.color
       patch['deviceList[' + i + '].timeBgColor'] = cd.bgColor
       patch['deviceList[' + i + '].nextTimeText'] = cd.nextText
       patch['deviceList[' + i + '].dotColor'] = cd.color
       patch['deviceList[' + i + '].overdue'] = cd.overdue
+      // 中继跨过开DTU窗口边界时实时切换（关机中）显示
+      patch['deviceList[' + i + '].relayOff'] = !!(it.isRelay && it.cadenceWin && this._nextRelayOpenTs(it.cadenceWin, now))
     }
     this.setData(patch)
   },

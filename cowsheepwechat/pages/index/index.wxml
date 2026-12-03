@@ -31,7 +31,7 @@
 
         <view class="header-info">
           <view class="header-title-row">
-            <text class="header-title">{{deviceInfo.deviceId}}<block wx:if="{{deviceInfo.rename}}"> ({{deviceInfo.rename}})</block><block wx:if="{{type8Info && type8Info.version}}"> <text class="header-version">{{type8Info.version}}</text></block></text>
+            <text class="header-title">{{deviceInfo.deviceId}}<text wx:if="{{deviceInfo.ProductKey && !deviceInfo.inPowerOn}}">（关机中）</text><block wx:if="{{deviceInfo.rename}}"> ({{deviceInfo.rename}})</block><block wx:if="{{type8Info && type8Info.version}}"> <text class="header-version">{{type8Info.version}}</text></block></text>
           </view>
           <view class="header-info-grid">
             <view class="hi-item">

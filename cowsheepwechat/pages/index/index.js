@@ -83,6 +83,9 @@ Page({
     }
     if (!this._checkLogin()) return
     this._readSettings()
+    // 中继「（关机中）」：回到页面时刷新开DTU窗口状态，并启动边界自动刷新
+    this._refreshInPowerOn()
+    this._startWindowTimer()
     // 每次展示都刷新版本号显示（tab 页 onLoad 只执行一次，缓存可能在此期间被其它页面更新）
     const t8Device = this.data.selectedDeviceId || dataCache.getHomeSelectedDevice()
     if (t8Device) this._refreshType8Info(t8Device)
@@ -130,6 +133,7 @@ Page({
   onHide() {
     // 页面隐藏时收回首页 TAB 转圈态，避免下次进入残留
     this._setHomeTabSpinning(false)
+    this._stopWindowTimer()
   },
 
   // 点击底部"设备详情"TAB（已在首页）：无感刷新设备信息/配置/当天记录
@@ -452,6 +456,28 @@ Page({
     const startMinutes = win.start * 60
     const endMinutes = win.end === 23 ? 23 * 60 + 59 : win.end * 60
     return currentMinutes >= startMinutes && currentMinutes < endMinutes
+  },
+
+  // 按当前时间刷新"是否在开DTU时间窗口"（中继设备名后的「（关机中）」依赖此状态）
+  _refreshInPowerOn() {
+    if (!this.data.deviceInfo || !this._configLorastr) return
+    const inPowerOn = this._isInPowerOnNow(this._configLorastr)
+    if (this.data.deviceInfo.inPowerOn !== inPowerOn) {
+      this.setData({ 'deviceInfo.inPowerOn': inPowerOn })
+    }
+  },
+
+  // 每 30 秒检查一次窗口边界，跨过开/关机时间点时自动切换显示
+  _startWindowTimer() {
+    this._stopWindowTimer()
+    this._windowTimer = setInterval(() => { this._refreshInPowerOn() }, 30000)
+  },
+
+  _stopWindowTimer() {
+    if (this._windowTimer) {
+      clearInterval(this._windowTimer)
+      this._windowTimer = null
+    }
   },
 
   // ========== 数据记录 ==========
