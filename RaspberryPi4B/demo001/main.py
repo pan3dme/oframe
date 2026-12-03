@@ -25,16 +25,13 @@ class MainWindow(QMainWindow):
         super().__init__()
         settings.current_mode = "small_2d"
         self.setWindowTitle("牛羊GPS管理 - 双模块版")
-        # 7 寸 HDMI 触摸屏通常为 1024x600：小屏时占满可用区域，大屏保持原尺寸
+        # PC 上保持固定窗口（不占满）；仅 7 寸 HDMI 屏（约 1024x600 横屏）时占满
         screen = QApplication.primaryScreen()
-        if screen is not None:
-            geo = screen.availableGeometry()
-            if geo.width() <= 1280 or geo.height() <= 720:
-                self.setGeometry(geo)
-            else:
-                self.setGeometry(100, 50, 1440, 860)
+        geo = screen.availableGeometry() if screen is not None else None
+        if geo is not None and geo.width() <= 1100 and geo.height() <= 700 and geo.width() > geo.height():
+            self.setGeometry(geo)
         else:
-            self.setGeometry(100, 50, 1440, 860)
+            self.setGeometry(100, 0,860,1024 )
 
         self.api = WxApi()
         self.scene = NullScene()
