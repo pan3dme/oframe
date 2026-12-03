@@ -13,5 +13,24 @@ dependencies = [
     "tablestore>=5.0",
 ]
 
+[project.optional-dependencies]
+# 唤醒词语音面板依赖；PC 与树莓派 64 位（aarch64）均可用 onnxruntime。
+voice = [
+    "vosk>=0.3",
+    "openwakeword>=0.6",
+    "sounddevice>=0.4",
+    "numpy>=1.24",
+]
+# 3D 场景（pan3d）运行依赖。
+scene3d = [
+    "pygame>=2.5",
+    "pynput>=1.7",
+    "matplotlib>=3.7",
+    "PyOpenGL>=3.1",
+    "PyGLM>=2.7",
+    "moderngl>=5.8",
+    "pycollada>=0.7",
+]
+
 [tool.setuptools]
 py-modules = ["main", "config", "coord_transform"]

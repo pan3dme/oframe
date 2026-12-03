@@ -1,0 +1,162 @@
+22:11:24 VoicePanel 初始化完成
+22:11:24 点击: running=False backend=mock text=开始对话
+22:11:24 状态→启动中，调用 detector.start
+22:11:24 调用完成: running=True
+22:11:24 状态信号: 模拟模式：每 3 秒产生一条测试文本
+22:11:24 父控件销毁，已停止 detector
+22:11:36 VoicePanel 初始化完成
+22:11:36 点击: running=False backend=mock text=开始对话
+22:11:36 状态→启动中，调用 detector.start
+22:11:36 调用完成: running=True
+22:11:36 状态信号: 模拟模式：每 3 秒产生一条测试文本
+22:11:36 父控件销毁，已停止 detector
+22:11:55 VoicePanel 初始化完成
+22:11:55 点击: running=False backend=mock text=开始对话
+22:11:55 状态→启动中，调用 detector.start
+22:11:55 调用完成: running=True
+22:11:55 状态信号: 模拟模式：每 3 秒产生一条测试文本
+22:11:55 父控件销毁，已停止 detector
+22:12:06 VoicePanel 初始化完成
+22:12:06 点击: running=False backend=mock text=开始对话
+22:12:06 状态→启动中，调用 detector.start
+22:12:06 调用完成: running=True
+22:12:06 状态信号: 模拟模式：每 3 秒产生一条测试文本
+22:12:10 点击: running=True backend=mock text=停止对话
+22:12:10 状态→已停止
+22:13:16 VoicePanel 初始化完成
+22:13:21 点击: running=False backend=auto text=开始对话
+22:13:21 状态→启动中，调用 detector.start
+22:13:21 调用完成: running=True
+22:13:21 状态信号: 未检测到唤醒词库，自动切换到模拟模式（按钮和文本显示可正常测试）
+22:13:29 点击: running=True backend=openwakeword text=停止对话
+22:13:29 状态→已停止
+22:13:30 点击: running=False backend=openwakeword text=开始对话
+22:13:30 状态→启动中，调用 detector.start
+22:13:30 调用完成: running=True
+22:13:30 错误信号: RuntimeError: OpenWakeWord 不可用（No module named 'openwakeword'）。请安装：pip install openwakeword sounddevice
+22:13:37 点击: running=False backend=openwakeword text=开始对话
+22:13:37 状态→启动中，调用 detector.start
+22:13:37 调用完成: running=True
+22:13:37 错误信号: RuntimeError: OpenWakeWord 不可用（No module named 'openwakeword'）。请安装：pip install openwakeword sounddevice
+22:21:10 VoicePanel 初始化完成
+22:21:10 点击: running=False backend=openwakeword text=开始对话
+22:21:10 状态→启动中，调用 detector.start
+22:21:10 调用完成: running=True
+22:21:11 父控件销毁，已停止 detector
+22:22:30 VoicePanel 初始化完成
+22:22:38 点击: running=False backend=openwakeword text=开始对话
+22:22:38 状态→启动中，调用 detector.start
+22:22:38 调用完成: running=True
+22:22:38 错误信号: RuntimeError: OpenWakeWord 不可用（No module named 'openwakeword'）。请安装：pip install openwakeword sounddevice
+22:25:07 VoicePanel 初始化完成
+22:25:14 点击: running=False backend=openwakeword text=开始对话
+22:25:14 状态→启动中，调用 detector.start
+22:25:14 调用完成: running=True
+22:25:14 错误信号: RuntimeError: OpenWakeWord 不可用（No module named 'openwakeword'）。
+当前 Python：C:\Users\Administrator\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe
+项目已备好 .venv，请用 start.bat 启动，或把解释器切到 demo001/.venv/Scripts/python.exe
+22:25:18 点击: running=False backend=openwakeword text=开始对话
+22:25:18 状态→启动中，调用 detector.start
+22:25:18 调用完成: running=True
+22:25:18 错误信号: RuntimeError: OpenWakeWord 不可用（No module named 'openwakeword'）。
+当前 Python：C:\Users\Administrator\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe
+项目已备好 .venv，请用 start.bat 启动，或把解释器切到 demo001/.venv/Scripts/python.exe
+22:25:19 点击: running=False backend=openwakeword text=开始对话
+22:25:19 状态→启动中，调用 detector.start
+22:25:19 调用完成: running=True
+22:25:19 错误信号: RuntimeError: OpenWakeWord 不可用（No module named 'openwakeword'）。
+当前 Python：C:\Users\Administrator\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe
+项目已备好 .venv，请用 start.bat 启动，或把解释器切到 demo001/.venv/Scripts/python.exe
+22:25:27 点击: running=False backend=openwakeword text=开始对话
+22:25:27 状态→启动中，调用 detector.start
+22:25:27 调用完成: running=True
+22:25:27 错误信号: RuntimeError: OpenWakeWord 不可用（No module named 'openwakeword'）。
+当前 Python：C:\Users\Administrator\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe
+项目已备好 .venv，请用 start.bat 启动，或把解释器切到 demo001/.venv/Scripts/python.exe
+22:26:47 VoicePanel 初始化完成
+22:26:47 点击: running=False backend=openwakeword text=开始对话
+22:26:47 状态→启动中，调用 detector.start
+22:26:47 调用完成: running=True
+22:26:48 父控件销毁，已停止 detector
+22:27:05 VoicePanel 初始化完成
+22:27:12 点击: running=False backend=openwakeword text=开始对话
+22:27:12 状态→启动中，调用 detector.start
+22:27:12 调用完成: running=True
+22:27:13 状态信号: 后端：OpenWakeWord（等待唤醒词…）
+22:28:48 点击: running=True backend=openwakeword text=停止对话
+22:28:49 状态→已停止
+22:28:49 点击: running=False backend=openwakeword text=开始对话
+22:28:49 状态→启动中，调用 detector.start
+22:28:49 调用完成: running=True
+22:28:49 状态信号: 后端：OpenWakeWord（等待唤醒词…）
+22:28:50 点击: running=True backend=openwakeword text=停止对话
+22:28:50 状态→已停止
+22:29:09 VoicePanel 初始化完成
+22:29:16 点击: running=False backend=auto text=开始对话
+22:29:16 状态→启动中，调用 detector.start
+22:29:16 调用完成: running=True
+22:29:18 状态信号: 后端：OpenWakeWord（等待唤醒词…）
+22:29:21 点击: running=True backend=openwakeword text=停止对话
+22:29:21 状态→已停止
+22:29:22 点击: running=False backend=openwakeword text=开始对话
+22:29:22 状态→启动中，调用 detector.start
+22:29:22 调用完成: running=True
+22:29:22 状态信号: 后端：OpenWakeWord（等待唤醒词…）
+22:30:16 点击: running=True backend=openwakeword text=停止对话
+22:30:16 状态→已停止
+22:30:17 点击: running=False backend=openwakeword text=开始对话
+22:30:17 状态→启动中，调用 detector.start
+22:30:17 调用完成: running=True
+22:30:17 状态信号: 后端：OpenWakeWord（等待唤醒词…）
+22:30:22 点击: running=True backend=openwakeword text=停止对话
+22:30:22 状态→已停止
+22:31:50 VoicePanel 初始化完成
+22:31:59 VoicePanel 初始化完成
+22:31:59 点击: running=False backend=mock text=开始对话
+22:31:59 状态→启动中，调用 detector.start
+22:31:59 调用完成: running=True
+22:31:59 状态信号: 模拟模式：每 3 秒产生一条测试文本
+22:31:59 父控件销毁，已停止 detector
+22:32:00 VoicePanel 初始化完成
+22:32:00 点击: running=False backend=openwakeword text=开始对话
+22:32:00 状态→启动中，调用 detector.start
+22:32:00 调用完成: running=True
+22:32:02 父控件销毁，已停止 detector
+22:32:41 VoicePanel 初始化完成
+22:32:47 点击: running=False backend=auto text=开始对话
+22:32:47 状态→启动中，调用 detector.start
+22:32:47 调用完成: running=True
+22:32:48 状态信号: 后端：OpenWakeWord（等待唤醒词…）
+22:34:11 点击: running=True backend=openwakeword text=停止对话
+22:34:11 状态→已停止
+22:34:11 VoicePanel 初始化完成
+22:34:11 点击: running=False backend=openwakeword text=开始对话
+22:34:12 状态→启动中，调用 detector.start
+22:34:12 调用完成: running=True
+22:34:12 点击: running=False backend=openwakeword text=开始对话
+22:34:12 状态→启动中，调用 detector.start
+22:34:12 调用完成: running=True
+22:34:12 状态信号: 后端：OpenWakeWord（等待唤醒词…）
+22:34:13 父控件销毁，已停止 detector
+22:35:19 VoicePanel 初始化完成
+22:35:31 点击: running=False backend=openwakeword text=开始对话
+22:35:31 状态→启动中，调用 detector.start
+22:35:31 调用完成: running=True
+22:35:32 状态信号: 后端：OpenWakeWord（等待唤醒词…）
+22:40:42 VoicePanel 初始化完成
+22:40:42 点击: running=False backend=vosk text=开始对话
+22:40:42 状态→启动中，调用 detector.start
+22:40:42 调用完成: running=True
+22:40:42 状态信号: 后端：Vosk 中文识别（说话后自动出文字…）
+22:40:45 父控件销毁，已停止 detector
+22:41:37 VoicePanel 初始化完成
+22:41:43 点击: running=False backend=vosk text=开始对话
+22:41:43 状态→启动中，调用 detector.start
+22:41:43 调用完成: running=True
+22:41:43 状态信号: 后端：Vosk 中文识别（说话后自动出文字…）
+22:41:46 识别命令: 向上
+22:41:48 识别命令: 这下
+22:41:50 识别命令: 前进
+22:41:52 识别命令: 我 对
+22:41:57 识别命令: 后退
+22:42:01 识别命令: 好好

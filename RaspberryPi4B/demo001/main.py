@@ -32,7 +32,7 @@ class MainWindow(QMainWindow):
         if geo is not None and geo.width() <= 1100 and geo.height() <= 700 and geo.width() > geo.height():
             self.setGeometry(geo)
         else:
-            self.setGeometry(100, 0,860,1024 )
+            self.setGeometry(100, 30,1024,860 )
 
         self.api = WxApi()
         self.scene = NullScene()

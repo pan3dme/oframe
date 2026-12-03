@@ -15,6 +15,8 @@ from pan3d.event.InteractiveEvent import InteractiveEvent
 from pan3d.scene3D.Scene3D import Scene3D
 from pan3d.role.Display3dMovie import Display3dMovie
 
+from crowui.voice_panel import VoicePanel
+
 
 class Pan3DView(QWidget):
     """PAN3D 场景容器（对标 python3d/mainTri.py 的 App，改为 Qt 页签内嵌）。"""
@@ -33,10 +35,22 @@ class Pan3DView(QWidget):
         self.gl.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         layout.addWidget(self.gl, stretch=1)
 
+        # 右上角浮动语音面板（父控件用普通 QWidget，避免 QOpenGLWidget 子控件事件异常）
+        self.voice_panel = VoicePanel(self)
+        self.voice_panel.raise_()
+
         self.timer = QTimer(self)
         self.timer.setInterval(16)
         self.timer.timeout.connect(self.gl.update)
         self.timer.start()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.voice_panel.reposition()
+
+    def closeEvent(self, event):
+        self.voice_panel.stop()
+        super().closeEvent(event)
 
 
 class _GLScene(QOpenGLWidget):
@@ -71,13 +85,21 @@ class _GLScene(QOpenGLWidget):
         x, y = evt.x - pos.x(), evt.y - pos.y()
         return 0 <= x <= self.width() and 0 <= y <= self.height()
 
+    def _on_voice_panel(self, evt):
+        """事件是否落在语音面板上（落在上面时不处理 3D 相机操作）。"""
+        panel = getattr(self.parent(), 'voice_panel', None)
+        if panel is None or not panel.isVisible():
+            return False
+        g = panel.frameGeometry()
+        return g.left() <= evt.x <= g.right() and g.top() <= evt.y <= g.bottom()
+
     def uiStageWheel(self, evt=InteractiveEvent()):
-        if self.scene3D is None or not self._in_bounds(evt):
+        if self.scene3D is None or not self._in_bounds(evt) or self._on_voice_panel(evt):
             return
         self.scene3D.camera3D.camDis += evt.wheelNum * 10
 
     def uiStageDown(self, evt=InteractiveEvent()):
-        if self.scene3D is None or not self._in_bounds(evt):
+        if self.scene3D is None or not self._in_bounds(evt) or self._on_voice_panel(evt):
             return
         camera = self.scene3D.camera3D
         if getattr(evt.button, 'name', None) == 'middle':
@@ -105,6 +127,10 @@ class _GLScene(QOpenGLWidget):
 
     def uiStageMove(self, evt=InteractiveEvent()):
         if self.scene3D is None:
+            return
+        if self._on_voice_panel(evt):
+            self.scene3D.camera3D.isLastDonw = False
+            self.scene3D.camera3D.isMiddleDown = False
             return
         camera = self.scene3D.camera3D
         if camera.isMiddleDown:
