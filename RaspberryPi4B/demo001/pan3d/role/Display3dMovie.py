@@ -77,6 +77,10 @@ class Display3dMovie(Display3DSprite):
         self.actionTime += t;
         if self.skinMesh is None:
             return;
+        if self.curentAction not in self.skinMesh.animDic:
+            self.curentAction = self.defaultAction
+            if self.curentAction not in self.skinMesh.animDic:
+                return
         animData: AnimData = self.getCurentAnimData();
 
         # self.curentFrame += 1;
@@ -118,15 +122,15 @@ class Display3dMovie(Display3DSprite):
     def play(self, action: str, completeState: int = 0, needFollow: bool = True):
 
         if self.curentAction == action:
-            return;
+            return True;
+        # 先检查动作是否存在再切换：原实现先改 curentAction 再 updateFrame，
+        # 动作不存在时 animDic[self.curentAction] 会 KeyError，
+        # 在 Qt paintEvent 里抛异常会 qFatal 硬崩（进程直接退出）。
+        if self.skinMesh is not None and action not in self.skinMesh.animDic:
+            return False;
         self.curentAction = action;
         self.completeState = completeState;
         self.actionTime = 0;
-        self.updateFrame(0);
-
-        if action in self.skinMesh.animDic:
-            return True;
-        else:
-            return False;
-
-        pass
+        if self.skinMesh is not None:
+            self.updateFrame(0);
+        return True
