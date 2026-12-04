@@ -10,14 +10,13 @@
 
 import sys
 
-from PyQt6.QtWidgets import QApplication, QMainWindow, QTabWidget, QStatusBar
+from PyQt6.QtWidgets import QApplication, QMainWindow, QTabWidget, QStatusBar, QWidget
 
 from config import settings
 from crowui import theme
 from crowui.leftpages.analysis_page import AnalysisPage
 from crowui.leftpanel import LeftPanel
 from crowui.null_scene import NullScene
-from crowui.pan3d_view import Pan3DView
 from crowui.wx_api import WxApi
 
 
@@ -54,8 +53,23 @@ class MainWindow(QMainWindow):
 
         self.tabs.addTab(self.analysis_page, "数据分析")
         self.tabs.addTab(self.left_panel, "设备中心")
-        self.tabs.addTab(Pan3DView(), "3D视屏")
+        # 3D 页懒加载：程序启动时不要创建 OpenGL 上下文和 16ms 刷新定时器。
+        # 树莓派 Mesa 软渲染扛不住常驻 3D，首次点击该页时才构建。
+        self._pan3d_view = None
+        self.tabs.addTab(QWidget(), "3D视屏")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         self.tabs.setCurrentIndex(1)  # 默认进设备中心（登录页）
+
+    def _on_tab_changed(self, index):
+        if self.tabs.tabText(index) == "3D视屏" and self._pan3d_view is None:
+            # 真正需要时才 import 3D 引擎（含 pygame/pynput/OpenGL）
+            from crowui.pan3d_view import Pan3DView
+            self._pan3d_view = Pan3DView()
+            placeholder = self.tabs.widget(index)
+            self.tabs.removeTab(index)
+            self.tabs.insertTab(index, self._pan3d_view, "3D视屏")
+            self.tabs.setCurrentIndex(index)
+            placeholder.deleteLater()
 
 
 def main() -> int:

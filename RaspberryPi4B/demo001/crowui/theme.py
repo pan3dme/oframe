@@ -12,6 +12,7 @@
 """
 
 import os
+import re
 
 from PyQt6.QtCore import QEvent, QObject, Qt
 from PyQt6.QtGui import QFont, QIcon, QColor, QPalette
@@ -70,14 +71,26 @@ SCROLL_TRACK     = "#F1F5F9"
 SCROLL_HANDLE    = "#CBD5E1"
 SCROLL_HANDLE_HOVER = "#94A3B8"
 
-# 字体
-FONT_FAMILY = "Microsoft YaHei"
+# 字体：Windows 用微软雅黑；Linux（树莓派）自动选中文字体，避免中文显示方框
+import sys as _sys
+if _sys.platform.startswith('win'):
+    FONT_FAMILY = "Microsoft YaHei"
+else:
+    FONT_FAMILY = "Droid Sans Fallback"   # 树莓派 apt 已装的中文字体
+
+
+import os as _os
+try:
+    FONT_SCALE = float(_os.getenv('DEMO_FONT_SCALE', '1.0'))
+except ValueError:
+    FONT_SCALE = 1.0
 
 
 def font(size, bold=False):
-    """统一字体入口：theme.font(11) / theme.font(14, bold=True)"""
+    """统一字体入口：theme.font(11) / theme.font(14, bold=True)
+    DEMO_FONT_SCALE 环境变量可整体放大字号（树莓派小屏用）。"""
     weight = QFont.Weight.Bold if bold else QFont.Weight.Normal
-    return QFont(FONT_FAMILY, size, weight)
+    return QFont(FONT_FAMILY, max(8, int(round(size * FONT_SCALE))), weight)
 
 
 # ==================== 控件样式（QSS） ====================
@@ -409,12 +422,40 @@ class _ComboPopupFix(QObject):
                 view.setStyleSheet(COMBO_POPUP_QSS)
 
 
+class _FontScaleFix(QObject):
+    """全局字体放大过滤器：控件首次显示时，把它自己的 QSS 里
+    font-size: Npx 按 FONT_SCALE 放大后重设一次（打标记避免重复）。
+    只对 DEMO_FONT_SCALE != 1.0 生效。"""
+
+    def eventFilter(self, obj, event):
+        if (FONT_SCALE != 1.0 and event.type() == QEvent.Type.Show
+                and isinstance(obj, QWidget)
+                and not getattr(obj, '_font_scaled', False)):
+            try:
+                obj._font_scaled = True
+                qss = obj.styleSheet()
+                if qss and 'font-size' in qss:
+                    def _boost(m):
+                        return 'font-size: %dpx' % max(8, int(round(int(m.group(1)) * FONT_SCALE)))
+                    obj.setStyleSheet(re.sub(r'font-size\s*:\s*(\d+)px', _boost, qss))
+                # QSS 没显式设字号的控件，用 QFont 放大
+                f = obj.font()
+                f.setPointSize(max(8, int(round(f.pointSize() * FONT_SCALE))))
+                obj.setFont(f)
+            except Exception:
+                pass
+        return super().eventFilter(obj, event)
+
+
 def apply_app_style(app):
     """应用入口（QApplication 创建后、窗口创建前）调用一次：
-    全局下拉样式 + 防黑屏事件过滤器。仅作用于 QComboBox 弹出层，
-    不影响各控件自己 setStyleSheet 的样式。"""
+    全局下拉样式 + 防黑屏事件过滤器 + 字体放大（DEMO_FONT_SCALE）。"""
     app.setStyleSheet(APP_COMBO_QSS)
     fix = _ComboPopupFix(app)
     app.installEventFilter(fix)
     app._combo_popup_fix = fix      # 持有引用，防止被 GC
+    if FONT_SCALE != 1.0:
+        font_fix = _FontScaleFix(app)
+        app.installEventFilter(font_fix)
+        app._font_scale_fix = font_fix
     return fix

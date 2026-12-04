@@ -1,3 +1,4 @@
+import sys
 import pygame
 import pygame as pg
 import matplotlib.pyplot as plt
@@ -6,8 +7,13 @@ from ..core.Vector2D import Vector2D
 from ..event.UIStage import UIStage
 from ..event.InteractiveEvent import InteractiveEvent
 
-import pynput.mouse as mouse
-from pynput.mouse import Listener
+# pynput 在 Linux/Wayland 下 import 就会因拿不到 X display 报错，
+# 且树莓派用 Qt 原生鼠标事件，所以只在 Windows 导入并启动全局监听。
+mouse = None
+Listener = None
+if sys.platform.startswith('win'):
+    import pynput.mouse as mouse
+    from pynput.mouse import Listener
 
 
 class GameMouseManager:
@@ -56,6 +62,9 @@ def on_scroll(x, y, dx, dy):
     GameMouseManagerGetInstance.mouseToEvent(InteractiveEvent.WheelEvent, x, y, dy)
 
 
-listener = mouse.Listener(on_move=on_move, on_click=on_click, on_scroll=on_scroll)
-# 启动监听器
-listener.start()
+# 树莓派/Linux（Wayland）下 pynput 全局监听拿不到显示，且可能与 Qt/OpenGL
+# 争抢输入事件导致卡死；桌面交互改由 _GLScene 的 Qt 原生鼠标事件处理。
+listener = None
+if sys.platform.startswith('win'):
+    listener = mouse.Listener(on_move=on_move, on_click=on_click, on_scroll=on_scroll)
+    listener.start()

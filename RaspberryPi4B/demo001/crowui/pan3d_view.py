@@ -41,8 +41,11 @@ class Pan3DView(QWidget):
         # 语音识别到中文命令 → 控制野猪移动，并把反馈显示在面板文本区
         self.voice_panel.command_received.connect(self._on_voice_command)
 
+        import sys as _sys
         self.timer = QTimer(self)
-        self.timer.setInterval(16)
+        # 树莓派/Linux 用 Mesa 软件渲染，16ms(60fps) 会吃满 CPU 导致卡死；
+        # Linux 降到 50ms(20fps)，Windows 保持 16ms。
+        self.timer.setInterval(50 if _sys.platform.startswith('linux') else 16)
         self.timer.timeout.connect(self.gl.update)
         self.timer.start()
 

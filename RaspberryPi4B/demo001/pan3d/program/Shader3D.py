@@ -1,6 +1,7 @@
 from ..res.ResCount import ResCount
 from OpenGL.GL import *
 from OpenGL.GL.shaders import compileProgram, compileShader
+from .glsl_compat import downgrade
 
 
 class Shader3D(ResCount):
@@ -39,6 +40,10 @@ class Shader3D(ResCount):
         f_str = fragment_src.replace("#version 330 core", "")
         v_str="#version 330 core\n"+v_str
         f_str="#version 330 core\n"+f_str
+
+        # 树莓派 Mesa 不支持 GLSL 3.30，统一降级到 1.20（Windows 显卡同样兼容）
+        v_str = downgrade(v_str, is_vertex=True)
+        f_str = downgrade(f_str, is_vertex=False)
 
         programe = compileProgram(
             compileShader(v_str, GL_VERTEX_SHADER),

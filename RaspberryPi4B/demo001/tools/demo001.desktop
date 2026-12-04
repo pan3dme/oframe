@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=牛羊GPS管理
+Comment=树莓派 4B 双模块桌面程序
+Exec=/home/pan/demo001/start.sh
+Path=/home/pan/demo001
+Icon=/home/pan/demo001/crowui/icons/tab_home.png
+Terminal=false
+Categories=Application;
+StartupNotify=true

@@ -4,6 +4,7 @@ from OpenGL.GL.shaders import compileProgram, compileShader
 from ..base.ResGC import ResGC
 from ..program.Shader3D import Shader3D
 from ..mateial.Material import Material
+from .glsl_compat import downgrade
 
 
 class ProgrmaManager(ResGC):
@@ -23,8 +24,8 @@ class ProgrmaManager(ResGC):
     def createShaderByStr(self, vertex_src, fragment_src):
         shader: Shader3D = Shader3D(self.scene3D)
         shader.program = compileProgram(
-            compileShader(vertex_src, GL_VERTEX_SHADER),
-            compileShader(fragment_src, GL_FRAGMENT_SHADER)
+            compileShader(downgrade(vertex_src, is_vertex=True), GL_VERTEX_SHADER),
+            compileShader(downgrade(fragment_src, is_vertex=False), GL_FRAGMENT_SHADER)
 
         )
         return shader;
