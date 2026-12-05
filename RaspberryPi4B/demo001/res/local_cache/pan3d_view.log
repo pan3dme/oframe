@@ -15,3 +15,200 @@ initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
 GL context ptr=65537
 Scene3D ok
 initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+paintGL ERROR:
+Traceback (most recent call last):
+  File "D:\oframesrc\RaspberryPi4B\demo001\crowui\pan3d_view.py", line 484, in paintGL
+    self.scene3D.update()
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\scene3D\Scene3D.py", line 293, in update
+    self.camera3D.upData()
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\scene3D\Camera3D.py", line 38, in upData
+    self.camMatrix.prependTranslation(self.locaAtPos.x,self.locaAtPos.y,self.locaAtPos.z)
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\core\Matrix3D.py", line 104, in prependTranslation
+    base = glm.translate(glm.mat4(), (x, y, z));
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: invalid argument types for translate(): 'glm.mat4x4' and 'tuple'
+
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+paintGL ERROR:
+Traceback (most recent call last):
+  File "D:\oframesrc\RaspberryPi4B\demo001\crowui\pan3d_view.py", line 484, in paintGL
+    self.scene3D.update()
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\scene3D\Scene3D.py", line 293, in update
+    self.camera3D.upData()
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\scene3D\Camera3D.py", line 38, in upData
+    self.camMatrix.prependTranslation(self.locaAtPos.x,self.locaAtPos.y,self.locaAtPos.z)
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\core\Matrix3D.py", line 104, in prependTranslation
+    base = glm.translate(glm.mat4(), (x, y, z));
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: invalid argument types for translate(): 'glm.mat4x4' and 'tuple'
+
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+paintGL ERROR:
+Traceback (most recent call last):
+  File "D:\oframesrc\RaspberryPi4B\demo001\crowui\pan3d_view.py", line 487, in paintGL
+    self.scene3D.update()
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\scene3D\Scene3D.py", line 293, in update
+    self.camera3D.upData()
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\scene3D\Camera3D.py", line 38, in upData
+    self.camMatrix.prependTranslation(self.locaAtPos.x,self.locaAtPos.y,self.locaAtPos.z)
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\core\Matrix3D.py", line 104, in prependTranslation
+    base = glm.translate(glm.mat4(), (x, y, z));
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: invalid argument types for translate(): 'glm.mat4x4' and 'tuple'
+
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+paintGL ERROR:
+Traceback (most recent call last):
+  File "D:\oframesrc\RaspberryPi4B\demo001\crowui\pan3d_view.py", line 490, in paintGL
+    self.scene3D.update()
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\scene3D\Scene3D.py", line 293, in update
+    self.camera3D.upData()
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\scene3D\Camera3D.py", line 38, in upData
+    self.camMatrix.prependTranslation(self.locaAtPos.x,self.locaAtPos.y,self.locaAtPos.z)
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\core\Matrix3D.py", line 104, in prependTranslation
+    base = glm.translate(glm.mat4(), (x, y, z));
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: invalid argument types for translate(): 'glm.mat4x4' and 'tuple'
+
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+paintGL ERROR:
+Traceback (most recent call last):
+  File "D:\oframesrc\RaspberryPi4B\demo001\crowui\pan3d_view.py", line 490, in paintGL
+    self.scene3D.update()
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\scene3D\Scene3D.py", line 293, in update
+    self.camera3D.upData()
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\scene3D\Camera3D.py", line 38, in upData
+    self.camMatrix.prependTranslation(self.locaAtPos.x,self.locaAtPos.y,self.locaAtPos.z)
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\core\Matrix3D.py", line 104, in prependTranslation
+    base = glm.translate(glm.mat4(), (x, y, z));
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: invalid argument types for translate(): 'glm.mat4x4' and 'tuple'
+
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Terrain3D added size=100m units=2900
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+paintGL ERROR:
+Traceback (most recent call last):
+  File "D:\oframesrc\RaspberryPi4B\demo001\crowui\pan3d_view.py", line 517, in paintGL
+    self.scene3D.update()
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\scene3D\Scene3D.py", line 293, in update
+    self.camera3D.upData()
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\scene3D\Camera3D.py", line 38, in upData
+    self.camMatrix.prependTranslation(self.locaAtPos.x,self.locaAtPos.y,self.locaAtPos.z)
+  File "D:\oframesrc\RaspberryPi4B\demo001\pan3d\core\Matrix3D.py", line 104, in prependTranslation
+    base = glm.translate(glm.mat4(), (x, y, z));
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: invalid argument types for translate(): 'glm.mat4x4' and 'tuple'
+

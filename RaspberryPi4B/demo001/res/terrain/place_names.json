@@ -1,0 +1,7 @@
+[
+  {"name": "农场中心", "lat": 26.52958, "lon": 109.39087, "place": "farm"},
+  {"name": "北山", "lat": 26.54000, "lon": 109.39087, "place": "hill"},
+  {"name": "东沟", "lat": 26.52958, "lon": 109.40200, "place": "valley"},
+  {"name": "西岭", "lat": 26.52958, "lon": 109.37900, "place": "ridge"},
+  {"name": "南坡", "lat": 26.51900, "lon": 109.39087, "place": "slope"}
+]

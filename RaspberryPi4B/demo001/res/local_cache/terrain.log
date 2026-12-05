@@ -1,0 +1,70 @@
+DEM loaded D:\oframesrc\RaspberryPi4B\demo001\res\terrain\farm_height.npy grid=(234, 234) h=443.3..1066.3 scale=0.340
+LOD seg=48 verts=2401 tris=4608
+LOD seg=24 verts=625 tris=1152
+LOD seg=12 verts=169 tris=288
+texture loaded D:\oframesrc\RaspberryPi4B\demo001\res\terrain\farm_satellite.jpg 3744x3744
+trees verts=17280 tris=720
+Terrain3D ready tex=True trees=36 road_tris=240
+LOD -> 0 (seg=48)
+DEM loaded D:\oframesrc\RaspberryPi4B\demo001\res\terrain\farm_height.npy grid=(234, 234) h=443.3..1066.3 scale=0.340
+LOD seg=48 verts=2401 tris=4608
+LOD seg=24 verts=625 tris=1152
+LOD seg=12 verts=169 tris=288
+texture loaded D:\oframesrc\RaspberryPi4B\demo001\res\terrain\farm_satellite.jpg 3744x3744
+trees verts=17280 tris=720
+Terrain3D ready tex=True trees=36 road_tris=240
+LOD -> 0 (seg=48)
+LOD -> 1 (seg=24)
+LOD -> 0 (seg=48)
+LOD -> 1 (seg=24)
+LOD -> 0 (seg=48)
+LOD -> 1 (seg=24)
+LOD -> 2 (seg=12)
+LOD -> 1 (seg=24)
+DEM loaded D:\oframesrc\RaspberryPi4B\demo001\res\terrain\farm_height.npy grid=(234, 234) h=443.3..1066.3 scale=0.340
+LOD seg=48 verts=2401 tris=4608
+LOD seg=24 verts=625 tris=1152
+LOD seg=12 verts=169 tris=288
+texture loaded D:\oframesrc\RaspberryPi4B\demo001\res\terrain\farm_satellite.jpg 3744x3744
+trees verts=17280 tris=720
+Terrain3D ready tex=True trees=36 road_tris=240
+LOD -> 0 (seg=48)
+DEM loaded D:\oframesrc\RaspberryPi4B\demo001\res\terrain\farm_height.npy grid=(234, 234) h=443.3..1066.3 scale=0.340
+LOD seg=48 verts=2401 tris=4608
+LOD seg=24 verts=625 tris=1152
+LOD seg=12 verts=169 tris=288
+texture loaded D:\oframesrc\RaspberryPi4B\demo001\res\terrain\farm_satellite.jpg 3744x3744
+trees verts=17280 tris=720
+Terrain3D ready tex=True trees=36 road_tris=240
+LOD -> 0 (seg=48)
+LOD -> 1 (seg=24)
+LOD -> 0 (seg=48)
+LOD -> 1 (seg=24)
+LOD -> 0 (seg=48)
+LOD -> 1 (seg=24)
+LOD -> 0 (seg=48)
+LOD -> 1 (seg=24)
+DEM loaded D:\oframesrc\RaspberryPi4B\demo001\res\terrain\farm_height.npy grid=(234, 234) h=443.3..1066.3 scale=0.340
+LOD seg=48 verts=2401 tris=4608
+LOD seg=24 verts=625 tris=1152
+LOD seg=12 verts=169 tris=288
+texture loaded D:\oframesrc\RaspberryPi4B\demo001\res\terrain\farm_satellite.jpg 3744x3744
+trees verts=17280 tris=720
+Terrain3D ready tex=True trees=36 road_tris=240
+LOD -> 0 (seg=48)
+DEM loaded D:\oframesrc\RaspberryPi4B\demo001\res\terrain\farm_height.npy grid=(234, 234) h=443.3..1066.3 scale=0.340
+LOD seg=48 verts=2401 tris=4608
+LOD seg=24 verts=625 tris=1152
+LOD seg=12 verts=169 tris=288
+texture loaded D:\oframesrc\RaspberryPi4B\demo001\res\terrain\farm_satellite.jpg 3744x3744
+trees verts=17280 tris=720
+Terrain3D ready tex=True trees=36 road_tris=240
+LOD -> 0 (seg=48)
+LOD -> 1 (seg=24)
+LOD -> 2 (seg=12)
+LOD -> 1 (seg=24)
+LOD -> 0 (seg=48)
+LOD -> 1 (seg=24)
+LOD -> 0 (seg=48)
+LOD -> 1 (seg=24)
+LOD -> 0 (seg=48)

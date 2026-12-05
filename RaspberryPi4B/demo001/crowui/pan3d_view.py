@@ -21,6 +21,7 @@ from pan3d.role.Display3dMovie import Display3dMovie
 
 from crowui.voice_panel import VoicePanel
 from crowui.joystick_panel import JoystickPanel
+from crowui.place_labels import PlaceLabels
 
 _LOG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                     'res', 'local_cache', 'pan3d_view.log')
@@ -63,6 +64,18 @@ class Pan3DView(QWidget):
         self.joystick.raise_()
         self.joystick.direction_changed.connect(self._on_joystick)
 
+        # 地名标签（3D 投影跟随）
+        self.place_labels = None
+        try:
+            base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            pj = os.path.join(base, 'res', 'terrain', 'place_names.json')
+            self.place_labels = PlaceLabels(
+                self, lambda: self.gl.scene3D,
+                center_lat=26.52958, center_lon=109.39087,
+                radius_km=2.0, json_path=pj)
+        except Exception:
+            pass
+
         import sys as _sys
         self.timer = QTimer(self)
         # 树莓派/Linux 用 Mesa 软件渲染，16ms(60fps) 会吃满 CPU 导致卡死；
@@ -70,6 +83,18 @@ class Pan3DView(QWidget):
         self.timer.setInterval(50 if _sys.platform.startswith('linux') else 16)
         self.timer.timeout.connect(self.gl.update)
         self.timer.start()
+
+        # 地名标签投影更新（主线程 QTimer，不碰 GL）
+        self._label_timer = QTimer(self)
+        self._label_timer.timeout.connect(self._update_labels)
+        self._label_timer.start(80)
+
+    def _update_labels(self):
+        try:
+            if self.place_labels is not None:
+                self.place_labels.update()
+        except Exception:
+            pass
 
     def _on_voice_command(self, text):
         """识别到中文命令：驱动野猪移动，并在面板显示执行结果。"""
@@ -139,10 +164,51 @@ class _GLScene(QOpenGLWidget):
             except Exception:
                 _log('GL context probe skipped:\n' + traceback.format_exc())
 
+            # QOpenGLWidget 上下文可能重建（Wayland 切 tab），旧 terrain 的 VAO/VBO
+            # 属于旧 context，必须先销毁再重建，否则新 context 里画出黑块/破模。
+            old_terrain = getattr(self, 'terrain', None)
+            if old_terrain is not None:
+                try:
+                    old_terrain.destroy()
+                except Exception:
+                    pass
+                try:
+                    if self.scene3D is not None and old_terrain in self.scene3D.displayList:
+                        self.scene3D.displayList.remove(old_terrain)
+                except Exception:
+                    pass
+                self.terrain = None
+
             self.initData()
+            # 有地形时跳过默认网格，避免重叠（地形自带网格感）
+            if os.getenv('DEMO_NO_TERRAIN') != '1':
+                os.environ['DEMO_NO_GRID'] = '1'
             self.scene3D = Scene3D()
-            # camDis 越接近 0 野猪越大；-80 比原来 -150 放大约一倍
-            self.scene3D.camera3D.camDis = -80
+
+            # 独立地形：100m×100m（野猪 1m≈29 单位），带法线 + 3 级 LOD
+            self.terrain = None
+            if os.getenv('DEMO_NO_TERRAIN') != '1':
+                try:
+                    from pan3d.terrain.Terrain3D import Terrain3D
+                    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                    # 优先用真实卫星影像（与 DEM 同坐标裁剪，UV 对齐）；无则回退草地贴图
+                    tex = os.path.join(base, 'res', 'terrain', 'farm_satellite.jpg')
+                    if not os.path.exists(tex):
+                        tex = os.path.join(base, 'res', 'textures', 'meadow_clean.png')
+                    dem = os.path.join(base, 'res', 'terrain', 'farm_height.npy')
+                    if not os.path.exists(dem):
+                        dem = None
+                    self.terrain = Terrain3D(self.scene3D, size_m=100.0, seed=20261205,
+                                             height_m=2.5, texture_path=tex,
+                                             dem_path=dem)
+                    self.scene3D.addDisplay(self.terrain)
+                    _log('Terrain3D added size=%dm units=%d' % (
+                        self.terrain.size_m, self.terrain.size))
+                except Exception:
+                    _log('TERRAIN_INIT_ERROR:\n' + traceback.format_exc())
+
+            # 地形 2900 单位宽；默认 -600 能看清野猪，滚轮可拉远看全貌
+            self.scene3D.camera3D.camDis = -600 if self.terrain else -80
             _log('Scene3D ok')
 
             if os.getenv('DEMO_NO_PIG') == '1':
@@ -153,6 +219,10 @@ class _GLScene(QOpenGLWidget):
             role.setRoleUrl('role/yezhu.txt')
             role.scaleX = role.scaleY = role.scaleZ = 0.20
             role.x, role.y, role.z = 0, 0, 0
+            if self.terrain:
+                # height_at 已是世界单位；模型最低点 -57.2748 经 0.2 缩放后偏移 +11.45
+                role.y = self.terrain.height_at(0, 0) + 57.2748 * 0.20
+                self._pig_terrain = self.terrain
             role.rotationY = 180
             role.curentAction = 'stand'
             self.scene3D.displayRoleList.append(role)
@@ -308,8 +378,9 @@ class _GLScene(QOpenGLWidget):
         actions = {
             '前进': (x, z - step, '前进'),
             '后退': (x, z + step, '后退'),
-            '左移': (x - step, z, '左移'),
-            '右移': (x + step, z, '右移'),
+            # 地形东西镜像后屏幕右=世界 -X，故左移用 +X、右移用 -X
+            '左移': (x + step, z, '左移'),
+            '右移': (x - step, z, '右移'),
         }
         if command in actions:
             tx, tz, label = actions[command]
@@ -396,8 +467,10 @@ class _GLScene(QOpenGLWidget):
         # 摇杆持续移动优先（按住时每帧推进，松手时 joystick_move 已恢复 stand）
         if self._joy_dir[0] or self._joy_dir[1]:
             dx, dz = self._joy_dir
-            role.x += dx * self._move_speed * 0.7
+            # 地形东西镜像后屏幕右=世界 -X，摇杆 dx 取反使视觉方向一致
+            role.x -= dx * self._move_speed * 0.7
             role.z += dz * self._move_speed * 0.7
+            self._snap_to_terrain(role)
             return
         # 转向
         if self._turn_target is not None:
@@ -420,9 +493,21 @@ class _GLScene(QOpenGLWidget):
             self._move_target = None
             if self._turn_target is None:
                 self._safe_play(role, 'stand')
+            self._snap_to_terrain(role)
             return
         role.x += dx / dist * self._move_speed
         role.z += dz / dist * self._move_speed
+        self._snap_to_terrain(role)
+
+    def _snap_to_terrain(self, role):
+        """让野猪贴着地形高度走（模型最低点 -57.2748 × scale）。"""
+        terrain = getattr(self, 'terrain', None)
+        if terrain is None:
+            return
+        try:
+            role.y = terrain.height_at(role.x, role.z) + 57.2748 * 0.20
+        except Exception:
+            pass
 
     def paintGL(self):
         try:
