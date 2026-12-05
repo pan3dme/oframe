@@ -45,7 +45,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER     "V2.14"
+#define DEMO_VER     "V2.15"
 #define GPS_MIN_BATTERY_PCT 30u /* below this: GPS off; LoRa remains available */
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
@@ -86,6 +86,7 @@ char centerStr[64] = "";
 static int32_t centerLat1e5 = 0;
 static int32_t centerLng1e5 = 0;
 static uint8_t centerValid  = 0;
+static uint8_t sendModeVal  = 0;   /* sendmode 指令值（0~255，Flash 持久化，默认 0） */
 
 /* Flash 存储地址（STM32F103C8T6 64KB，每项独占一页，擦除互不干扰�?*/
 #define DEVNAME_FLASH_ADDR  0x0800F800  /* 设备名存储（倒数第二页） */
@@ -102,7 +103,9 @@ static uint8_t centerValid  = 0;
 #define SRCHTM_MAGIC        0xA5A55A5F  /* change to invalidate flash data */
 #define VER_FLASH_ADDR      0x0800E000  /* firmware version marker (8th page from end) */
 #define VER_MAGIC           0xA5A55A60  /* change to invalidate version marker */
-#define APP_VERSION         25u          /* bump on EVERY new program: if it differs
+#define SENDMODE_FLASH_ADDR 0x0800DC00  /* sendmode value storage (9th page from end) */
+#define SENDMODE_MAGIC      0xA5A55A61  /* change to invalidate flash data */
+#define APP_VERSION         26u          /* bump on EVERY new program: if it differs
                                        * from the Flash marker, the first cycle
                                        * reports all readinfo items once, then
                                        * the new version is stored */
@@ -354,6 +357,8 @@ static void loadConfigFromFlash(void);
 static void saveConfigToFlash(const char *str);
 static void loadTxPowerFromFlash(void);
 static void saveTxPowerToFlash(uint8_t power);
+static void loadSendModeFromFlash(void);
+static void saveSendModeToFlash(uint8_t mode);
 static void loadDeviceCountFromFlash(void);  /* 子设备总台�?默认30, devicecount 指令可改) */
 static void saveDeviceCountToFlash(uint8_t count);
 static void loadCenterFromFlash(void);
@@ -523,6 +528,26 @@ static void saveTxPowerToFlash(uint8_t power)
 {
   uint32_t value = power;
   nvSaveOrReset(TXPWR_FLASH_ADDR, TXPWR_MAGIC, &value, sizeof(value));
+}
+
+/**
+ * @brief  Load sendmode value from flash (sendmode cmd; default 0)
+ */
+static void loadSendModeFromFlash(void)
+{
+  uint32_t value;
+  if (NvStore_Load(SENDMODE_FLASH_ADDR, SENDMODE_MAGIC, &value, sizeof(value), 0u) &&
+      value <= 255u)
+    sendModeVal = (uint8_t)value;
+}
+
+/**
+ * @brief  Save sendmode value to flash
+ */
+static void saveSendModeToFlash(uint8_t mode)
+{
+  uint32_t value = mode;
+  nvSaveOrReset(SENDMODE_FLASH_ADDR, SENDMODE_MAGIC, &value, sizeof(value));
 }
 
 
@@ -1004,13 +1029,14 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
     if (centerValid &&
         dlat <= 9000 && dlat >= -9000 && dlng <= 10500 && dlng >= -10500) {
 #if TX_COUNT_ENABLE
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%ld,%ld|%lu|%lu|",
+      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%ld,%ld|%d|%lu|%lu|",
                msgType, deviceName, (long)dlat, (long)dlng,
-               (unsigned long)searchSec, (unsigned long)tx_count);
+               cachedBatteryPercent, (unsigned long)searchSec,
+               (unsigned long)tx_count);
 #else
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%ld,%ld|%lu|",
+      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%ld,%ld|%d|%lu|",
                msgType, deviceName, (long)dlat, (long)dlng,
-               (unsigned long)searchSec);
+               cachedBatteryPercent, (unsigned long)searchSec);
 #endif
     } else {
       /* С������ 5 λ������ ~1.1m��������֡������ */
@@ -1018,13 +1044,14 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
       deg1e5ToStr(gpsFix.lng, lngBuf);
       /* �ж�λ: ����|�豸��|lat,lng|��������[|����|] */
 #if TX_COUNT_ENABLE
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s,%s|%lu|%lu|",
+      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s,%s|%d|%lu|%lu|",
                msgType, deviceName, latBuf, lngBuf,
-               (unsigned long)searchSec, (unsigned long)tx_count);
+               cachedBatteryPercent, (unsigned long)searchSec,
+               (unsigned long)tx_count);
 #else
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s,%s|%lu|",
+      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s,%s|%d|%lu|",
                msgType, deviceName, latBuf, lngBuf,
-               (unsigned long)searchSec);
+               cachedBatteryPercent, (unsigned long)searchSec);
 #endif
     }
   } else {
@@ -1036,11 +1063,12 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
      *        格式化为紧凑可读形式: 1Byte / 0.32K / 34.22M（两位小数） */
     fmtRxBytes(rxBytes, bytesBuf, sizeof(bytesBuf));
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|0.0,0.0|%s|%lu|",
-             msgType, deviceName, bytesBuf, (unsigned long)tx_count);
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|0.0,0.0|%d|%s|%lu|",
+             msgType, deviceName, cachedBatteryPercent, bytesBuf,
+             (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|0.0,0.0|%s|",
-             msgType, deviceName, bytesBuf);
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|0.0,0.0|%d|%s|",
+             msgType, deviceName, cachedBatteryPercent, bytesBuf);
 #endif
   }
 
@@ -2603,10 +2631,19 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
         /* sendmode: 9|v0-0|sendmode|1  �? 预留：原�?GPS 工作模式控制逻辑已移�?
          * （GPS 电源现在�?PB15 在搜星流程里自动控制�?
          * 保留本分支占位，后续在此追加新功�?*/
+        /* sendmode: 9|v0-0|sendmode|N  → 模式值存 Flash（0~255），掉电保持，
+         * 上电默认 0。当前仅存储（供后续功能读取），不触发其他动作 */
         else if (strcmp(fields[2], "sendmode") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
-            /* TODO: 后续功能在此实现 */
-            printf("[CMD] sendmode=%d: 预留指令，未实现\r\n", atoi(fields[3]));
+            int m = atoi(fields[3]);
+
+            if (m < 0)
+              m = 0;
+            if (m > 255)
+              m = 255;
+            sendModeVal = (uint8_t)m;
+            saveSendModeToFlash(sendModeVal);
+            printf("[CMD] sendmode=%u (saved flash)\r\n", sendModeVal);
           }
         }
         /* devicecount: 9|v0-0|devicecount|30  �? 设置分时隙上报的子设备总台�?
@@ -2977,7 +3014,7 @@ static void OnMaster(void)
      * 周期上报固定发时间帧，不管有没有定位 —�?定位�?UPGPS 流程单独触发上报 */
     txCountNext();   /* 每发一�?LoRa 计数 +1 */
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|%lu",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|%lu|",
              MSG_TYPE_TIME, deviceName,
              (unsigned long)today_sec, cachedBatteryPercent, (unsigned long)tx_count);
 #else
@@ -3195,6 +3232,7 @@ int main(void)
   loadSearchTimeFromFlash();
   loadCenterFromFlash();
   loadDeviceCountFromFlash();
+  loadSendModeFromFlash();   /* sendmode 值恢复（无有效记录则保持默认 0） */
   checkVersionReportFlag();   /* new firmware? -> one readinfo x6 cycle */
 
   /* 打印启动信息 */
@@ -3260,10 +3298,13 @@ int main(void)
       if (nowTs >= wakeTime) {
         /* STOP 醒来时钟回落 HSI 8MHz，先恢复 72MHz（SysTick 随之恢复�?*/
         SystemClock_Config();
-        /* Battery gates GPS only, regardless of the number of uplinks. */
-        cachedBatteryPercent = GetBatteryPercent();
-        doPreSearch = gpsNeededTimelyAt(nextTxTimestamp) &&
-                      !gpsPreSearched && !gpsContTotalMin;
+doPreSearch = gpsNeededTimelyAt(nextTxTimestamp) &&
+              !gpsPreSearched && !gpsContTotalMin;
+/* Battery gates GPS only: 提前唤醒仅在需要 GPS 预搜时读一次电量
+ * （搜星门槛判定用）；准点 OnMaster 再读一次用于上报帧。
+ * 普通（无预搜）轮次只读准点那一次，省去提前唤醒点的 ADC 开销 */
+if (doPreSearch)
+  cachedBatteryPercent = GetBatteryPercent();
         /* Keep the radio asleep (or in boot reset) throughout automatic GPS search. */
         if (doPreSearch) {
           if (leadSec < GPS_PRESEARCH_LEAD_SEC)
