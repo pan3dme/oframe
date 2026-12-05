@@ -1,0 +1,5 @@
+MAIN_SHOW_OK
+TAB_3D_SET 2
+SCREENSHOT D:\oframesrc\RaspberryPi4B\demo001\res\local_cache\pc_main_pan3d.png
+DONE view=<crowui.pan3d_view.Pan3DView object at 0x00000226940FCCD0> type=Pan3DView
+scene=<pan3d.scene3D.Scene3D.Scene3D object at 0x00000226F80DE0F0>

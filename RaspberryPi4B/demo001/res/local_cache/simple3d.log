@@ -1,0 +1,20 @@
+initializeGL start platform=win32
+context resolver installed
+GL_VERSION=4.6.0 NVIDIA 597.06 RENDERER=Quadro RTX 5000/PCIe/SSE2
+initializeGL OK shader=1/1 link=1
+GL loaders: qt glClearColor, qt glEnable, qt glClear, qt glViewport, qt glCreateShader, qt glShaderSource, qt glCompileShader, qt glGetShaderiv, qt glCreateProgram, qt glAttachShader, qt glBindAttribLocation, qt glLinkProgram, qt glGetProgramiv, qt glUseProgram, qt glGenBuffers, qt glBindBuffer, qt glBufferData, qt glGetAttribLocation, qt glGetUniformLocation, qt glVertexAttribPointer, qt glEnableVertexAttribArray, qt glDisableVertexAttribArray, qt glUniformMatrix4fv, qt glDrawArrays, qt glGetString
+initializeGL start platform=win32
+context resolver installed
+GL_VERSION=4.6.0 NVIDIA 597.06 RENDERER=Quadro RTX 5000/PCIe/SSE2
+initializeGL OK shader=1/1 link=1
+GL loaders: qt glClearColor, qt glEnable, qt glClear, qt glViewport, qt glCreateShader, qt glShaderSource, qt glCompileShader, qt glGetShaderiv, qt glCreateProgram, qt glAttachShader, qt glBindAttribLocation, qt glLinkProgram, qt glGetProgramiv, qt glUseProgram, qt glGenBuffers, qt glBindBuffer, qt glBufferData, qt glGetAttribLocation, qt glGetUniformLocation, qt glVertexAttribPointer, qt glEnableVertexAttribArray, qt glDisableVertexAttribArray, qt glUniformMatrix4fv, qt glDrawArrays, qt glGetString
+initializeGL start platform=win32
+context resolver installed
+GL_VERSION=4.6.0 NVIDIA 597.06 RENDERER=Quadro RTX 5000/PCIe/SSE2
+initializeGL OK shader=1/1 link=1
+GL loaders: qt glClearColor, qt glEnable, qt glClear, qt glViewport, qt glCreateShader, qt glShaderSource, qt glCompileShader, qt glGetShaderiv, qt glCreateProgram, qt glAttachShader, qt glBindAttribLocation, qt glLinkProgram, qt glGetProgramiv, qt glUseProgram, qt glGenBuffers, qt glBindBuffer, qt glBufferData, qt glGetAttribLocation, qt glGetUniformLocation, qt glVertexAttribPointer, qt glEnableVertexAttribArray, qt glDisableVertexAttribArray, qt glUniformMatrix4fv, qt glDrawArrays, qt glGetString
+initializeGL start platform=win32
+context resolver installed
+GL_VERSION=4.6.0 NVIDIA 597.06 RENDERER=Quadro RTX 5000/PCIe/SSE2
+initializeGL OK shader=1/1 link=1
+GL loaders: qt glClearColor, qt glEnable, qt glClear, qt glViewport, qt glCreateShader, qt glShaderSource, qt glCompileShader, qt glGetShaderiv, qt glCreateProgram, qt glAttachShader, qt glBindAttribLocation, qt glLinkProgram, qt glGetProgramiv, qt glUseProgram, qt glGenBuffers, qt glBindBuffer, qt glBufferData, qt glGetAttribLocation, qt glGetUniformLocation, qt glVertexAttribPointer, qt glEnableVertexAttribArray, qt glDisableVertexAttribArray, qt glUniformMatrix4fv, qt glDrawArrays, qt glGetString

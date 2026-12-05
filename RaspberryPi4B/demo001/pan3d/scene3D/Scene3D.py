@@ -56,7 +56,9 @@ class Scene3D:
         self.context3D = Context3D()
 
         # self.makeTest()
-        self.addGridLine()
+        import os as _os
+        if _os.getenv('DEMO_NO_GRID') != '1':
+            self.addGridLine()
 
         # self.addTempRit()
 

@@ -33,6 +33,12 @@ def downgrade(src, is_vertex=False):
             out.append('#version 120\n')
             continue
 
+        # GLSL ES 精度限定符在桌面 GLSL 120 是保留字：
+        # NVIDIA 驱动容忍，树莓派 Mesa 会直接报 "illegal use of reserved word `precision'"，
+        # 导致材质 shader 编译失败、角色加载中断。桌面版默认高精度，直接丢弃。
+        if s.startswith('precision '):
+            continue
+
         # layout(location=N) in TYPE NAME; -> attribute TYPE NAME;
         m = re.match(r'^layout\s*\(\s*location\s*=\s*\d+\s*\)\s*in\s+(.+);', s)
         if m:

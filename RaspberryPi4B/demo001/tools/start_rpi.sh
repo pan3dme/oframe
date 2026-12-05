@@ -1,14 +1,24 @@
 #!/bin/bash
-# 树莓派启动脚本：桌面图标双击运行
+# Raspberry Pi desktop launcher (double-click from desktop icon)
 cd "$(dirname "$0")"
-export DISPLAY=${DISPLAY:-:0}
 export PYTHONIOENCODING=utf-8
-export QT_QPA_PLATFORM=xcb
-# 加载阿里云凭证（独立文件，不经 .bashrc 的非交互 return 保护）
+# Native Wayland (labwc) gives Qt a real GL context. Forcing xcb routes through
+# Xwayland and PyOpenGL's GLX cache fails -> PAN3D 3D tab renders black.
+if [ -z "$WAYLAND_DISPLAY" ] && [ -S /run/user/1000/wayland-0 ]; then
+    export XDG_RUNTIME_DIR=/run/user/1000
+    export WAYLAND_DISPLAY=wayland-0
+fi
+if [ -n "$WAYLAND_DISPLAY" ]; then
+    unset QT_QPA_PLATFORM
+    unset DISPLAY
+else
+    export QT_QPA_PLATFORM=xcb
+    export DISPLAY=${DISPLAY:-:0}
+fi
+# Load cloud credentials (separate file, avoids .bashrc non-interactive return)
 if [ -f "$HOME/.aliyun_env" ]; then
     . "$HOME/.aliyun_env"
 fi
-# 小屏字体放大（7寸屏文字太小；改这里数字即可，1.0=原始大小）
+# Font scale for 7-inch screen (1.0 = original)
 export DEMO_FONT_SCALE=1.35
-# 记录崩溃日志，便于排查 3D 页问题
 exec .venv/bin/python main.py > /home/pan/demo001/app_desktop.log 2>&1

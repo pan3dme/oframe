@@ -1,0 +1,5 @@
+initializeGL enter
+initializeGL done scene=<pan3d.scene3D.Scene3D.Scene3D object at 0x0000024861A3FBC0> roles=1
+VIEW_SHOW_OK
+SCREENSHOT D:\oframesrc\RaspberryPi4B\demo001\res\local_cache\pan3d_pc.png
+DONE scene=<pan3d.scene3D.Scene3D.Scene3D object at 0x0000024861A3FBC0> roles=1

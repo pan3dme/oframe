@@ -62,14 +62,33 @@ class MainWindow(QMainWindow):
 
     def _on_tab_changed(self, index):
         if self.tabs.tabText(index) == "3D视屏" and self._pan3d_view is None:
-            # 真正需要时才 import 3D 引擎（含 pygame/pynput/OpenGL）
-            from crowui.pan3d_view import Pan3DView
-            self._pan3d_view = Pan3DView()
-            placeholder = self.tabs.widget(index)
-            self.tabs.removeTab(index)
-            self.tabs.insertTab(index, self._pan3d_view, "3D视屏")
-            self.tabs.setCurrentIndex(index)
-            placeholder.deleteLater()
+            # Qt 槽函数里抛异常会 qFatal abort 进程（无 traceback），必须自己 catch。
+            import traceback
+            try:
+                # 两端默认都用 PAN3D 原类显示 role/yezhu.txt 骨骼动画野猪；
+                # DEMO_3D=simple 可切回轻量方块场景（老树莓派软渲染兜底）。
+                import os
+                engine = os.environ.get('DEMO_3D', 'simple' if os.getenv('DEMO_NO_PAN3D') == '1' else 'pan3d').lower()
+                if engine == 'pan3d':
+                    from crowui.pan3d_view import Pan3DView
+                    self._pan3d_view = Pan3DView()
+                else:
+                    from crowui.simple3d_view import Simple3DView
+                    self._pan3d_view = Simple3DView()
+                placeholder = self.tabs.widget(index)
+                self.tabs.removeTab(index)
+                self.tabs.insertTab(index, self._pan3d_view, "3D视屏")
+                self.tabs.setCurrentIndex(index)
+                placeholder.deleteLater()
+            except Exception:
+                p = 'res/local_cache/simple3d.log'
+                try:
+                    import os
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    with open(p, 'a', encoding='utf-8') as f:
+                        f.write('TAB_CREATE_ERROR:\n' + traceback.format_exc())
+                except Exception:
+                    pass
 
 
 def main() -> int:

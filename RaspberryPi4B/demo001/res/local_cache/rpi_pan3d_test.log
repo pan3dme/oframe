@@ -1,0 +1,5 @@
+MAIN_SHOW_OK
+TAB_3D_SET 2
+SCREENSHOT /home/pan/demo001/res/local_cache/rpi_pan3d.png
+DONE view=<crowui.pan3d_view.Pan3DView object at 0x7f8cdacb90> type=Pan3DView
+scene=<pan3d.scene3D.Scene3D.Scene3D object at 0x7f5f6a3620> roles=0

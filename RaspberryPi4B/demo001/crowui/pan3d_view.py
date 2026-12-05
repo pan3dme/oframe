@@ -1,7 +1,11 @@
-"""3D 视屏页：用 QOpenGLWidget 承载 PAN3D Scene3D 默认网格场景。
+"""3D 视屏页：用 QOpenGLWidget 承载 PAN3D Scene3D 默认网格场景 + 原始野猪角色。
 
 交互：左键拖动平移、中键拖动旋转、滚轮缩放、双击事件。
 """
+
+import os
+import sys
+import traceback
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
@@ -16,6 +20,19 @@ from pan3d.scene3D.Scene3D import Scene3D
 from pan3d.role.Display3dMovie import Display3dMovie
 
 from crowui.voice_panel import VoicePanel
+from crowui.joystick_panel import JoystickPanel
+
+_LOG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                    'res', 'local_cache', 'pan3d_view.log')
+
+
+def _log(msg):
+    try:
+        os.makedirs(os.path.dirname(_LOG), exist_ok=True)
+        with open(_LOG, 'a', encoding='utf-8') as f:
+            f.write(str(msg) + '\n')
+    except Exception:
+        pass
 
 
 class Pan3DView(QWidget):
@@ -41,6 +58,11 @@ class Pan3DView(QWidget):
         # 语音识别到中文命令 → 控制野猪移动，并把反馈显示在面板文本区
         self.voice_panel.command_received.connect(self._on_voice_command)
 
+        # 左下角虚拟摇杆（方向键）：按住持续移动，松开停止
+        self.joystick = JoystickPanel(self)
+        self.joystick.raise_()
+        self.joystick.direction_changed.connect(self._on_joystick)
+
         import sys as _sys
         self.timer = QTimer(self)
         # 树莓派/Linux 用 Mesa 软件渲染，16ms(60fps) 会吃满 CPU 导致卡死；
@@ -54,12 +76,26 @@ class Pan3DView(QWidget):
         feedback = self.gl.move_role(text)
         self.voice_panel._append('控制', feedback)
 
+    def _on_joystick(self, dx, dz):
+        """虚拟摇杆：设置持续移动方向；松手(dx=dz=0)则停下。"""
+        try:
+            feedback = self.gl.joystick_move(dx, dz)
+            if dx or dz:
+                self.voice_panel._append('摇杆', feedback)
+        except Exception:
+            _log('JOYSTICK_ERROR:\n' + traceback.format_exc())
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.voice_panel.reposition()
+        self.joystick.reposition()
 
     def closeEvent(self, event):
         self.voice_panel.stop()
+        try:
+            self.joystick.stop_all()
+        except Exception:
+            pass
         super().closeEvent(event)
 
 
@@ -71,28 +107,62 @@ class _GLScene(QOpenGLWidget):
         # 语音控制野猪移动：目标坐标 + 每帧速度（None 表示不在移动）
         self._move_target = None
         self._move_speed = 1.5
+        self._joy_dir = (0.0, 0.0)  # 摇杆持续方向；非 0 时每帧推进
+        self._joy_prev = False      # 上一帧是否按着摇杆（用于一次性的 walk/stand）
         self._turn_target = None   # 转向目标角度（None 表示不在转）
         self._follow_pig = True    # 镜头锁定野猪（默认开启）
         self._follow_speed = 0.15  # 跟随平滑系数（越大跟得越紧）
 
     def initializeGL(self):
-        self.initData()
-        self.scene3D = Scene3D()
-        self.scene3D.camera3D.camDis = -200
-        # 用 Display3dMovie 显式加载角色：角色数据自带 stand/A_1 动作，
-        # 不用 loadRoleSprite（它默认给第一个角色设 walk，动作不存在会渲染失败）
-        role = Display3dMovie(self.scene3D)
-        role.setRoleUrl('role/yezhu.txt')
-        role.scaleX = role.scaleY = role.scaleZ = 0.20
-        role.x, role.y, role.z = 0, 0, 0
-        # 模型默认面朝 +z，而语音「前进」走 -z；初始转 180° 让朝向与前进方向一致
-        role.rotationY = 180
-        role.curentAction = 'stand'
-        self.scene3D.displayRoleList.append(role)
-        self.scene3D.mainChar = role
-        # 镜头锁定野猪：把初始视野拉近并居中（camDis=-200 → -150 大小适中）
-        self.scene3D.camera3D.camDis = -150
-        self._snap_camera_to_pig()
+        # Qt 虚函数里抛异常会 qFatal 直接 abort 进程（无 traceback），全部自己 catch 落盘。
+        try:
+            _log('initializeGL start platform=%s cwd=%s' % (sys.platform, os.getcwd()))
+            # Wayland/Xwayland 下 Qt 的 GL context 是 EGL，PyOpenGL 走 GLX
+            # GetCurrentContext() 返回 None → contextdata.setValue 抛
+            # "Attempt to retrieve context when no valid context"，场景空白。
+            #
+            # 绝不能禁用 contextdata.setValue：它保存 numpy 顶点/骨骼矩阵数组的
+            # 持久引用，禁用后数组被 GC 回收 → 几秒后顶点数据变垃圾 → 破模。
+            # 正确做法：给 GetCurrentContext 一个稳定的假 id，缓存照常工作。
+            self.makeCurrent()
+            try:
+                from OpenGL import platform as _ogl_platform
+                ctx = self.context()
+                ptr = _ogl_platform.GetCurrentContext()
+                _log('GL context ptr=%s' % ptr)
+                if not ptr:
+                    # 用 Qt QOpenGLContext 的稳定地址作 key，避免所有 GL 参数
+                    # 共用一个缓存槽互相覆盖（曾试固定 0x1 导致骨骼矩阵串数据破模）。
+                    fake_id = id(ctx) if ctx is not None else 0x1
+                    _ogl_platform.GetCurrentContext = lambda *a, **k: fake_id
+                    _log('PyOpenGL GLX context fallback -> %s (pointer cache kept)' % fake_id)
+            except Exception:
+                _log('GL context probe skipped:\n' + traceback.format_exc())
+
+            self.initData()
+            self.scene3D = Scene3D()
+            # camDis 越接近 0 野猪越大；-80 比原来 -150 放大约一倍
+            self.scene3D.camera3D.camDis = -80
+            _log('Scene3D ok')
+
+            if os.getenv('DEMO_NO_PIG') == '1':
+                _log('DEMO_NO_PIG=1，跳过野猪')
+                return
+
+            role = Display3dMovie(self.scene3D)
+            role.setRoleUrl('role/yezhu.txt')
+            role.scaleX = role.scaleY = role.scaleZ = 0.20
+            role.x, role.y, role.z = 0, 0, 0
+            role.rotationY = 180
+            role.curentAction = 'stand'
+            self.scene3D.displayRoleList.append(role)
+            self.scene3D.mainChar = role
+            self._snap_camera_to_pig()
+            _log('initializeGL OK roles=%d actions=%s' % (
+                len(self.scene3D.displayRoleList),
+                list(getattr(getattr(role, 'skinMesh', None), 'animDic', {}).keys())))
+        except Exception:
+            _log('initializeGL ERROR:\n' + traceback.format_exc())
 
     def initData(self):
         stage = GameMouseManagerGetInstance.uiBlankStage
@@ -108,74 +178,93 @@ class _GLScene(QOpenGLWidget):
 
     def _on_voice_panel(self, evt):
         """事件是否落在语音面板上（落在上面时不处理 3D 相机操作）。"""
-        panel = getattr(self.parent(), 'voice_panel', None)
-        if panel is None or not panel.isVisible():
+        try:
+            panel = getattr(self.parent(), 'voice_panel', None)
+            if panel is None or not panel.isVisible():
+                return False
+            g = panel.frameGeometry()
+            return g.left() <= evt.x <= g.right() and g.top() <= evt.y <= g.bottom()
+        except RuntimeError:
+            # pynput 全局监听在窗口销毁后仍可能回调一次
             return False
-        g = panel.frameGeometry()
-        return g.left() <= evt.x <= g.right() and g.top() <= evt.y <= g.bottom()
 
     def uiStageWheel(self, evt=InteractiveEvent()):
-        if self.scene3D is None or not self._in_bounds(evt) or self._on_voice_panel(evt):
-            return
-        self.scene3D.camera3D.camDis += evt.wheelNum * 10
+        try:
+            if self.scene3D is None or not self._in_bounds(evt) or self._on_voice_panel(evt):
+                return
+            self.scene3D.camera3D.camDis += evt.wheelNum * 10
+        except RuntimeError:
+            pass
 
     def uiStageDown(self, evt=InteractiveEvent()):
-        if self.scene3D is None or not self._in_bounds(evt) or self._on_voice_panel(evt):
-            return
-        camera = self.scene3D.camera3D
-        if getattr(evt.button, 'name', None) == 'middle':
-            camera.isMiddleDown = True
-            camera.downCamRoV2.x = camera.rotationX
-            camera.downCamRoV2.y = camera.rotationY
-            camera.downPos = Vector2D(evt.x, evt.y)
-            return
-        camera.isLastDonw = True
-        camera.middleDownPos = Vector2D(evt.x, evt.y)
-        camera.middleDownLocaAtPos = Vector3D(
-            camera.locaAtPos.x if camera.locaAtPos else 0,
-            camera.locaAtPos.y if camera.locaAtPos else 0,
-            camera.locaAtPos.z if camera.locaAtPos else 0)
-        now = TimeUtilInter.getTimer()
-        if (now - self.lastDownTm) < 300:
-            self.scene3D.doubelClikEvent()
-        self.lastDownTm = now
+        try:
+            if self.scene3D is None or not self._in_bounds(evt) or self._on_voice_panel(evt):
+                return
+            camera = self.scene3D.camera3D
+            if getattr(evt.button, 'name', None) == 'middle':
+                camera.isMiddleDown = True
+                camera.downCamRoV2.x = camera.rotationX
+                camera.downCamRoV2.y = camera.rotationY
+                camera.downPos = Vector2D(evt.x, evt.y)
+                return
+            camera.isLastDonw = True
+            camera.middleDownPos = Vector2D(evt.x, evt.y)
+            camera.middleDownLocaAtPos = Vector3D(
+                camera.locaAtPos.x if camera.locaAtPos else 0,
+                camera.locaAtPos.y if camera.locaAtPos else 0,
+                camera.locaAtPos.z if camera.locaAtPos else 0)
+            now = TimeUtilInter.getTimer()
+            if (now - self.lastDownTm) < 300:
+                self.scene3D.doubelClikEvent()
+            self.lastDownTm = now
+        except RuntimeError:
+            pass
 
     def uiStageUp(self, evt=InteractiveEvent()):
-        if self.scene3D is None:
-            return
-        self.scene3D.camera3D.isLastDonw = False
-        self.scene3D.camera3D.isMiddleDown = False
-
-    def uiStageMove(self, evt=InteractiveEvent()):
-        if self.scene3D is None:
-            return
-        if self._on_voice_panel(evt):
+        try:
+            if self.scene3D is None:
+                return
             self.scene3D.camera3D.isLastDonw = False
             self.scene3D.camera3D.isMiddleDown = False
-            return
-        camera = self.scene3D.camera3D
-        if camera.isMiddleDown:
-            tx = evt.x - camera.downPos.x
-            ty = evt.y - camera.downPos.y
-            camera.rotationX = max(-50, min(-35, camera.downCamRoV2.x - ty * 0.2))
-            camera.rotationY = camera.downCamRoV2.y - tx
-            return
-        if camera.isLastDonw:
-            pos = self.mapToGlobal(self.pos())
-            cur = camera.screenToWorldOnPlane(evt.x - pos.x(), evt.y - pos.y(), 0.0)
-            down = camera.screenToWorldOnPlane(
-                camera.middleDownPos.x - pos.x(), camera.middleDownPos.y - pos.y(), 0.0)
-            if cur is not None and down is not None:
-                if camera.locaAtPos is None:
-                    camera.locaAtPos = Vector3D(0, 0, 0)
-                camera.locaAtPos.x = camera.middleDownLocaAtPos.x - (down.x - cur.x) * 50
-                camera.locaAtPos.y = 0
-                camera.locaAtPos.z = camera.middleDownLocaAtPos.z - (down.z - cur.z) * 50
+        except RuntimeError:
+            pass
+
+    def uiStageMove(self, evt=InteractiveEvent()):
+        try:
+            if self.scene3D is None:
+                return
+            if self._on_voice_panel(evt):
+                self.scene3D.camera3D.isLastDonw = False
+                self.scene3D.camera3D.isMiddleDown = False
+                return
+            camera = self.scene3D.camera3D
+            if camera.isMiddleDown:
+                tx = evt.x - camera.downPos.x
+                ty = evt.y - camera.downPos.y
+                camera.rotationX = max(-50, min(-35, camera.downCamRoV2.x - ty * 0.2))
+                camera.rotationY = camera.downCamRoV2.y - tx
+                return
+            if camera.isLastDonw:
+                pos = self.mapToGlobal(self.pos())
+                cur = camera.screenToWorldOnPlane(evt.x - pos.x(), evt.y - pos.y(), 0.0)
+                down = camera.screenToWorldOnPlane(
+                    camera.middleDownPos.x - pos.x(), camera.middleDownPos.y - pos.y(), 0.0)
+                if cur is not None and down is not None:
+                    if camera.locaAtPos is None:
+                        camera.locaAtPos = Vector3D(0, 0, 0)
+                    camera.locaAtPos.x = camera.middleDownLocaAtPos.x - (down.x - cur.x) * 50
+                    camera.locaAtPos.y = 0
+                    camera.locaAtPos.z = camera.middleDownLocaAtPos.z - (down.z - cur.z) * 50
+        except RuntimeError:
+            pass
 
     def resizeGL(self, width, height):
-        if self.scene3D is not None:
-            self.scene3D.camera3D.widWidth = width
-            self.scene3D.camera3D.widHeight = height
+        try:
+            if self.scene3D is not None:
+                self.scene3D.camera3D.widWidth = width
+                self.scene3D.camera3D.widHeight = height
+        except Exception:
+            _log('resizeGL ERROR:\n' + traceback.format_exc())
 
     # ---------- 语音控制野猪移动（游戏式） ----------
     # 野猪 yezhu.txt 实际动作：attack_01 / death / injured / walk / stand
@@ -224,10 +313,12 @@ class _GLScene(QOpenGLWidget):
         }
         if command in actions:
             tx, tz, label = actions[command]
+            self._joy_dir = (0.0, 0.0)  # 语音优先，清掉摇杆
             self._move_target = (tx, tz)
             self._safe_play(role, 'walk')   # 播放真实存在的走路动作
             return f'野猪：{label}（walk 动作）→ ({tx:.0f}, {tz:.0f})'
         if command == '停止':
+            self._joy_dir = (0.0, 0.0)
             self._move_target = None
             self._safe_play(role, 'stand')
             return '野猪：停止'
@@ -242,6 +333,27 @@ class _GLScene(QOpenGLWidget):
             self._safe_play(role, 'walk')
             return f'野猪：{command} → 朝向 {self._turn_target:.0f}°'
         return f'未绑定命令：{command}'
+
+    def joystick_move(self, dx, dz):
+        """虚拟摇杆：记录方向，持续移动由 _step_move 每帧推进。
+
+        dx>0 右移 / dx<0 左移；dz<0 前进 / dz>0 后退（与语音命令同一坐标系）。
+        dx=dz=0 表示松手，停止并恢复 stand。
+        """
+        self._joy_dir = (float(dx), float(dz))
+        role = self.scene3D.mainChar if self.scene3D is not None else None
+        pressed = bool(dx or dz)
+        if pressed:
+            self._move_target = None  # 摇杆优先于语音单次目标
+            if role is not None:
+                self._safe_play(role, 'walk')
+        elif role is not None:
+            self._safe_play(role, 'stand')
+        self._joy_prev = pressed
+        label = ('停止' if not pressed else
+                 ' + '.join([('前进' if dz < 0 else '后退') if dz else '',
+                             ('右移' if dx > 0 else '左移') if dx else '']).strip(' +'))
+        return f'野猪：{label} → ({dx:+.1f}, {dz:+.1f})'
 
     # ---------- 镜头锁定野猪 ----------
     def set_follow(self, enabled, feedback=True):
@@ -281,6 +393,12 @@ class _GLScene(QOpenGLWidget):
         role = self.scene3D.mainChar if self.scene3D is not None else None
         if role is None:
             return
+        # 摇杆持续移动优先（按住时每帧推进，松手时 joystick_move 已恢复 stand）
+        if self._joy_dir[0] or self._joy_dir[1]:
+            dx, dz = self._joy_dir
+            role.x += dx * self._move_speed * 0.7
+            role.z += dz * self._move_speed * 0.7
+            return
         # 转向
         if self._turn_target is not None:
             diff = self._turn_target - (role.rotationY or 0)
@@ -307,7 +425,13 @@ class _GLScene(QOpenGLWidget):
         role.z += dz / dist * self._move_speed
 
     def paintGL(self):
-        if self.scene3D is not None:
-            self._step_move()
-            self._follow_camera()
-            self.scene3D.update()
+        try:
+            if self.scene3D is not None:
+                self._step_move()
+                self._follow_camera()
+                self.scene3D.update()
+        except Exception:
+            # 只报一次，避免每帧刷屏
+            if not getattr(self, '_paint_err_logged', False):
+                self._paint_err_logged = True
+                _log('paintGL ERROR:\n' + traceback.format_exc())

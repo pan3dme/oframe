@@ -1,0 +1,17 @@
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']
+initializeGL start platform=win32 cwd=D:\oframesrc\RaspberryPi4B\demo001
+GL context ptr=65537
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']

@@ -1,10 +1,8 @@
 from OpenGL.GL import *
-from OpenGL.GL.shaders import compileProgram, compileShader
 
 from ..base.ResGC import ResGC
-from ..program.Shader3D import Shader3D
+from ..program.Shader3D import Shader3D, build_program
 from ..mateial.Material import Material
-from .glsl_compat import downgrade
 
 
 class ProgrmaManager(ResGC):
@@ -23,11 +21,7 @@ class ProgrmaManager(ResGC):
 
     def createShaderByStr(self, vertex_src, fragment_src):
         shader: Shader3D = Shader3D(self.scene3D)
-        shader.program = compileProgram(
-            compileShader(downgrade(vertex_src, is_vertex=True), GL_VERTEX_SHADER),
-            compileShader(downgrade(fragment_src, is_vertex=False), GL_FRAGMENT_SHADER)
-
-        )
+        shader.program = build_program(vertex_src, fragment_src)
         return shader;
 
     def getMaterialProgram(self, key: str, shaderCls: any, material: Material, paramAry: any = None,

@@ -49,11 +49,12 @@ class MeshData(ObjData):
         self.vertex_count = int(len(arr) / 5)
         self.vertices = np.array(arr, dtype=np.float32);
 
-        self.vao = glGenVertexArrays(1);
-        glBindVertexArray(self.vao);
-
-        self.vbo = glGenBuffers(1);
-        glBindBuffer(GL_ARRAY_BUFFER, self.vbo);
+        vao = glGenVertexArrays(1)
+        self.vao = int(vao[0]) if hasattr(vao, '__len__') else int(vao)
+        vbo = glGenBuffers(1)
+        self.vbo = int(vbo[0]) if hasattr(vbo, '__len__') else int(vbo)
+        glBindVertexArray(self.vao)
+        glBindBuffer(GL_ARRAY_BUFFER, self.vbo)
         glBufferData(GL_ARRAY_BUFFER, self.vertices.nbytes, self.vertices, GL_STATIC_DRAW)
 
         glEnableVertexAttribArray(0)

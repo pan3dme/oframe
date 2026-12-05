@@ -79,7 +79,7 @@ class VoicePanel(QFrame):
 
     command_received = pyqtSignal(str)   # 识别出的中文命令（供无人机控制接入）
 
-    def __init__(self, parent=None, width=330, height=370):
+    def __init__(self, parent=None, width=360, height=395):
         super().__init__(parent)
         self.setObjectName('voicePanel')
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -102,7 +102,7 @@ class VoicePanel(QFrame):
         title.setStyleSheet(f'color: {theme.PRIMARY}; border: none;')
         layout.addWidget(title)
 
-        # 按钮行：第一个按钮是「开始对话」
+        # 按钮行：第一个按钮是「开始对话」+「清空」（后端下拉单独一行，避免字体放大后文字截断）
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
 
@@ -111,7 +111,15 @@ class VoicePanel(QFrame):
         self.start_btn.setStyleSheet(theme.PRIMARY_BUTTON_QSS)
         self.start_btn.setMinimumHeight(38)
         self.start_btn.clicked.connect(self._on_start_clicked)
-        btn_row.addWidget(self.start_btn, stretch=2)
+        btn_row.addWidget(self.start_btn, stretch=3)
+
+        self.clear_btn = QPushButton('清空')
+        self.clear_btn.setFont(theme.font(11))
+        self.clear_btn.setStyleSheet(theme.GRAY_BUTTON_QSS)
+        self.clear_btn.setMinimumHeight(38)
+        self.clear_btn.clicked.connect(self._on_clear)
+        btn_row.addWidget(self.clear_btn, stretch=1)
+        layout.addLayout(btn_row)
 
         self.backend_combo = QComboBox()
         self.backend_combo.setFont(theme.font(11))
@@ -122,15 +130,7 @@ class VoicePanel(QFrame):
         if vosk_idx >= 0:
             self.backend_combo.setCurrentIndex(vosk_idx)
         self.backend_combo.setMinimumHeight(38)
-        btn_row.addWidget(self.backend_combo, stretch=3)
-
-        self.clear_btn = QPushButton('清空')
-        self.clear_btn.setFont(theme.font(11))
-        self.clear_btn.setStyleSheet(theme.GRAY_BUTTON_QSS)
-        self.clear_btn.setMinimumHeight(38)
-        self.clear_btn.clicked.connect(self._on_clear)
-        btn_row.addWidget(self.clear_btn, stretch=1)
-        layout.addLayout(btn_row)
+        layout.addWidget(self.backend_combo)
 
         # 麦克风波形
         wave_row = QHBoxLayout()

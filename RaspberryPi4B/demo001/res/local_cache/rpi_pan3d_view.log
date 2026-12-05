@@ -1,0 +1,3 @@
+initializeGL start platform=linux cwd=/home/pan/demo001
+Scene3D ok
+initializeGL OK roles=1 actions=['attack_01', 'death', 'injured', 'walk', 'stand']

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=极简3D测试
+Comment=GLSL 1.20 旋转三角形
+Exec=/home/pan/minimal3d/start.sh
+Path=/home/pan/minimal3d
+Icon=/home/pan/demo001/crowui/icons/tab_home.png
+Terminal=false
+Categories=Application;
+StartupNotify=true

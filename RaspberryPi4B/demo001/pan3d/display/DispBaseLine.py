@@ -18,10 +18,12 @@ class DispBaseLine(Display3D):
 
         self.shader = self.scene3D.progrmaManager.createShaderPath('shaders/vertex001.txt', 'shaders/fragment001.txt')
 
-        self.vao = glGenVertexArrays(1);
-        glBindVertexArray(self.vao);
-        self.vbo = glGenBuffers(1);
-        glBindBuffer(GL_ARRAY_BUFFER, self.vbo);
+        vao = glGenVertexArrays(1)
+        self.vao = int(vao[0]) if hasattr(vao, '__len__') else int(vao)
+        vbo = glGenBuffers(1)
+        self.vbo = int(vbo[0]) if hasattr(vbo, '__len__') else int(vbo)
+        glBindVertexArray(self.vao)
+        glBindBuffer(GL_ARRAY_BUFFER, self.vbo)
 
         w = 100;
         n = 10;
@@ -75,6 +77,12 @@ class DispBaseLine(Display3D):
         self.scene3D.context3D.setVcMatrix4fv(self.shader, 'modelMatrix', self.scene3D.camera3D.vpMatrix3D)
 
         glBindVertexArray(self.vao);
+        # Mesa 下 VAO 状态可能被后续骨骼网格污染；每次绘制前重绑 VBO/指针
+        glBindBuffer(GL_ARRAY_BUFFER, self.vbo);
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, ctypes.c_void_p(0));
+        glEnableVertexAttribArray(1)
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, ctypes.c_void_p(12));
         glDrawArrays(GL_LINES, 0, self.vertex_count);
 
     def getPosMatrix(self):
