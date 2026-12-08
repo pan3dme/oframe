@@ -30,9 +30,9 @@
           <!-- 定位记录：坐标有效=实心圆点；坐标 0,0（定位无效）=空心圆点 -->
           <view wx:if="{{item.lastRecordType === 'gps' && !item.gpsInvalid}}" class="item-type-dot item-type-dot-gps" style="background:{{item.dotColor}}"></view>
           <view wx:elif="{{item.lastRecordType === 'gps' && item.gpsInvalid}}" class="item-type-dot item-type-dot-invalid" style="border-color:{{item.dotColor}}"></view>
-          <!-- 跟踪记录(type=5)：紫色圆点，坐标无效时同样空心 -->
-          <view wx:elif="{{item.lastRecordType === 'track' && !item.gpsInvalid}}" class="item-type-dot item-type-dot-gps" style="background:#8E24AA"></view>
-          <view wx:elif="{{item.lastRecordType === 'track' && item.gpsInvalid}}" class="item-type-dot item-type-dot-invalid" style="border-color:#8E24AA"></view>
+          <!-- 跟踪记录(type=5)：正常紫色，超时(久未上报)时与gps图标一致变灰；坐标无效时同样空心 -->
+          <view wx:elif="{{item.lastRecordType === 'track' && !item.gpsInvalid}}" class="item-type-dot item-type-dot-gps" style="background:{{item.overdue ? '#999999' : '#8E24AA'}}"></view>
+          <view wx:elif="{{item.lastRecordType === 'track' && item.gpsInvalid}}" class="item-type-dot item-type-dot-invalid" style="border-color:{{item.overdue ? '#999999' : '#8E24AA'}}"></view>
           <view wx:if="{{item.lastRecordType === 'time'}}" class="item-type-icon-clock" style="color:{{item.timeColor}}"></view>
           <text class="item-time-compact" wx:if="{{item.countdownText}}" style="color:{{item.timeColor}};background:{{item.timeBgColor}}">{{item.countdownText}}</text>
           <text class="item-time-compact" wx:else style="color:#999;background:#f5f5f5">暂无上报</text>

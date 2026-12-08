@@ -121,6 +121,8 @@ Page({
   // ========== 获取设备列表（下拉刷新/首屏/新增设备后）：刷新全部 3 个数据源 ==========
   // silent=true 时强制刷新但不弹"已刷新"提示（用于点击底部"设备"TAB 的无感刷新）
   fetchDeviceList(forceRefresh, onComplete, silent) {
+    // 刷新开始前重置网络失败标记（3 个数据源任一 fail 会由 dataCache 置位）
+    dataCache.resetNetworkFailed()
     let deviceData, syncData, configMapData
     let done = 0
     const merge = () => {
@@ -169,7 +171,14 @@ Page({
     // 列表就绪后启动倒计时刷新
     this._startCountdownTimer()
     if (showToast) {
-      wx.showToast({ title: '已刷新', icon: 'success', duration: 1000 })
+      // 三个数据源（设备列表/同步时间/配置）任一请求失败即提示，
+      // 不论是否用本地缓存兜底；全部成功才提示"已刷新"
+      const netFailed = dataCache.wasNetworkFailed()
+      if (netFailed) {
+        wx.showToast({ title: '请求失败', icon: 'none', duration: 1200 })
+      } else {
+        wx.showToast({ title: '已刷新', icon: 'success', duration: 1000 })
+      }
     }
     if (onComplete) onComplete()
   },
@@ -465,8 +474,14 @@ Page({
 
   onPullDownRefresh() {
     this.setData({ refresherTriggered: true })
+    const startTs = Date.now()
     this.fetchDeviceList(true, () => {
-      this.setData({ refresherTriggered: false })
+      // 至少展示刷新动画 600ms 再回弹，避免网络太快时一闪而过不跟手
+      const elapsed = Date.now() - startTs
+      const delay = Math.max(0, 600 - elapsed)
+      setTimeout(() => {
+        this.setData({ refresherTriggered: false })
+      }, delay)
     })
   },
 

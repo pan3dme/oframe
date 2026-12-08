@@ -24,6 +24,13 @@ function _getApp() {
 function gd() {
   return _getApp().globalData
 }
+
+// 网络失败标记：供页面区分"真刷新成功"与"断网用本地缓存兜底"。
+// 数据源请求 fail 时置位；页面在刷新开始时 resetNetworkFailed()、结束后 wasNetworkFailed() 读取。
+let _networkFailed = false
+function resetNetworkFailed() { _networkFailed = false }
+function markNetworkFailed() { _networkFailed = true }
+function wasNetworkFailed() { return _networkFailed }
 // 服务器 API 地址（与 app.js globalData 保持一致）：作为最终兜底，
 // 即使 getApp() 暂时不可用，也不会把请求发到空 URL（避免 request:fail invalid url）
 const _DEFAULT_API_URLS = {
@@ -172,6 +179,7 @@ function getDeviceList(callback, forceRefresh) {
       },
       fail: (err) => {
         console.error('获取设备列表失败:', err)
+        markNetworkFailed()
         // 断网兜底：内存为空时尝试从本地存储恢复
         if (!gd().deviceCache) {
           gd().deviceCache = _loadFromStorage(_STORAGE_KEYS.deviceCache)
@@ -320,6 +328,7 @@ function getDeviceSyncAll(callback, forceRefresh) {
       },
       fail: (err) => {
         console.error('获取设备同步时间失败:', err)
+        markNetworkFailed()
         // 断网兜底：内存为空时尝试从本地存储恢复
         if (!gd().deviceSyncCache) {
           gd().deviceSyncCache = _loadFromStorage(_STORAGE_KEYS.deviceSyncCache)
@@ -421,6 +430,7 @@ function getDeviceConfigAll(callback, forceRefresh) {
       },
       fail: (err) => {
         console.error('获取设备配置失败:', err)
+        markNetworkFailed()
         // 断网兜底：内存为空时尝试从本地存储恢复
         if (!gd().deviceConfigCache) {
           gd().deviceConfigCache = _loadFromStorage(_STORAGE_KEYS.deviceConfigCache)
@@ -1289,6 +1299,9 @@ function getType8Info(deviceId) {
 }
 
 module.exports = {
+  resetNetworkFailed,
+  markNetworkFailed,
+  wasNetworkFailed,
   getDeviceList,
   refreshDeviceList,
   getLivestockList,
