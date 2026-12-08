@@ -221,10 +221,6 @@ Page({
   onQuickTxPower() {
     this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
   },
-  onQuickTestGps() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'test_gps', value: 1, time: Number(this.data.cmdTime) || 0 }), quickSelected: 19 })
-  },
-
   // 搜星时间：每点一次 value +1（1→2→3→…→10），到 10 再点回 1；按钮上显示"下一次点击将发送的值"
   onQuickSearchTime() {
     const val = this.data.searchtimeValue

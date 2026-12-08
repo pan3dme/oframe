@@ -166,6 +166,9 @@ static uint8_t  readInfoNeedReport = 0;/* 设备信息需要上报（收到 read
  *   0=设备概况(默认,无value/乱码)  1=晶振偏差  2=最近收??RSSI/SNR */
 static uint8_t  readInfoValue = 0;
 static uint8_t  rxStatBothNeeded = 0; /* rxstat 指令=1：txrx 帧后再补发 errstat 帧 */
+static uint8_t  comAckNeedReport = 0; /* debug=1 时无回帧指令的确认帧待发标志 */
+static char     comAckCmd[16] = "";   /* 确认帧 8|dev|cmd|val| 的指令名段 */
+static char     comAckVal[16] = "";   /* 确认帧 8|dev|cmd|val| 的 val 段 */
 /* readinfo value: 1=drift 2=last rssi/snr 3=farm center 4=device overview
  * 5=chip UID (tail word, 8 hex) 6=device settings (existing config frame)
  * 7=configured max GPS search time (SRCH, searchtime cmd);
@@ -375,6 +378,7 @@ static void loraInitFirstTime(void);
 static uint8_t loraTryInit(void);
 static void loraSleep(void);
 static void sendConfigMessage(void);
+static void sendComAckMessage(const char *cmd, const char *val);  /* 8|dev|cmd|val| 指令确认帧 */
 static void sendResetInfoMessage(void);   /* boot reset cause frame (type 8) */
 
 /* boot reset cause ("POR"/"SW"/"IWDG"), reported once over LoRa after boot:
@@ -827,6 +831,25 @@ static void loraTx(const char *msg, uint8_t withRx)
             MSG_TYPE_CONFIG, deviceName, configStr);
 #endif
 
+  loraTx(tx_msg, 0u);
+}
+
+/**
+ * @brief  发送指令确认帧（debug=1 专用）：8|dev|指令名|val|计数|
+ * @note   仅由各指令分支置 comAckNeedReport 后，在接收窗口结束时统一发出
+ */
+static void sendComAckMessage(const char *cmd, const char *val)
+{
+  char tx_msg[TX_LEN];
+
+  txCountNext();
+#if TX_COUNT_ENABLE
+  snprintf(tx_msg, sizeof(tx_msg), "8|%s|%s|%s|%lu|",
+           deviceName, cmd, val, (unsigned long)tx_count);
+#else
+  snprintf(tx_msg, sizeof(tx_msg), "8|%s|%s|%s|",
+           deviceName, cmd, val);
+#endif
   loraTx(tx_msg, 0u);
 }
 
@@ -1574,6 +1597,10 @@ static uint8_t isInGpsWorkWindowAt(uint32_t ts)
 /* Low battery only restricts GPS; communication is always allowed. */
 static uint8_t gpsBatteryOk(void)
 {
+  /* debug=1（默认）：调试模式忽略电量门槛，低电量也照常搜星；
+   * debug=0：电量 < GPS_MIN_BATTERY_PCT 时禁止搜星（LoRa 通信不受影响） */
+  if (debugEnabled)
+    return 1u;
   return cachedBatteryPercent >= GPS_MIN_BATTERY_PCT;
 }
 
@@ -2634,6 +2661,11 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               deviceName[sizeof(deviceName) - 1] = '\0';
               saveDeviceNameToFlash(deviceName);
               printf("[CMD] 新设备名: %s\r\n", deviceName);
+              if (debugEnabled) {
+                snprintf(comAckCmd, sizeof(comAckCmd), "realyname");
+                snprintf(comAckVal, sizeof(comAckVal), "%s", deviceName);
+                comAckNeedReport = 1;
+              }
             }
           }
         }
@@ -2672,6 +2704,13 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
             else
               printf("[CMD] upgps: 单次(0，上限%lus)\r\n",
                      (unsigned long)(gpsSearchMaxMs / 1000u));
+
+            /* debug=1：收到即回 8|dev|upgps|N|计数|，不必等搜完星的类型5 */
+            if (debugEnabled) {
+              snprintf(comAckCmd, sizeof(comAckCmd), "upgps");
+              snprintf(comAckVal, sizeof(comAckVal), "%u", gpsContTotalMin);
+              comAckNeedReport = 1;
+            }
           }
         }
         /* sendmode: 9|v0-0|sendmode|1  ?? 预留：原??GPS 工作模式控制逻辑已移??
@@ -2690,6 +2729,11 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
             sendModeVal = (uint8_t)m;
             saveSendModeToFlash(sendModeVal);
             printf("[CMD] sendmode=%u (saved flash)\r\n", sendModeVal);
+            if (debugEnabled) {
+              snprintf(comAckCmd, sizeof(comAckCmd), "sendmode");
+              snprintf(comAckVal, sizeof(comAckVal), "%u", sendModeVal);
+              comAckNeedReport = 1;
+            }
           }
         }
         /* debug: 9|v0-0|debug|0|1 → debug 标志写入 Flash（默认 0），掉电保持。
@@ -2701,6 +2745,10 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               debugEnabled = (uint8_t)d;
               saveDebugToFlash(debugEnabled);
               printf("[CMD] debug=%u (saved flash)\r\n", debugEnabled);
+              /* debug|0 也回确认帧：用执行后的值，云端可确认已切出 debug 模式 */
+              snprintf(comAckCmd, sizeof(comAckCmd), "debug");
+              snprintf(comAckVal, sizeof(comAckVal), "%u", debugEnabled);
+              comAckNeedReport = 1;
             } else {
               printf("[CMD] debug 参数非法(%s)，仅接受 0/1\r\n", fields[3]);
             }
@@ -2723,6 +2771,11 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
                      (unsigned long)getSlotOffsetSec(
                          ((fastStartRounds > 0) && (getConfigIntervalSec() > 60u))
                              ? 60u : getConfigIntervalSec()));
+              if (debugEnabled) {
+                snprintf(comAckCmd, sizeof(comAckCmd), "devicecount");
+                snprintf(comAckVal, sizeof(comAckVal), "%u", deviceCount);
+                comAckNeedReport = 1;
+              }
             } else {
               printf("[CMD] devicecount 越界(%d)，范围1~60\r\n", cnt);
             }
@@ -2763,6 +2816,11 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               rf_set_tx_power((uint8_t)newPwr);
               saveTxPowerToFlash((uint8_t)newPwr);
               printf("[CMD] 功率设置: %d dBm\r\n", newPwr);
+              if (debugEnabled) {
+                snprintf(comAckCmd, sizeof(comAckCmd), "txpower");
+                snprintf(comAckVal, sizeof(comAckVal), "%u", currentTxPower);
+                comAckNeedReport = 1;
+              }
             }
           }
         }
@@ -2851,6 +2909,11 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               gpsSearchMaxMs = (uint32_t)newMin * 60000UL;
               saveSearchTimeToFlash(gpsSearchMaxMs);
               printf("[CMD] 最大搜星时间: %d分钟\r\n", newMin);
+              if (debugEnabled) {
+                snprintf(comAckCmd, sizeof(comAckCmd), "searchtime");
+                snprintf(comAckVal, sizeof(comAckVal), "%u", newMin);
+                comAckNeedReport = 1;
+              }
             } else {
               printf("[CMD] searchtime 越界(%d)，范围1~10分钟\r\n", newMin);
             }
@@ -3043,6 +3106,13 @@ static void reportPendingMessages(void)
     delayMs = 1000u;  /* 首条之后恢复原 1 秒间隔 */
     sendCenterMessage();
     centerNeedReport = 0;  /* 标记已上??*/
+  }
+
+  /* debug=1 时无回帧指令的确认帧 8|dev|指令名|val|计数| */
+  if (comAckNeedReport) {
+    HAL_Delay(delayMs);
+    sendComAckMessage(comAckCmd, comAckVal);
+    comAckNeedReport = 0;
   }
 }
 

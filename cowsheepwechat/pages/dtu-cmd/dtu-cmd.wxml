@@ -50,7 +50,6 @@
       <button class="quick-btn {{quickSelected === 22 ? 'quick-active' : ''}}" bindtap="onQuickRelayReboot">🔁 设备重启({{relayrebootValue}})</button>
 
       <button class="quick-btn {{quickSelected === 16 ? 'quick-active' : ''}}" bindtap="onQuickTxPower">📡 发射功率</button>
-      <button class="quick-btn {{quickSelected === 19 ? 'quick-active' : ''}}" bindtap="onQuickTestGps">🧪 GPS测试</button>
       <button class="quick-btn {{quickSelected === 23 ? 'quick-active' : ''}}" bindtap="onQuickSearchTime">🔍 搜星时间({{searchtimeValue}})</button>
       <button class="quick-btn {{quickSelected === 18 ? 'quick-active' : ''}}" bindtap="onQuickConfig">⚙️ 配置下发</button>
 
