@@ -45,7 +45,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER     "V2.16"
+#define DEMO_VER     "V2.17"
 #define GPS_MIN_BATTERY_PCT 30u /* below this: GPS off; LoRa remains available */
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
@@ -108,7 +108,7 @@ static uint8_t debugEnabled = 1;   /* debug 指令值（0/1，Flash 持久化，
 #define SENDMODE_MAGIC      0xA5A55A61  /* change to invalidate flash data */
 #define DEBUG_FLASH_ADDR    0x0800D800  /* debug flag storage (10th page from end) */
 #define DEBUG_MAGIC         0xA5A55A62  /* change to invalidate flash data */
-#define APP_VERSION         27u          /* bump on EVERY new program: if it differs
+#define APP_VERSION         28u          /* bump on EVERY new program: if it differs
                                        * from the Flash marker, the first cycle
                                        * reports all readinfo items once, then
                                        * the new version is stored */
@@ -252,17 +252,20 @@ static uint8_t  cachedBatteryPercent = BATTERY_VAL;  /* 缓存电量百分比（
 #define GPS_SEARCH_DEFAULT_MIN_MS (GPS_SEARCH_DEFAULT_MIN * 60000UL) /* was GPS_WAIT_TIMEOUT_MS, now runtime var gpsSearchMaxMs */
                                     /* @note 冷启动首次定位最坏要 12.5 分钟??
                                     *       天线条件差时 3 分钟不够，先放宽??4 分钟实测 */
-#define GPS_WAIT_MIN_MS     10000  /* upgps 最短搜星时??= 10 ??
-                                    * @note 收到指令后不能马上发 LoRa：中继此时还没准备好接收??
-                                    *       发太快大概率丢帧。即使立刻就有坐标，也要至少等够??10 ??*/
+#define GPS_WAIT_MIN_MS     5000   /* upgps 最短搜星时间 = 5 秒
+                                    * @note 收到指令后不能马上发 LoRa：中继此时还没准备好接收
+                                    *       发太快大概率丢帧。即使立刻就有坐标，也要至少等够 5 秒 */
 /* 连续定位模式：每一??*最??*占用的时间（搜星 + 等待??
  * 跟踪上报间隔 = 设置的搜星最大时??GPS_WAIT_TIMEOUT_MS)，但下限 3 分钟??
  *   - 搜星上限调大/调小时，跟踪间隔自动跟随（间隔与单轮最坏耗时一致，
  *     搜星慢的轮本轮时长自然以搜星耗时为准，不会叠加催下一轮）??
  *   - 再设 180 秒下限，防止把搜星上限改小后跟踪上报过密??
- * 跟踪期间 GPS 一直保持供电、不进休眠；类型 5 上报不开接收窗口 */
+ * 跟踪期间 PB15 一直保持上电；成功轮的间隔期把 GNSS_WAKE_Pin(PB1) 拉低进
+ * Standby 省电，下一轮开始前提前唤醒；失败轮保持 Full on 以争取定位。
+ * 类型 5 上报不开接收窗口 */
 #define GPS_CONT_INTERVAL_SEC \
     (((gpsSearchMaxMs) / 1000u) > 180u ? ((gpsSearchMaxMs) / 1000u) : 180u)
+#define GPS_CONT_WAKE_LEAD_MS 3000u  /* 成功轮间隔期 Standby 后，下一轮前提前唤醒（热启动约2s） */
 #define GPS_CONT_MAX_MIN      60   /* upgps 分钟数参数上??= 60 分钟 */
 #define GPS_CONT_MAX_SEC      ((uint32_t)GPS_CONT_MAX_MIN * 60u)   /* 60 分钟的秒数：
    * 跟踪目标就是定位成功 —??一直拿不到有效坐标时，跟踪期限自动保底延长
@@ -1165,7 +1168,6 @@ static uint8_t gpsSearchAndReport(uint8_t useGpsType)
   t0 = HAL_GetTick();
   hasFix = gpsWaitForFix(GPS_WAIT_MIN_MS, gpsSearchMaxMs);
   searchSec = (HAL_GetTick() - t0 + 999u) / 1000u;   /* 搜星耗时，秒（向上取整） */
-  HAL_Delay(1000);
 
   /* 无论是否定位成功都上报：失败时坐标段??"0.0,0.0"，参数段填串口字节数 */
   sendGpsPositionMessage(hasFix, useGpsType, searchSec, gpsRxCount);
@@ -1263,7 +1265,10 @@ static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType)
     uint32_t slotStart = HAL_GetTick();
     uint32_t elapsed;
     uint32_t remain;
+    uint32_t intervalMs;
+    uint32_t slotElapsedMs;
     uint8_t  hasFix;
+    uint8_t  standbyThisSlot = 0;  /* 本轮已定位 → 间隔期 GPS 进 Standby 省电 */
 
     /* ??1 轮无条件执行：收??upgps 指令就是要立刻搜星上??*/
     rounds++;
@@ -1306,14 +1311,38 @@ static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType)
     }
 
     /* 把本轮补齐到 GPS_CONT_INTERVAL_SEC 秒：搜星只用 10 秒也要占满，
-     * 搜星耗时超过它则本轮自然以搜星耗时为准，不再额外等待??
-     * 期间不休眠，但必须持续跑 gpsTask()，否??512 字节环形缓冲会堆满丢??*/
-    Safety_Begin(STAGE_TRACK_WAIT, (uint32_t)GPS_CONT_INTERVAL_SEC * 1000u + 2000u);
-    while ((HAL_GetTick() - slotStart) <
-           (uint32_t)GPS_CONT_INTERVAL_SEC * 1000u) {
+     * 搜星耗时超过它则本轮自然以搜星耗时为准，不再额外等待。
+     * 成功轮：GNSS_WAKE_Pin(PB1) 拉低进 Standby 省电（PB15 仍上电，RTC 保持）；
+     * 失败轮：保持 Full on，让模块继续跟踪卫星争取下轮定位。
+     * 等待期间持续跑 gpsTask() 排空环形缓冲，避免丢 NMEA。 */
+    intervalMs = (uint32_t)GPS_CONT_INTERVAL_SEC * 1000u;
+    slotElapsedMs = HAL_GetTick() - slotStart;
+    if (hasFix && (slotElapsedMs + GPS_CONT_WAKE_LEAD_MS) < intervalMs) {
+      HAL_GPIO_WritePin(GNSS_WAKE_GPIO_Port, GNSS_WAKE_Pin, GPIO_PIN_RESET);
+      gpsFixValid = 0;   /* 待机期间旧坐标不算新鲜，下轮必须重新定位 */
+      gpsRd = gpsWr;     /* 丢弃待机前残留的 NMEA，避免下轮误判已定位 */
+      gpsLineLen = 0;
+      standbyThisSlot = 1;
+      printf("[CONT] 有坐标，间隔期 GPS 待机\r\n");
+    }
+
+    Safety_Begin(STAGE_TRACK_WAIT, intervalMs + 2000u);
+    while ((HAL_GetTick() - slotStart) < intervalMs) {
+      if (standbyThisSlot &&
+          (intervalMs - (HAL_GetTick() - slotStart)) <= GPS_CONT_WAKE_LEAD_MS) {
+        HAL_GPIO_WritePin(GNSS_WAKE_GPIO_Port, GNSS_WAKE_Pin, GPIO_PIN_SET);
+        standbyThisSlot = 0;
+        printf("[CONT] 提前%lus唤醒 GPS\r\n",
+               (unsigned long)(GPS_CONT_WAKE_LEAD_MS / 1000u));
+      }
       gpsTask();
       wdg_feed();
       HAL_Delay(100);
+    }
+    /* 兜底：搜索超时导致间隔循环被跳过时，下轮前也恢复 Full on */
+    if (standbyThisSlot) {
+      HAL_GPIO_WritePin(GNSS_WAKE_GPIO_Port, GNSS_WAKE_Pin, GPIO_PIN_SET);
+      standbyThisSlot = 0;
     }
   }
 
@@ -2673,7 +2702,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
          *   N=0（或参数非数字）：单次搜星上报一次就结束
          *   N>0                ：连续定??N 分钟，每轮至??GPS_CONT_INTERVAL_SEC ??
          * @note  这里只置标志，真正的等待/上报??OnMaster() 末尾执行??
-         *        1) 阻塞搜星：最??GPS_WAIT_MIN_MS(10?? 给中继留准备时间),
+         *        1) 阻塞搜星：最短 GPS_WAIT_MIN_MS(5秒 给中继留准备时间),
          *                    上限 GPS_WAIT_TIMEOUT_MS(4分钟)
          *        2) 首次??5|deviceName|lat,lng|（MSG_TYPE_UP_GPS，定位失败发 "0.0,0.0"）；
          *           之后没拿到坐标的重试轮改??1|...|（MSG_TYPE_GPS??
