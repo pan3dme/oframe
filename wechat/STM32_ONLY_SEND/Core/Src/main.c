@@ -1001,10 +1001,10 @@ static void sendReadInfoMessage(void)
 
   loraTx(tx_msg, 0u);
 
-  /* rxstat 连发第二条：errstat 帧（延迟 1 秒，与 reportPendingMessages 间隔惯例一致） */
+  /* rxstat 连发第二条：errstat 帧（延迟 2 秒，与 reportPendingMessages 队列间隔一致） */
   if (rxStatBothNeeded) {
     rxStatBothNeeded = 0u;
-    HAL_Delay(1000u);
+    HAL_Delay(2000u);
     txCountNext();
 #if TX_COUNT_ENABLE
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|%lu|",
@@ -3069,10 +3069,10 @@ static void sendTxTimeoutWarning(void)
 static void reportPendingMessages(void)
 {
   /* Both periodic paths call here only after their RX window has ended. */
-  uint32_t delayMs = 4000u; /* ?????°?????¤???é??????????????è?? 4 ?§?????¤???????????????? 1 ?§?é??é?? */
+  uint32_t delayMs = 5000u; /* 首条回帧延后5秒（加空口约1秒 → 收到指令约6秒后）；后续队列间隔2秒 */
   if (txTimeoutNeedReport) {
     HAL_Delay(delayMs);
-    delayMs = 1000u;  /* 首条之后恢复原 1 秒间隔 */
+    delayMs = 2000u;  /* 后续队列间隔 2 秒 */
     sendTxTimeoutWarning();
   }
 
@@ -3080,14 +3080,14 @@ static void reportPendingMessages(void)
   /* reboot report: 8|dev|RST|rst:CAUSE|cnt| (once per boot) */
   if (bootRstPending) {
     HAL_Delay(delayMs);
-    delayMs = 1000u;  /* 首条之后恢复原 1 秒间隔 */
+    delayMs = 2000u;  /* 后续队列间隔 2 秒 */
     sendResetInfoMessage();
     bootRstPending = 0;
   }
 
   if (configNeedReport) {
     HAL_Delay(delayMs);
-    delayMs = 1000u;  /* 首条之后恢复原 1 秒间隔 */
+    delayMs = 2000u;  /* 后续队列间隔 2 秒 */
     sendConfigMessage();
     configNeedReport = 0;  /* 标记已上??*/
   }
@@ -3095,7 +3095,7 @@ static void reportPendingMessages(void)
   /* 收到 readinfo 指令后，延迟 1 秒上报设备信??8|deviceName|台数|功率|保留| */
   if (readInfoNeedReport) {
     HAL_Delay(delayMs);
-    delayMs = 1000u;  /* 首条之后恢复原 1 秒间隔 */
+    delayMs = 2000u;  /* 后续队列间隔 2 秒 */
     sendReadInfoMessage();
     readInfoNeedReport = 0;  /* 标记已上??*/
   }
@@ -3103,7 +3103,7 @@ static void reportPendingMessages(void)
   /* 收到 C 指令后，延迟 1 秒上报农场中心坐??1|deviceName|lat,lng| */
   if (centerNeedReport) {
     HAL_Delay(delayMs);
-    delayMs = 1000u;  /* 首条之后恢复原 1 秒间隔 */
+    delayMs = 2000u;  /* 后续队列间隔 2 秒 */
     sendCenterMessage();
     centerNeedReport = 0;  /* 标记已上??*/
   }
