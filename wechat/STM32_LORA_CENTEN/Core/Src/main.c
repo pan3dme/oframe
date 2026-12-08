@@ -1941,7 +1941,10 @@ static void parseDtuCommand(char *buf) {
     }
     return;
   }
-  if (strcmp(devId, deviceName) != 0 && strcmp(cmd, "txpower") != 0) {
+  /* Step 3: 目标不是本机 → 缓存待转发（节点下次上报时经 LoRa 下发）。
+   * txpower 不再排除：云端对子节点的 txpower 同样缓存转发，
+   * 只有 devId==本机名 时才在本机执行分支改中继自身功率 */
+  if (strcmp(devId, deviceName) != 0) {
     cachePendingCommand(devId, cmd, val, timeMin);
     return;
   }

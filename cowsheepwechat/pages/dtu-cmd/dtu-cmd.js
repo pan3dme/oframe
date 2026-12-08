@@ -30,7 +30,7 @@ Page({
     quickSelected: 0,  // 当前选中快捷按钮
     sendmodeValue: 0,  // 上报模式当前值（0/1 循环切换）
     upgpsIndex: 0,     // 上报GPS循环取值索引（0→1→10→59→0 循环）
-    readinfoIndex: 0,  // 获取信息循环取值索引（"0"→"1"→"2"→"0" 循环）
+    readinfoIndex: 0,  // 获取信息循环取值索引（"0"→"1"→…→"10"→"0" 循环）
   searchtimeValue: 1, // 搜星时间：下一次点击将发送的 value（1→2→…→10，到顶回1）
     relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
 
@@ -195,9 +195,9 @@ Page({
     this.setData({ cmdText: JSON.stringify({ cmd: 'B', value: '30,5', time: Number(this.data.cmdTime) || 0 }), quickSelected: 15 })
   },
 
-  // 获取信息：每点一次循环 value "0" → "1" → "2"，再回 "0"
+  // 获取信息：每点一次循环 value "0" → "1" → … → "10"，再回 "0"
   onQuickReadInfo() {
-    const CYCLE = ['0', '1', '2']
+    const CYCLE = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10']
     const idx = this.data.readinfoIndex % CYCLE.length
     const val = CYCLE[idx]
     this.setData({
