@@ -32,7 +32,7 @@
   <view class="section-card">
     <view class="section-title">⚡ 指令内容</view>
     <!-- 配置下发弹框打开期间禁用：iOS 上弹框内点 picker 会穿透聚焦到这里弹键盘 -->
-    <textarea class="cmd-input" value="{{cmdText}}" placeholder="输入指令JSON或文本..." bindinput="onCmdInput" auto-height maxlength="-1" disabled="{{showConfigModal}}" />
+    <textarea class="cmd-input" value="{{cmdText}}" placeholder="输入指令JSON或文本..." bindinput="onCmdInput" maxlength="-1" disabled="{{showConfigModal}}" />
 
     <!-- time 参数：发送时自动附加到指令JSON，默认0 -->
     <view class="cmd-time-row">
@@ -57,6 +57,7 @@
       <button class="quick-btn {{quickSelected === 20 ? 'quick-active' : ''}}" bindtap="onQuickFarmCenter">🏠 农场中心</button>
       <button class="quick-btn {{quickSelected === 24 ? 'quick-active' : ''}}" bindtap="onQuickDeviceCount">🔢 设备数量</button>
       <button class="quick-btn {{quickSelected === 26 ? 'quick-active' : ''}}" bindtap="onQuickRxStat">📈 接收成功率</button>
+      <button class="quick-btn {{quickSelected === 27 ? 'quick-active' : ''}}" bindtap="onQuickDebug">🐞 debug({{debugValue}})</button>
     </view>
   </view>
 

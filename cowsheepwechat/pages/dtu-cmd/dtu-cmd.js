@@ -33,6 +33,7 @@ Page({
     readinfoIndex: 0,  // 获取信息循环取值索引（"0"→"1"→…→"10"→"0" 循环）
   searchtimeValue: 1, // 搜星时间：下一次点击将发送的 value（1→2→…→10，到顶回1）
     relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
+    debugValue: 0,     // debug：下一次点击将发送的 value（0↔1 切换）
 
     // 发送日志
     sendLog: [],
@@ -292,6 +293,16 @@ Page({
     this.setData({
       cmdText: JSON.stringify({ cmd: 'rxstat', value: '0', time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 26
+    })
+  },
+
+  // debug：调试指令，每点一次 value 在 0↔1 间切换（按钮显示下一次将发送的值）
+  onQuickDebug() {
+    const val = this.data.debugValue
+    this.setData({
+      cmdText: JSON.stringify({ cmd: 'debug', value: val, time: Number(this.data.cmdTime) || 0 }),
+      quickSelected: 27,
+      debugValue: val === 0 ? 1 : 0
     })
   },
 
