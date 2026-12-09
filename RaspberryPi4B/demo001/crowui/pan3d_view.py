@@ -45,7 +45,8 @@ class Pan3DView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self.title = QLabel("3D 视屏 · PAN3D 网格场景 + 角色（左键平移 / 中键旋转 / 滚轮缩放）")
+        self.title = QLabel("帧率: -- FPS")
+        self.title.setMinimumWidth(110)
         self.title.setStyleSheet("background:#2C3E50; color:#ffffff; padding:6px 10px; font-size:13px;")
         layout.addWidget(self.title)
 
@@ -88,6 +89,21 @@ class Pan3DView(QWidget):
         self._label_timer = QTimer(self)
         self._label_timer.timeout.connect(self._update_labels)
         self._label_timer.start(80)
+
+        # 帧率显示（每秒统计一次 paintGL 次数）
+        self._fps_frames = 0
+        self._fps_timer = QTimer(self)
+        self._fps_timer.timeout.connect(self._update_fps)
+        self._fps_timer.start(1000)
+
+    def _update_fps(self):
+        try:
+            frames = getattr(self.gl, '_frame_count', 0)
+            fps = frames - self._fps_frames
+            self._fps_frames = frames
+            self.title.setText("帧率: %d FPS" % fps)
+        except Exception:
+            pass
 
     def _update_labels(self):
         try:
@@ -137,6 +153,7 @@ class _GLScene(QOpenGLWidget):
         self._turn_target = None   # 转向目标角度（None 表示不在转）
         self._follow_pig = True    # 镜头锁定野猪（默认开启）
         self._follow_speed = 0.15  # 跟随平滑系数（越大跟得越紧）
+        self._frame_count = 0      # 帧率统计
 
     def initializeGL(self):
         # Qt 虚函数里抛异常会 qFatal 直接 abort 进程（无 traceback），全部自己 catch 落盘。
@@ -510,6 +527,7 @@ class _GLScene(QOpenGLWidget):
             pass
 
     def paintGL(self):
+        self._frame_count += 1
         try:
             if self.scene3D is not None:
                 self._step_move()

@@ -46,7 +46,10 @@ class MeshData(ObjData):
     def upToGPU(self):
         arr=self.getVectUvBuffArr()
 
-        self.vertex_count = int(len(arr) / 5)
+        # 每个展开顶点是 13 个 float（pos3 + uv2 + boneID4 + weight4），
+        # stride=52 也对应 13；原先按 5 算会多画约 2.6 倍顶点，
+        # 越界读到垃圾数据导致野猪破面（黑色三角）。
+        self.vertex_count = len(self.indexs)
         self.vertices = np.array(arr, dtype=np.float32);
 
         vao = glGenVertexArrays(1)
