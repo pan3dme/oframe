@@ -3,13 +3,15 @@
 交互：左键拖动平移、中键拖动旋转、滚轮缩放、双击事件。
 """
 
+import math
 import os
 import sys
 import traceback
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer, QEvent
+from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel, QApplication, QPushButton
 
 from pan3d.core.Vector2D import Vector2D
 from pan3d.core.Vector3D import Vector3D
@@ -19,6 +21,7 @@ from pan3d.event.InteractiveEvent import InteractiveEvent
 from pan3d.scene3D.Scene3D import Scene3D
 from pan3d.role.Display3dMovie import Display3dMovie
 
+from crowui import theme
 from crowui.voice_panel import VoicePanel
 from crowui.joystick_panel import JoystickPanel
 from crowui.place_labels import PlaceLabels
@@ -34,6 +37,11 @@ def _log(msg):
             f.write(str(msg) + '\n')
     except Exception:
         pass
+
+
+def _gesture_log(msg):
+    if os.getenv('PAN3D_GESTURE_DEBUG') == '1':
+        _log(msg)
 
 
 class Pan3DView(QWidget):
@@ -60,6 +68,19 @@ class Pan3DView(QWidget):
         # 语音识别到中文命令 → 控制野猪移动，并把反馈显示在面板文本区
         self.voice_panel.command_received.connect(self._on_voice_command)
 
+        # 语音面板默认收起，右上角按钮点开
+        self.voice_toggle = QPushButton("语音", self)
+        self.voice_toggle.setFont(theme.font(11, True))
+        self.voice_toggle.setMinimumSize(72, 40)
+        self.voice_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.voice_toggle.setStyleSheet(
+            "QPushButton{background:rgba(255,255,255,230);color:#1A73E8;"
+            "border:1px solid #1A73E8;border-radius:20px;font-weight:bold;}"
+            "QPushButton:pressed{background:#E8F0FE;}")
+        self.voice_toggle.clicked.connect(self._toggle_voice_panel)
+        self.voice_toggle.raise_()
+        self.voice_panel.hide()
+
         # 左下角虚拟摇杆（方向键）：按住持续移动，松开停止
         self.joystick = JoystickPanel(self)
         self.joystick.raise_()
@@ -79,9 +100,9 @@ class Pan3DView(QWidget):
 
         import sys as _sys
         self.timer = QTimer(self)
-        # 树莓派/Linux 用 Mesa 软件渲染，16ms(60fps) 会吃满 CPU 导致卡死；
-        # Linux 降到 50ms(20fps)，Windows 保持 16ms。
-        self.timer.setInterval(50 if _sys.platform.startswith('linux') else 16)
+        # 树莓派/Linux 用 Mesa 软件渲染，16ms(60fps) 会吃满 CPU；
+        # Linux 现在用 28ms(约36fps 上限)，Windows 保持 16ms。
+        self.timer.setInterval(28 if _sys.platform.startswith('linux') else 16)
         self.timer.timeout.connect(self.gl.update)
         self.timer.start()
 
@@ -126,8 +147,18 @@ class Pan3DView(QWidget):
         except Exception:
             _log('JOYSTICK_ERROR:\n' + traceback.format_exc())
 
+    def _toggle_voice_panel(self):
+        visible = not self.voice_panel.isVisible()
+        self.voice_panel.setVisible(visible)
+        self.voice_toggle.setText("收起" if visible else "语音")
+        if visible:
+            self.voice_panel.reposition()
+            self.voice_panel.raise_()
+        self.voice_toggle.raise_()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.voice_toggle.move(self.width() - self.voice_toggle.width() - 12, 40)
         self.voice_panel.reposition()
         self.joystick.reposition()
 
@@ -137,12 +168,21 @@ class Pan3DView(QWidget):
             self.joystick.stop_all()
         except Exception:
             pass
+        try:
+            if getattr(self.gl, '_raw_touch', None) is not None:
+                self.gl._raw_touch.stop()
+        except Exception:
+            pass
         super().closeEvent(event)
 
 
 class _GLScene(QOpenGLWidget):
+    TOUCH_ROTATE_SPEED = 0.3   # 派上左右滑动的视角旋转速度（度/像素）
+    CAM_LOOK_LIFT = 20.0       # 镜头目标点高于野猪脚下的高度（世界单位）
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._pan3d_gl = True
         self.scene3D = None
         self.lastDownTm = TimeUtilInter.getTimer()
         # 语音控制野猪移动：目标坐标 + 每帧速度（None 表示不在移动）
@@ -154,6 +194,32 @@ class _GLScene(QOpenGLWidget):
         self._follow_pig = True    # 镜头锁定野猪（默认开启）
         self._follow_speed = 0.15  # 跟随平滑系数（越大跟得越紧）
         self._frame_count = 0      # 帧率统计
+        self._touch_last = None    # 触摸/鼠标拖拽上一帧位置
+        self._touch_start = None   # 触摸/鼠标拖拽起点
+        self._touch_loca = None    # 拖拽开始时相机位置
+        self._touch_rot_y = 0.0    # 拖拽开始时相机水平角
+        self._touch_rot_x = 0.0    # 拖拽开始时相机俯仰角
+        self._pinch_dist = None    # 双指缩放上一帧距离
+        self._pinch_delta = 0.0    # 最近一次双指距离变化
+        self._gesture_points = 0   # 最近一次触点数
+        self._gesture_kind = '-'   # 最近一次手势来源
+        self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
+        if sys.platform.startswith('linux'):
+            # Wayland 下触摸偶尔只到应用过滤器、不到控件虚函数，这里兜底转发
+            app = QApplication.instance()
+            if app is not None:
+                app.installEventFilter(self)
+            try:
+                from crowui.rpi_touch import RpiTouchReader
+                self._raw_touch = RpiTouchReader(self)
+                self._raw_touch.raw_touch.connect(self._on_raw_touch)
+                if self._raw_touch.start():
+                    _log('RpiTouchReader started max=%sx%s' %
+                         (self._raw_touch.max_x, self._raw_touch.max_y))
+                else:
+                    _log('RpiTouchReader: no touch device')
+            except Exception:
+                _log('RpiTouchReader ERROR:\n' + traceback.format_exc())
 
     def initializeGL(self):
         # Qt 虚函数里抛异常会 qFatal 直接 abort 进程（无 traceback），全部自己 catch 落盘。
@@ -340,8 +406,8 @@ class _GLScene(QOpenGLWidget):
                     if camera.locaAtPos is None:
                         camera.locaAtPos = Vector3D(0, 0, 0)
                     camera.locaAtPos.x = camera.middleDownLocaAtPos.x - (down.x - cur.x) * 50
-                    camera.locaAtPos.y = 0
                     camera.locaAtPos.z = camera.middleDownLocaAtPos.z - (down.z - cur.z) * 50
+                    camera.locaAtPos.y = -self._camera_target_y()
         except RuntimeError:
             pass
 
@@ -453,16 +519,36 @@ class _GLScene(QOpenGLWidget):
             self.voice_panel._append('控制', f'镜头锁定野猪：{"开" if enabled else "关"}')
         return self._follow_pig
 
+    def _camera_target_y(self, role=None):
+        """镜头目标点高度：野猪脚下地形高度 + 视线抬升。"""
+        terrain = getattr(self, 'terrain', None)
+        if terrain is None:
+            return 0.0
+        if role is None:
+            role = self.scene3D.mainChar if self.scene3D is not None else None
+        if role is not None:
+            wx, wz = role.x, role.z
+        else:
+            cam = self.scene3D.camera3D if self.scene3D is not None else None
+            if cam is None or cam.locaAtPos is None:
+                return 0.0
+            wx, wz = -cam.locaAtPos.x, -cam.locaAtPos.z
+        try:
+            return float(terrain.height_at(wx, wz)) + self.CAM_LOOK_LIFT
+        except Exception:
+            return 0.0
+
     def _snap_camera_to_pig(self):
-        """把镜头 locaAtPos 直接对准野猪（屏幕中心 = -locaAtPos）。"""
+        """把镜头 locaAtPos 直接对准野猪（含地形高度）。"""
         role = self.scene3D.mainChar if self.scene3D is not None else None
         cam = self.scene3D.camera3D if self.scene3D is not None else None
         if role is None or cam is None:
             return
-        cam.locaAtPos = Vector3D(-role.x, 0, -role.z)
+        ty = self._camera_target_y(role)
+        cam.locaAtPos = Vector3D(-role.x, -ty, -role.z)
 
     def _follow_camera(self):
-        """每帧平滑跟随野猪；locaAtPos = -野猪坐标（实测 NDC 中心）。"""
+        """每帧平滑跟随野猪；X/Z/Y 都跟随目标点。"""
         if not self._follow_pig:
             return
         role = self.scene3D.mainChar if self.scene3D is not None else None
@@ -470,10 +556,12 @@ class _GLScene(QOpenGLWidget):
         if role is None or cam is None:
             return
         tx, tz = -role.x, -role.z
+        ty = -self._camera_target_y(role)
         if cam.locaAtPos is None:
-            cam.locaAtPos = Vector3D(tx, 0, tz)
+            cam.locaAtPos = Vector3D(tx, ty, tz)
             return
         cam.locaAtPos.x += (tx - cam.locaAtPos.x) * self._follow_speed
+        cam.locaAtPos.y += (ty - cam.locaAtPos.y) * self._follow_speed
         cam.locaAtPos.z += (tz - cam.locaAtPos.z) * self._follow_speed
 
     def _step_move(self):
@@ -525,6 +613,223 @@ class _GLScene(QOpenGLWidget):
             role.y = terrain.height_at(role.x, role.z) + 57.2748 * 0.20
         except Exception:
             pass
+
+    # ---------- 7 寸屏触摸：单指平移 / 双指缩放 ----------
+    @staticmethod
+    def _tp_pos(p):
+        pos = p.position()
+        if pos is None or pos.isNull():
+            pos = p.scenePosition()
+        return pos
+
+    @classmethod
+    def _tp_dist(cls, pts):
+        a, b = cls._tp_pos(pts[0]), cls._tp_pos(pts[1])
+        return math.hypot(a.x() - b.x(), a.y() - b.y())
+
+    def _begin_drag(self, x, y):
+        cam = self.scene3D.camera3D if self.scene3D is not None else None
+        if cam is None:
+            return
+        self._follow_pig = False       # 手指拖动时暂停自动跟随
+        self._touch_last = (x, y)
+        self._touch_start = (x, y)
+        self._touch_rot_y = cam.rotationY or 0.0
+        self._touch_rot_x = cam.rotationX or 0.0
+        p = cam.screenToWorldOnPlane(x, y, 0.0)
+        if p is not None:
+            self._touch_loca = Vector3D(p.x, 0, p.z)
+        elif cam.locaAtPos is not None:
+            self._touch_loca = Vector3D(cam.locaAtPos.x, 0, cam.locaAtPos.z)
+        else:
+            self._touch_loca = Vector3D(0, 0, 0)
+
+    def _move_drag(self, x, y):
+        cam = self.scene3D.camera3D if self.scene3D is not None else None
+        if cam is None or self._touch_last is None or self._touch_loca is None:
+            return
+        sx, sy = self._touch_start or self._touch_last
+        dx, dy = x - sx, y - sy
+        if abs(dx) >= abs(dy):
+            # 派上左右滑动 = 转视角（PC 鼠标中键逻辑保持不变）
+            cam.rotationY = self._touch_rot_y - dx * self.TOUCH_ROTATE_SPEED
+            self.update()
+        # 上下滑动在派上不移动场景
+        self._touch_last = (x, y)
+
+    def _on_raw_touch(self, phase, pts):
+        """来自 /dev/input 的双指兜底：Qt 收不到 TouchEvent 时仍能缩放。"""
+        try:
+            self._gesture_kind = 'RAW'
+            self._gesture_points = len(pts)
+            if len(pts) < 2:
+                if phase == 'end':
+                    self._gesture_points = 0
+                    self._pinch_dist = None
+                return
+            reader = getattr(self, '_raw_touch', None)
+            screen = QGuiApplication.primaryScreen().geometry()
+            origin = self.mapToGlobal(self.rect().topLeft())
+            mx = float(getattr(reader, 'max_x', 1) or 1)
+            my = float(getattr(reader, 'max_y', 1) or 1)
+            mapped = []
+            for x, y in pts[:2]:
+                mapped.append((x / mx * screen.width() - origin.x(),
+                               y / my * screen.height() - origin.y()))
+            d = math.hypot(mapped[0][0] - mapped[1][0],
+                           mapped[0][1] - mapped[1][1])
+            cam = self.scene3D.camera3D if self.scene3D is not None else None
+            _gesture_log('RAW phase=%s pts=%d d=%.1f camDis=%s' %
+                         (phase, len(pts), d, cam.camDis if cam else None))
+            if phase == 'begin' or self._pinch_dist is None:
+                self._pinch_dist = d
+                return
+            if phase == 'update':
+                delta = d - self._pinch_dist
+                self._pinch_delta = delta
+                if cam is not None and abs(delta) > 1:
+                    cam.camDis = max(-5000, min(-50, cam.camDis + delta * 2))
+                    self._follow_pig = True
+                    self._snap_camera_to_pig()
+                    self.update()
+                self._pinch_dist = d
+            elif phase == 'end':
+                self._gesture_points = 0
+                self._pinch_dist = None
+        except Exception:
+            _log('RAW_TOUCH_ERROR:\n' + traceback.format_exc())
+
+    def eventFilter(self, obj, ev):
+        if obj is self and sys.platform.startswith('linux'):
+            t = ev.type()
+            if t in (QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate,
+                     QEvent.Type.TouchEnd):
+                _gesture_log('FORWARD_TOUCH type=%s pts=%d' %
+                             (t, len(ev.points())))
+                self.touchEvent(ev)
+                return True
+            if (t == QEvent.Type.NativeGesture
+                    and ev.gestureType() == Qt.NativeGestureType.ZoomNativeGesture):
+                _gesture_log('FORWARD_NATIVE_ZOOM value=%.4f' % ev.value())
+                self.event(ev)
+                return True
+        return super().eventFilter(obj, ev)
+
+    def event(self, ev):
+        # 有些 Qt/Wayland 组合把双指捏合作为原生 Zoom 手势送来，
+        # 而不是 TouchBegin/Update；这里兜底处理。
+        if (sys.platform.startswith('linux')
+                and ev.type() == QEvent.Type.NativeGesture
+                and ev.gestureType() == Qt.NativeGestureType.ZoomNativeGesture):
+            cam = self.scene3D.camera3D if self.scene3D is not None else None
+            if cam is not None:
+                delta = float(ev.value())
+                self._gesture_kind = 'NATIVE'
+                self._gesture_points = ev.pointCount()
+                self._pinch_delta = delta
+                _gesture_log('NATIVE_ZOOM value=%.4f camDis=%.1f' %
+                             (delta, cam.camDis))
+                if abs(delta) > 0.0001:
+                    cam.camDis = max(-5000, min(-50, cam.camDis + delta * 300))
+                    self._follow_pig = True
+                    self._snap_camera_to_pig()
+                    self.update()
+            return True
+        return super().event(ev)
+
+    def touchEvent(self, ev):
+        if not sys.platform.startswith('linux'):
+            super().touchEvent(ev)
+            return
+        pts = ev.points()
+        t = ev.type()
+        self._gesture_points = len(pts)
+        self._gesture_kind = 'T%s' % {QEvent.Type.TouchBegin: 'B',
+                                      QEvent.Type.TouchUpdate: 'U',
+                                      QEvent.Type.TouchEnd: 'E'}.get(t, '?')
+        _gesture_log('TOUCH type=%s pts=%d camDis=%s pinch=%s' % (
+            t, len(pts),
+            getattr(self.scene3D.camera3D, 'camDis', None) if self.scene3D else None,
+            self._pinch_dist))
+        if t == QEvent.Type.TouchBegin:
+            ev.accept()
+            if len(pts) == 1:
+                p = self._tp_pos(pts[0])
+                self._begin_drag(p.x(), p.y())
+                self._pinch_dist = None
+            elif len(pts) >= 2:
+                self._touch_last = None
+                self._pinch_dist = self._tp_dist(pts)
+            return
+        if t == QEvent.Type.TouchUpdate:
+            ev.accept()
+            cam = self.scene3D.camera3D if self.scene3D is not None else None
+            if len(pts) >= 2:
+                d = self._tp_dist(pts)
+                # 第二根手指常常是随 TouchUpdate 出现的，不是新的 TouchBegin
+                if self._pinch_dist is None or d <= 0:
+                    self._pinch_dist = d
+                    self._touch_last = None
+                    return
+                if cam is not None:
+                    delta = d - self._pinch_dist
+                    self._pinch_delta = delta
+                    _gesture_log('PINCH d=%.1f delta=%.1f camDis=%.1f' %
+                                 (d, delta, cam.camDis))
+                    if abs(delta) > 1:
+                        cam.camDis = max(-5000, min(-50, cam.camDis + delta * 2))
+                        # 双指缩放围绕主角：恢复跟随并把镜头中心拉回野猪
+                        self._follow_pig = True
+                        self._snap_camera_to_pig()
+                        self.update()
+                    self._pinch_dist = d
+                return
+            if len(pts) == 1:
+                p = self._tp_pos(pts[0])
+                if self._pinch_dist is not None:
+                    # 从双指变回单指：重新起拖，避免跳变
+                    self._pinch_dist = None
+                    self._begin_drag(p.x(), p.y())
+                elif self._touch_last is not None:
+                    self._move_drag(p.x(), p.y())
+            return
+        if t == QEvent.Type.TouchEnd or t == getattr(QEvent.Type, 'TouchCancel', None):
+            ev.accept()
+            self._gesture_points = 0
+            self._touch_last = None
+            self._touch_start = None
+            self._touch_loca = None
+            self._pinch_dist = None
+
+    def mousePressEvent(self, ev):
+        if (sys.platform.startswith('linux')
+                and ev.button() == Qt.MouseButton.LeftButton):
+            self._begin_drag(ev.position().x(), ev.position().y())
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if (sys.platform.startswith('linux') and self._touch_last is not None
+                and (ev.buttons() & Qt.MouseButton.LeftButton)):
+            self._move_drag(ev.position().x(), ev.position().y())
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if sys.platform.startswith('linux'):
+            self._touch_last = None
+            self._touch_start = None
+            self._touch_loca = None
+            return
+        super().mouseReleaseEvent(ev)
+
+    def wheelEvent(self, ev):
+        if sys.platform.startswith('linux') and self.scene3D is not None:
+            cam = self.scene3D.camera3D
+            cam.camDis = max(-5000, min(-50,
+                                        cam.camDis + ev.angleDelta().y() / 120 * 10))
+            return
+        super().wheelEvent(ev)
 
     def paintGL(self):
         self._frame_count += 1

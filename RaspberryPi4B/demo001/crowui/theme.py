@@ -18,6 +18,8 @@ from PyQt6.QtCore import QEvent, QObject, Qt
 from PyQt6.QtGui import QFont, QIcon, QColor, QPalette
 from PyQt6.QtWidgets import QAbstractItemView, QWidget
 
+from .touch_scroll import TouchScrollManager
+
 # ==================== 色板 ====================
 
 # 主色（Google 蓝，操作按钮；小程序 index.wxss #1a73e8）
@@ -275,13 +277,13 @@ SCROLLBAR_QSS = f"""
     QScrollBar:vertical {{
         border: none;
         background: {SCROLL_TRACK};
-        width: 8px;
-        border-radius: 4px;
+        width: 14px;
+        border-radius: 7px;
     }}
     QScrollBar::handle:vertical {{
         background: {SCROLL_HANDLE};
-        border-radius: 4px;
-        min-height: 30px;
+        border-radius: 7px;
+        min-height: 40px;
     }}
     QScrollBar::handle:vertical:hover {{
         background: {SCROLL_HANDLE_HOVER};
@@ -292,13 +294,13 @@ SCROLLBAR_QSS = f"""
     QScrollBar:horizontal {{
         border: none;
         background: {SCROLL_TRACK};
-        height: 8px;
-        border-radius: 4px;
+        height: 14px;
+        border-radius: 7px;
     }}
     QScrollBar::handle:horizontal {{
         background: {SCROLL_HANDLE};
-        border-radius: 4px;
-        min-width: 30px;
+        border-radius: 7px;
+        min-width: 40px;
     }}
     QScrollBar::handle:horizontal:hover {{
         background: {SCROLL_HANDLE_HOVER};
@@ -364,8 +366,8 @@ COMBO_POPUP_QSS = f"""
         font-size: 12px;
     }}
     QAbstractItemView::item {{
-        min-height: 22px;
-        padding: 3px 8px;
+        min-height: 36px;
+        padding: 6px 10px;
     }}
     QAbstractItemView::item:selected {{
         background-color: {PRIMARY_LIGHT};
@@ -383,7 +385,7 @@ APP_COMBO_QSS = f"""
         selection-color: {PRIMARY};
         outline: none;
     }}
-    QComboBox QAbstractItemView::item {{ min-height: 22px; padding: 3px 8px; }}
+    QComboBox QAbstractItemView::item {{ min-height: 36px; padding: 6px 10px; }}
     QComboBox QAbstractItemView::item:selected {{
         background-color: {PRIMARY_LIGHT};
         color: {PRIMARY};
@@ -449,7 +451,8 @@ class _FontScaleFix(QObject):
 
 def apply_app_style(app):
     """应用入口（QApplication 创建后、窗口创建前）调用一次：
-    全局下拉样式 + 防黑屏事件过滤器 + 字体放大（DEMO_FONT_SCALE）。"""
+    全局下拉样式 + 防黑屏事件过滤器 + 字体放大（DEMO_FONT_SCALE）
+    + 7 寸触摸滑动滚动。"""
     app.setStyleSheet(APP_COMBO_QSS)
     fix = _ComboPopupFix(app)
     app.installEventFilter(fix)
@@ -458,4 +461,7 @@ def apply_app_style(app):
         font_fix = _FontScaleFix(app)
         app.installEventFilter(font_fix)
         app._font_scale_fix = font_fix
+    touch_fix = TouchScrollManager(app)
+    app.installEventFilter(touch_fix)
+    app._touch_scroll_fix = touch_fix
     return fix

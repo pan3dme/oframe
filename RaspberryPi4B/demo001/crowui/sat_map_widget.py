@@ -9,7 +9,7 @@ import queue
 import threading
 
 import requests
-from PyQt6.QtCore import Qt, pyqtSignal, QRectF, QPointF
+from PyQt6.QtCore import Qt, pyqtSignal, QRectF, QPointF, QEvent
 from PyQt6.QtGui import (QPainter, QPixmap, QPen, QBrush, QColor, QFont,
                          QPainterPath)
 from PyQt6.QtWidgets import QWidget
@@ -104,6 +104,7 @@ class SatMapWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
         self.setMinimumSize(320, 240)
         self.setStyleSheet('background:#1a1a2e;')
 
@@ -113,6 +114,7 @@ class SatMapWidget(QWidget):
         self._mode = 'dot'             # dot=散点 / line=折线
         self._pixmaps = {}             # (z,x,y) -> QPixmap
         self._drag_last = None
+        self._pinch_last = None
         self._worker = _TileWorker(self)
         self.tile_ready.connect(self._on_tile_ready)
         self._font = QFont('Microsoft YaHei', 9)
@@ -271,25 +273,77 @@ class SatMapWidget(QWidget):
     def mouseReleaseEvent(self, ev):
         self._drag_last = None
 
+    def _zoom_at(self, new_z, pos):
+        """以 pos 为锚点缩放：保持该屏幕位置下的地理点不动。"""
+        if new_z == self.zoom:
+            return
+        old_world = self._world()
+        left, top = self.cx - self.width() / 2, self.cy - self.height() / 2
+        wx, wy = left + pos.x(), top + pos.y()
+        self.zoom = new_z
+        scale = self._world() / old_world
+        self.cx = wx * scale - pos.x() + self.width() / 2
+        self.cy = wy * scale - pos.y() + self.height() / 2
+        self.update()
+
     def wheelEvent(self, ev):
         delta = ev.angleDelta().y()
         if not delta:
             return
-        # 以光标为锚缩放：保持光标下的地理点不动
-        pos = ev.position()
-        left, top = self.cx - self.width() / 2, self.cy - self.height() / 2
-        wx, wy = left + pos.x(), top + pos.y()
-        old_world = self._world()
-        new_z = max(self.MIN_Z, min(self.MAX_Z,
-                                    self.zoom + (1 if delta > 0 else -1)))
-        if new_z == self.zoom:
+        self._zoom_at(max(self.MIN_Z, min(self.MAX_Z,
+                                          self.zoom + (1 if delta > 0 else -1))),
+                      ev.position())
+
+    @staticmethod
+    def _point_pos(p):
+        pos = p.position()
+        if pos is None or pos.isNull():
+            pos = p.scenePosition()
+        return pos
+
+    @classmethod
+    def _touch_dist(cls, pts):
+        a, b = cls._point_pos(pts[0]), cls._point_pos(pts[1])
+        return math.hypot(a.x() - b.x(), a.y() - b.y())
+
+    def touchEvent(self, ev):
+        pts = ev.points()
+        t = ev.type()
+        if t == QEvent.Type.TouchBegin:
+            ev.accept()
+            if len(pts) == 1:
+                self._drag_last = self._point_pos(pts[0])
+                self._pinch_last = None
+            elif len(pts) >= 2:
+                self._drag_last = None
+                self._pinch_last = self._touch_dist(pts)
             return
-        self.zoom = new_z
-        scale = self._world() / old_world
-        # 锚定推导：sx = wx*scale - (cx' - W/2) ⇒ cx' = wx*scale - sx + W/2
-        self.cx = wx * scale - pos.x() + self.width() / 2
-        self.cy = wy * scale - pos.y() + self.height() / 2
-        self.update()
+        if t == QEvent.Type.TouchUpdate:
+            ev.accept()
+            if len(pts) >= 2:
+                d = self._touch_dist(pts)
+                if self._pinch_last and d > 0:
+                    pa, pb = self._point_pos(pts[0]), self._point_pos(pts[1])
+                    mid = QPointF((pa.x() + pb.x()) / 2, (pa.y() + pb.y()) / 2)
+                    step = int(round(math.log2(d / self._pinch_last)))
+                    if step:
+                        self._zoom_at(max(self.MIN_Z, min(self.MAX_Z,
+                                                          self.zoom + step)), mid)
+                    self._pinch_last = d
+                return
+            if len(pts) == 1 and self._drag_last is not None:
+                p = self._point_pos(pts[0])
+                dx = p.x() - self._drag_last.x()
+                dy = p.y() - self._drag_last.y()
+                self._drag_last = p
+                self.cx = max(0, min(self._world(), self.cx - dx))
+                self.cy = max(0, min(self._world(), self.cy - dy))
+                self.update()
+            return
+        if t == QEvent.Type.TouchEnd or t == getattr(QEvent.Type, 'TouchCancel', None):
+            ev.accept()
+            self._drag_last = None
+            self._pinch_last = None
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)

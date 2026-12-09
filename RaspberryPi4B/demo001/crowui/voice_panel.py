@@ -185,12 +185,12 @@ class VoicePanel(QFrame):
         _log('VoicePanel 初始化完成')
 
     def reposition(self):
-        """只负责移动位置；UI 只在 __init__ 创建一次。贴在右上角标题栏下方。"""
+        """只负责移动位置；UI 只在 __init__ 创建一次。贴在右上角展开按钮下方。"""
         parent = self.parentWidget()
         if parent is not None:
-            self.move(parent.width() - self.width() - 12, 40)
+            self.move(parent.width() - self.width() - 12, 88)
         else:
-            self.move(12, 40)
+            self.move(12, 88)
 
     # ---------- 按钮 ----------
     def _on_start_clicked(self):

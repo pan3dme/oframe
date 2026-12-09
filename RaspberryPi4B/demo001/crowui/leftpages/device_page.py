@@ -21,6 +21,7 @@ from PyQt6.QtGui import QPixmap, QPainter, QColor, QPen
 from crowui import theme, wx_codec
 from crowui.wx_api import WxApi
 from crowui import battery_swap
+from crowui.touch_scroll import touch_pos
 
 _GREEN = '#4caf50'
 _GRAY = '#999999'
@@ -238,6 +239,9 @@ class DeviceListPage(QWidget):
         self._spinner_timer.setInterval(90)
         self._spinner_timer.timeout.connect(self._tick_spinner)
         # 行子控件会忽略/接受鼠标事件，需在 viewport、面板和每行上统一捕获拖拽
+        scroll.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
+        scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
+        panel.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
         scroll.viewport().installEventFilter(self)
         panel.installEventFilter(self)
 
@@ -271,6 +275,56 @@ class DeviceListPage(QWidget):
                 self.refresh()
             else:
                 self._hide_pull_overlay()
+        elif t == QEvent.Type.TouchBegin:
+            p = touch_pos(ev)
+            if p is None:
+                return super().eventFilter(obj, ev)
+            bar = self._scroll.verticalScrollBar()
+            self._pull['active'] = bar.value() == 0 and not self._refreshing
+            self._pull['start_y'] = p.y()
+            self._pull['last_y'] = p.y()
+            self._pull['start_v'] = bar.value()
+            self._pull['dy'] = 0
+            self._pull['touch_scrolling'] = False
+            self._pull['suppress_click'] = False
+            ev.accept()
+            return False
+        elif t == QEvent.Type.TouchUpdate:
+            p = touch_pos(ev)
+            if p is None:
+                return False
+            dy = p.y() - self._pull['start_y']
+            # 在顶部向下拉 = 下拉刷新
+            if self._pull.get('active') and dy > 0:
+                self._pull['dy'] = dy
+                self._update_pull_overlay()
+                return True
+            # 其余情况 = 普通手指滑动
+            if abs(dy) >= 6 or self._pull.get('touch_scrolling'):
+                self._pull['touch_scrolling'] = True
+                self._pull['active'] = False
+                self._scroll.verticalScrollBar().setValue(
+                    int(self._pull.get('start_v', 0) - dy))
+                return True
+            return False
+        elif t == QEvent.Type.TouchEnd:
+            if self._pull.get('touch_scrolling'):
+                self._pull['touch_scrolling'] = False
+                self._pull['active'] = False
+                self._pull['dy'] = 0
+                self._pull['suppress_click'] = True
+                return True
+            if self._pull.get('active'):
+                self._pull['active'] = False
+                dy = self._pull['dy']
+                self._pull['dy'] = 0
+                self._pull['suppress_click'] = dy > 10
+                if dy >= self._PULL_THRESHOLD and self.api.logged_in:
+                    self._show_refreshing()
+                    self.refresh()
+                else:
+                    self._hide_pull_overlay()
+                return True
         return super().eventFilter(obj, ev)
 
     def _update_pull_overlay(self):
