@@ -8,6 +8,7 @@
 
 import datetime
 import json as _json
+import re as _re
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QColor, QTextCursor
@@ -27,6 +28,18 @@ except Exception:          # 未装 pyserial 时页面仍可打开，只给出�
 
 
 BAUDRATES = [115200, 9600, 19200, 38400, 57600, 230400, 460800, 921600]
+
+# 中继名格式：1~15 位字母/数字/-/_（CENTEN centen_device_name_valid）
+_RELAY_NAME = r'[A-Za-z0-9_-]{1,15}'
+_RELAY_NAME_PATTERNS = (
+    # 最稳：CENTEN 每次 DTU 上报都会打印 [DTU Q TX]，upDateDevice 就是本机名
+    _re.compile(r'\[DTU Q TX\].*?"upDateDevice":"(' + _RELAY_NAME + r')"'),
+    # 次选：类型 8 自产帧第 2 段是中继名；类型 1/2/5/6 第二段是子节点，不能当本机名
+    _re.compile(r'\[DTU Q TX\].*?"lorainfo":"8\|(' + _RELAY_NAME + r')\|'),
+    # 启动日志 / 改名日志
+    _re.compile(r'\[FLASH\] (?:v2|legacy) (' + _RELAY_NAME + r')\b'),
+    _re.compile(r'\[DTU\] bindid (' + _RELAY_NAME + r')\b'),
+)
 
 
 class _SerialReader(QThread):
@@ -90,6 +103,8 @@ class SerialPage(QWidget):
         self._serial = None
         self._reader = None
         self._rx_buf = bytearray()
+        self._name_scan_buf = bytearray()
+        self._relay_name = None
         self._lorasw_val = 0       # 快捷指令「开关LORA」下一次发送值
 
         root = QVBoxLayout(self)
@@ -104,20 +119,21 @@ class SerialPage(QWidget):
 
         # 标题、显示选项、清空、连接状态全部放同一行，给黑色输出区让出高度
         header = QHBoxLayout()
-        header.setSpacing(8)
-        title = QLabel('USB 串口监视')
-        title.setFont(theme.font(13, True))
-        title.setMaximumHeight(24)
-        title.setStyleSheet(f'color:{theme.TEXT_MAIN};border:none;background:transparent;')
-        header.addWidget(title)
+        header.setSpacing(5)
+        self.title_label = QLabel('USB 串口监视')
+        self.title_label.setFont(theme.font(10, True))
+        self.title_label.setMaximumHeight(20)
+        self.title_label.setStyleSheet(
+            f'color:{theme.TEXT_MAIN};border:none;background:transparent;')
+        header.addWidget(self.title_label)
 
         self.hex_check = QCheckBox('HEX显示')
-        self.hex_check.setFont(theme.font(10))
+        self.hex_check.setFont(theme.font(9))
         header.addWidget(self.hex_check)
 
         self.autoscroll_check = QCheckBox('自动滚动')
         self.autoscroll_check.setChecked(True)
-        self.autoscroll_check.setFont(theme.font(10))
+        self.autoscroll_check.setFont(theme.font(9))
         header.addWidget(self.autoscroll_check)
 
         self.clear_btn = QPushButton('清空')
@@ -125,16 +141,17 @@ class SerialPage(QWidget):
 
         header.addStretch(1)
         self.status_label = QLabel('未连接')
+        self.status_label.setFont(theme.font(9, True))
         self.status_label.setStyleSheet(
             f'color:{theme.TEXT_SECONDARY};border:none;background:transparent;')
         header.addWidget(self.status_label)
         top.addLayout(header)
 
         row = QHBoxLayout()
-        row.setSpacing(6)
+        row.setSpacing(4)
         row.addWidget(QLabel('端口'))
         self.port_combo = QComboBox()
-        self.port_combo.setMinimumWidth(220)
+        self.port_combo.setMinimumWidth(150)
         row.addWidget(self.port_combo, stretch=2)
 
         self.refresh_btn = QPushButton('刷新')
@@ -275,6 +292,8 @@ class SerialPage(QWidget):
             return
 
         self._rx_buf = bytearray()
+        self._name_scan_buf = bytearray()
+        self._reset_relay_name()
         self._reader = _SerialReader(self._serial, self)
         self._reader.data.connect(self._on_data)
         self._reader.error.connect(self._on_reader_error)
@@ -285,7 +304,8 @@ class SerialPage(QWidget):
         self.baud_combo.setEnabled(False)
         self.status_label.setStyleSheet(
             f'color:{theme.GREEN};font-weight:bold;border:none;background:transparent;')
-        self.status_label.setText('已连接 %s @ %d' % (port, baud))
+        self.status_label.setToolTip('已连接 %s @ %d' % (port, baud))
+        self.status_label.setText('已连接 %s' % port.rsplit('/', 1)[-1])
         self._log_line('[系统] 已连接 %s @ %d' % (port, baud))
 
     def disconnect_port(self):
@@ -301,11 +321,14 @@ class SerialPage(QWidget):
             self._serial = None
         if self._rx_buf:
             self._flush_buf()
+        self._name_scan_buf = bytearray()
+        self._reset_relay_name()
         self.connect_btn.setText('连接')
         self.port_combo.setEnabled(True)
         self.baud_combo.setEnabled(True)
         self.status_label.setStyleSheet(
             f'color:{theme.TEXT_SECONDARY};border:none;background:transparent;')
+        self.status_label.setToolTip('')
         self.status_label.setText('未连接')
         self._log_line('[系统] 已断开')
 
@@ -314,7 +337,33 @@ class SerialPage(QWidget):
             self.disconnect_port()
 
     # ------------------------------------------------------------------
+    def _scan_relay_name(self, chunk):
+        """从串口原始字节里找 CENTEN 日志中的中继名（HEX 模式下也生效）。"""
+        self._name_scan_buf.extend(chunk)
+        while b'\n' in self._name_scan_buf:
+            raw, _, rest = bytes(self._name_scan_buf).partition(b'\n')
+            self._name_scan_buf = bytearray(rest)
+            self._detect_relay_name(_decode_line(raw.rstrip(b'\r')))
+        if len(self._name_scan_buf) > 8192:
+            self._name_scan_buf = bytearray(self._name_scan_buf[-4096:])
+
+    def _detect_relay_name(self, text):
+        for pattern in _RELAY_NAME_PATTERNS:
+            m = pattern.search(text)
+            if not m:
+                continue
+            name = m.group(1)
+            if name != self._relay_name:
+                self._relay_name = name
+                self.title_label.setText('USB 串口监视 - 中继 %s' % name)
+            return
+
+    def _reset_relay_name(self):
+        self._relay_name = None
+        self.title_label.setText('USB 串口监视')
+
     def _on_data(self, chunk):
+        self._scan_relay_name(chunk)
         if self.hex_check.isChecked():
             self._log_line(chunk.hex(' ').upper())
             return
