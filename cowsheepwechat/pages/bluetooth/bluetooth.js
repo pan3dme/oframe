@@ -1,9 +1,8 @@
 // bluetooth.js - 蓝牙连接页（纯UI层）
-// 连接/收数/缓存/上报等核心逻辑在 utils/ble-manager.js 全局单例中，
-// 离开本页连接保持、数据照常接收；本页只负责展示与操作入口。
+// 连接/收数等核心逻辑在 utils/ble-manager.js 全局单例中，离开本页连接保持、数据照常接收；
+// 本页只负责展示与操作入口：收到的每条原始文本逐条显示在下方（最新在上）。
 const bleManager = require('../../utils/ble-manager.js')
 const dataCache = require('../../config/data-cache')
-const timeWindowCodec = require('../../utils/time-window-codec.js')
 
 Page({
   data: {
@@ -12,20 +11,16 @@ Page({
     isSyncing: false,
     connectedDeviceName: '',
     devices: [],
-    // 接收到的数据列表
-    receivedList: [],
-    displayList: [],       // 过滤后的显示列表（已连接）
-    cacheDisplayList: [],  // 缓存数据显示列表（未连接时展示）
-    filterType: '',        // ''=全部, 'gps', 'time', 'battery'
-    // 是否显示转换（设置页开关控制，默认开启）：开启后对时记录(TYPE=2)显示换算日期时间、配置记录(TYPE=6)显示时间窗
-    showConverted: true,
-    // 数据缓存（先存后上传）
-    cacheQueue: [],
-    cacheCount: 0,
-    isCenterUploading: false, // 数据中心上传状态
-    autoUpload: false,        // 自动上传模式（复选框勾选状态，重启保留）
-    // 写入特征值信息（连接成功后缓存）
-    writeDeviceInfo: null,
+    // 显示模式：'list'=逐条列表（默认，最新在上）；'terminal'=黑底白字终端窗口（最新在下）
+    displayMode: 'list',
+    // 列表筛选：''=全部, 'gps'=定位/跟踪, 'time'=对时
+    recordFilter: '',
+    // 列表模式：结构化记录（最新在前）+ 筛选后显示
+    recordList: [],
+    filteredList: [],
+    // 原始文本行（终端模式用，最早在前、最新在后）+ 自动滚动定位
+    terminalLines: [],
+    terminalScrollTo: '',
     // 发送指令弹窗
     showCmdModal: false,
     cmdMode: '',
@@ -36,46 +31,14 @@ Page({
     cmdQuickSelected: 0  // 当前选中的快捷按钮（value值），0=未选中
   },
 
-  _lastCacheTapTime: 0,   // 双击清空缓存用
   _scanTimer: null,       // 扫描超时定时器
   _lastCmdRaw: null,      // 上次指令设备列表引用（用于重置选中项）
-  _deviceRenameMap: {},   // deviceId -> 别名（用于记录列表显示上传设备别名）
-
-  // 每条记录生成不同的柔和浅色背景（风格参考设备详情记录）：
-  // 色相按消息内容哈希，同一消息颜色稳定，不同消息颜色各不相同，便于列表逐条区分
-  _recordPastel(msg) {
-    const key = msg || ''
-    let h = 0
-    for (let i = 0; i < key.length; i++) {
-      h = (h * 31 + key.charCodeAt(i)) % 360
-    }
-    const s = 35 + (h % 15)
-    const l = 86 + (h % 10)
-    return `hsl(${h}, ${s}%, ${l}%)`
-  },
-
-  // 按 upDateDevice 生成稳定文字颜色：同一设备始终同色，不同设备分配鲜艳颜色（与设备详情一致）
-  _deviceColor(deviceName) {
-    if (!deviceName || deviceName === '-') return '#999'
-    const vividColors = [
-      '#E53935', '#1E88E5', '#43A047', '#FB8C00', '#8E24AA', '#00ACC1',
-      '#F4511E', '#D81B60', '#5E35B1', '#039BE5', '#2E7D32', '#C0CA33'
-    ]
-    let idx = 0
-    for (let i = 0; i < deviceName.length; i++) {
-      idx = (idx * 31 + deviceName.charCodeAt(i)) % vividColors.length
-    }
-    return vividColors[idx]
-  },
 
   // ========== 页面生命周期 ==========
   onLoad() {
     // 初始化全局蓝牙管理（幂等，只注册一次数据接收回调）
     bleManager.init()
-    // 加载设备别名映射（记录列表显示上传设备别名）
-    this._loadRenameMap()
-    // 读取"显示转换"设置（与设备详情一致）
-    this._readSettings()
+    // 显示模式默认列表（每次进入都从列表开始，不恢复上次终端模式）
     // 开发工具不支持蓝牙，跳过自动连接避免 timeout
     const sysInfo = wx.getSystemInfoSync()
     if (sysInfo.platform === 'devtools') {
@@ -89,13 +52,14 @@ Page({
   },
 
   onShow() {
-    // 订阅全局状态：每次状态变化（收到数据、连接变化、上传进度）自动刷新
+    // 订阅全局状态：每次状态变化（收到数据、连接变化）自动刷新
     if (!this._onBleUpdateBound) {
       this._onBleUpdateBound = this._onBleUpdate.bind(this)
     }
     bleManager.subscribe(this._onBleUpdateBound)
-    // 读取"显示转换"设置（从设置页返回时刷新显示），并同步列表
-    this._readSettings()
+    // 每次进入页面默认回到列表模式
+    if (this.data.displayMode !== 'list') this.setData({ displayMode: 'list' })
+    this._syncFromManager()
   },
 
   onHide() {
@@ -126,163 +90,186 @@ Page({
   // 将全局状态同步到页面 data
   _syncFromManager() {
     const s = bleManager.getState()
-    const ft = this.data.filterType
-    const displayList = ft
-      ? s.receivedList.filter(item => this._getMsgType(item) === ft)
-      : s.receivedList
-    const cacheList = (ft
-      ? s.cacheQueue.filter(msg => this._getMsgType(msg) === ft)
-      : s.cacheQueue
-    ).slice().reverse() // 倒序显示，最新在前，与接收数据列表一致
+    // receivedList 由 manager 保证最新在前，每项为 { text, ts }
+    const rows = (s.receivedList || []).map((item, i) => {
+      const text = (item && item.text !== undefined)
+        ? (typeof item.text === 'string' ? item.text : JSON.stringify(item.text))
+        : (typeof item === 'string' ? item : JSON.stringify(item))
+      const ts = (item && item.ts) ? item.ts : Date.now()
+      return { _key: text + '_' + i, ts, text }
+    })
+
+    // 列表模式：结构化解析每条（最新在前）
+    const recordList = rows.map((row, i) => this._parseRecord(row, i))
+    const filteredList = this._applyFilter(recordList)
+
+    // 终端模式：原始文本，最早在上、最新在下，并自动滚到最后一行
+    const terminalLines = rows.slice().reverse().map((row, i) => ({
+      _key: row._key + '_t',
+      timeText: this._fmtTime(row.ts, false),
+      text: row.text
+    }))
+    const lastLineId = 'line-' + (terminalLines.length - 1)
+
     this.setData({
       bluetoothConnected: s.connected,
       connectedDeviceName: s.connectedDeviceName,
       isSyncing: s.isSyncing,
-      isCenterUploading: s.isCenterUploading,
-      autoUpload: s.autoUpload,
-      cacheQueue: s.cacheQueue,
-      cacheCount: s.cacheCount,
       writeDeviceInfo: s.writeDeviceInfo,
       cmdDeviceRawList: s.cmdDeviceRawList,
       cmdDeviceList: s.cmdDeviceList,
-      displayList: displayList.map((msg, i) => this._buildRecordItem(msg, i)),
-      cacheDisplayList: cacheList.map((msg, i) => this._buildRecordItem(msg, i))
+      recordList,
+      filteredList,
+      terminalLines,
+      terminalScrollTo: terminalLines.length ? lastLineId : ''
     })
   },
 
-  // 构建设备详情风格记录项（与 device-detail 数据记录显示一致）
-  _buildRecordItem(msg, idx) {
-    // 优先 JSON 解析
-    let info = ''
-    let rawTime = ''
-    let upDateDevice = ''
-    let rssi = ''
-    let snr = ''
-    try {
-      const obj = JSON.parse(msg)
-      info = obj.info || ''
-      rawTime = obj.time || ''
-      upDateDevice = obj.upDateDevice || ''
-      rssi = obj.rssi !== undefined && obj.rssi !== null ? String(obj.rssi) : ''
-      snr = obj.snr !== undefined && obj.snr !== null ? String(obj.snr) : ''
-    } catch (e) {
-      // 非 JSON（管道分隔等），整条作为 LORA 数据展示
-      info = msg
+  // 从一条 BLE 原始文本解析出结构化记录（参考设备详情记录样式）
+  // 支持两种输入：
+  //   1) [DTU Q TX] {"version":...,"params":{"lorainfo":"2|v3-109|1796937355|99|138",...}}
+  //   2) 纯 JSON 或纯管道串 "1|3-14|lat,lng|..."
+  _parseRecord(row, idx) {
+    const text = row.text || ''
+    const ts = row.ts || Date.now()
+    let params = null
+    // 提取 { ... } JSON 片段（兼容 [DTU Q TX] 等日志前缀）
+    const braceAt = text.indexOf('{')
+    if (braceAt !== -1) {
+      try {
+        const obj = JSON.parse(text.substring(braceAt))
+        if (obj && obj.params) params = obj.params
+      } catch (e) { /* 非完整JSON */ }
+    } else {
+      try {
+        const obj = JSON.parse(text)
+        if (obj && obj.params) params = obj.params
+      } catch (e) { /* 非JSON */ }
     }
 
-    // 类型：info 首段（1=定位 2=对时 3=电量 5=跟踪 6=设置）
-    let msgType = '-'
-    if (info) {
-      const firstSeg = String(info).split('|')[0]
-      if (firstSeg) msgType = firstSeg
+    let lorainfo = params ? (params.lorainfo || params.info || '') : text
+    let upDateDevice = params ? (params.upDateDevice || '') : ''
+    let tm = params ? params.tm : 0
+    const rssi = params && params.rssi !== undefined ? String(params.rssi) : ''
+    const snr = params && params.snr !== undefined ? String(params.snr) : ''
+
+    if (typeof lorainfo !== 'string') lorainfo = String(lorainfo)
+    const seg = lorainfo.split('|')
+    const typeId = seg[0] || ''
+    const deviceId = seg[1] || upDateDevice || ''
+    const dataSeg = seg[2] || ''
+
+    // 类型映射：1/5=定位(蓝) 2=对时(橙) 其它=通用
+    let typeLabel = '其它'
+    let typeCls = 'rt-other'
+    let filterKey = 'other'
+    if (typeId === '1' || typeId === '5') {
+      typeLabel = typeId === '1' ? '定位' : '跟踪'
+      typeCls = 'rt-gps'
+      filterKey = 'gps'
+    } else if (typeId === '2') {
+      typeLabel = '对时'
+      typeCls = 'rt-time'
+      filterKey = 'time'
+    } else if (typeId === '6') {
+      typeLabel = '设置'
+      typeCls = 'rt-set'
+    } else if (typeId === '8') {
+      typeLabel = '信息'
+      typeCls = 'rt-info'
     }
 
-    const [date, time_part] = rawTime.includes(' ') ? rawTime.split(' ') : [rawTime, '']
-    const alias = (this._deviceRenameMap && this._deviceRenameMap[upDateDevice]) || ''
-    // 显示文本：默认显示原始LORA数据；仅当"显示转换"开启时，对时(TYPE=2)与配置(TYPE=6)显示换算内容（与设备详情一致）
-    const rawLora = info || msg
-    const displayLorastr = (this.data.showConverted && (msgType === '2' || msgType === '6'))
-      ? this._buildDisplayLorastr(rawLora, msgType)
-      : rawLora
+    // 时间：优先用 params.tm（Unix秒），否则用接收时刻
+    let timeText = ''
+    if (tm && Number(tm) > 0) {
+      timeText = this._fmtUnixDate(Number(tm))
+    } else {
+      timeText = this._fmtTime(ts, true)
+    }
+
+    // 设备显示名：lorainfo 第2段（目标设备），没有则用 upDateDevice
+    const showDevice = deviceId || upDateDevice || '-'
+
+    // 定位/跟踪的第3段是坐标，去掉便于显示；对时第3段是时间戳
+    let valueText = lorainfo
+    if (filterKey === 'gps' && dataSeg) {
+      // 坐标单独在 loraValue 展示，lorainfo 整串仍保留在 valueText
+    }
 
     return {
-      _key: msg + '_' + idx,
-      date: date || '',
-      time_part: time_part || '',
-      upDateDevice,
-      upDateDeviceAlias: alias,
-      msgType,
-      displayLorastr,
+      _key: row._key,
+      filterKey,
+      typeLabel,
+      typeCls,
+      typeId,
+      timeText,
+      device: showDevice,
+      deviceColor: this._deviceColor(showDevice),
+      loraValue: lorainfo || text,
+      valueColor: filterKey === 'gps' ? '#1565c0' : (filterKey === 'time' ? '#2e7d32' : '#333'),
       rssi,
       snr,
-      // 每条记录背景色各不相同（柔和浅色风格参考设备详情），按消息内容哈希生成
-      bgColor: this._recordPastel(msg),
-      deviceColor: this._deviceColor(upDateDevice)
+      bgColor: this._recordPastel(lorainfo || text)
     }
   },
 
-  // ========== 显示转换（与设备详情数据记录一致） ==========
-  // 读取本地设置："显示转换"开关
-  _readSettings() {
-    // 默认开启"显示转换"；仅当用户在设置页明确关闭过（存储值为 false）时才关闭
-    let showConverted = true
-    try {
-      const conv = wx.getStorageSync('setting_show_converted')
-      if (conv !== '' && conv !== undefined && conv !== null) {
-        showConverted = conv === true || conv === 'true' || conv === 1 || conv === '1'
-      }
-    } catch (e) { /* ignore */ }
-    this.setData({ showConverted })
-    // 开关变化后刷新已加载记录的显示文本（如从设置页返回时）
-    this._syncFromManager()
+  // 按当前筛选条件过滤记录
+  _applyFilter(list) {
+    const f = this.data.recordFilter
+    if (!f) return list
+    return list.filter(r => r.filterKey === f)
   },
 
-  // 对时/配置记录显示转换：按消息类型分派
-  // TYPE=2 对时：把第3段秒级时间戳替换为日期时间（按UTC显示）
-  //   如 "2|v4-0|1787230505|93|2" → "2|v4-0|2026-08-20 12:55:05|93|2"
-  // TYPE=6 配置：把第3段的工作时间/GPS工作时间代号转换为可读时间窗
-  //   如 "6|v4-26|5,0M,30|1" → "6|v4-26|5,00:00-23:59 10:00-12:00|1"
-  //   带主周期: "6|v4-26|5,0M,30,2|1" → "6|v4-26|5,00:00-23:59 10:00-12:00,2|1"
-  // 无法转换时原样返回
-  _buildDisplayLorastr(lorastr, msgType) {
-    if (!lorastr || lorastr === '-') return lorastr
-    if (msgType === '2') {
-      const parts = String(lorastr).split('|')
-      if (parts.length < 3 || !parts[2]) return lorastr
-      const fmt = this._formatTsToDateTime(parts[2])
-      if (!fmt) return lorastr
-      parts[2] = fmt
-      return parts.join('|')
-    }
-    if (msgType === '6') {
-      return this._formatConfigLorastr(lorastr)
-    }
-    return lorastr
+  // 列表筛选按钮：全部 / 定位 / 对时
+  onFilterRecord(e) {
+    const f = e.currentTarget.dataset.filter || ''
+    this.setData({ recordFilter: f }, () => {
+      this.setData({ filteredList: this._applyFilter(this.data.recordList) })
+    })
   },
 
-  // TYPE=6 配置记录转换：第3段格式 "周期,开机时间代号,GPS工作时间代号[,主周期]"
-  // → "周期,工作时间 GPS工作时间[,主周期]"（换算后不再保留原始代号；第4段主周期原样保留显示）
-  _formatConfigLorastr(lorastr) {
-    if (!lorastr || lorastr === '-') return lorastr
-    const parts = String(lorastr).split('|')
-    if (parts.length < 3 || !parts[2]) return lorastr
-    const segs = parts[2].split(',')
-    if (segs.length < 3) return lorastr
-    const workTime = timeWindowCodec.formatTimeRange(segs[1])
-    const gpsTime = timeWindowCodec.formatTimeRange(segs[2])
-    // 解析失败时保留原代号
-    const workDisplay = workTime === '-' ? segs[1] : workTime
-    const gpsDisplay = gpsTime === '-' ? segs[2] : gpsTime
-    // 第4段主周期（大周期，小时 1-4），存在则追加在两个时间后面显示
-    let mainPeriodPart = ''
-    if (segs.length >= 4 && /^\d{1,2}$/.test(segs[3])) {
-      mainPeriodPart = ',' + segs[3]
-    }
-    parts[2] = segs[0] + ',' + workDisplay + ' ' + gpsDisplay + mainPeriodPart
-    return parts.join('|')
+  // 每条记录柔和浅色背景（按内容哈希，同一条颜色稳定）
+  _recordPastel(msg) {
+    const key = msg || ''
+    let h = 0
+    for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) % 360
+    const s = 35 + (h % 15)
+    const l = 86 + (h % 10)
+    return `hsl(${h}, ${s}%, ${l}%)`
   },
 
-  // 秒级时间戳（兼容13位毫秒）→ "YYYY-MM-DD HH:mm:ss"（UTC时间）；无法转换返回空串
-  _formatTsToDateTime(raw) {
-    if (raw === undefined || raw === null || raw === '') return ''
-    const s = String(raw).trim()
-    let ms = NaN
-    if (/^\d{10}$/.test(s)) {
-      // 秒级时间戳
-      ms = parseInt(s, 10) * 1000
-    } else if (/^\d{13}$/.test(s)) {
-      // 毫秒级时间戳
-      ms = parseInt(s, 10)
-    } else if (/^\d{10}\.\d+$/.test(s)) {
-      // 带小数的秒级时间戳
-      ms = Math.round(parseFloat(s) * 1000)
-    }
-    if (isNaN(ms)) return ''
-    const d = new Date(ms)
-    if (isNaN(d.getTime())) return ''
+  // 设备名稳定颜色
+  _deviceColor(deviceName) {
+    if (!deviceName || deviceName === '-') return '#999'
+    const colors = [
+      '#1E88E5', '#43A047', '#FB8C00', '#8E24AA', '#00ACC1',
+      '#E53935', '#D81B60', '#5E35B1', '#2E7D32', '#C0CA33'
+    ]
+    let idx = 0
+    for (let i = 0; i < deviceName.length; i++) idx = (idx * 31 + deviceName.charCodeAt(i)) % colors.length
+    return colors[idx]
+  },
+
+  // 毫秒时间戳 → HH:mm:ss（终端行首短标记）
+  _fmtTime(ts, full) {
+    const d = new Date(ts)
     const pad = (n) => String(n).padStart(2, '0')
-    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
-      ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds())
+    if (full) {
+      return d.getFullYear() + '/' + pad(d.getMonth() + 1) + '/' + pad(d.getDate()) +
+        ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds())
+    }
+    return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds())
+  },
+
+  // Unix 秒时间戳 → YYYY/MM/DD HH:mm:ss（本地）
+  _fmtUnixDate(sec) {
+    return this._fmtTime(sec * 1000, true)
+  },
+
+  // 切换显示模式：逐条列表 <-> 终端窗口（单按钮，点一下取反）
+  onToggleDisplayMode() {
+    const mode = this.data.displayMode === 'list' ? 'terminal' : 'list'
+    this.setData({ displayMode: mode })
   },
 
   // ========== 扫描与连接 ==========
@@ -406,154 +393,10 @@ Page({
     })
   },
 
-  // ========== 显示相关 ==========
-  // 加载 deviceId -> 别名映射（用于记录列表显示上传设备别名）
-  _loadRenameMap() {
-    const that = this
-    dataCache.getDeviceList((cacheData) => {
-      const recordList = (cacheData && cacheData.recordList) ? cacheData.recordList : []
-      const map = {}
-      recordList.forEach(v => { if (v.deviceId) map[v.deviceId] = v.rename || '' })
-      if (JSON.stringify(that._deviceRenameMap) !== JSON.stringify(map)) {
-        that._deviceRenameMap = map
-        that._syncFromManager()
-      }
-    }, false)
-  },
-
-  // 点击数据记录：定位/跟踪记录跳转定位地图（与设备详情一致）
-  onRecordTap(e) {
-    const index = e.currentTarget.dataset.index
-    const list = this.data.bluetoothConnected ? this.data.displayList : this.data.cacheDisplayList
-    const record = list[index]
-    if (!record) return
-    if (record.msgType !== '1' && record.msgType !== '5') return
-
-    let lat = null, lng = null
-    if (record.displayLorastr && record.displayLorastr !== '-') {
-      const segs = record.displayLorastr.split(/[｜|]/)
-      if (segs.length >= 3 && segs[2]) {
-        const parts = segs[2].split(/[,，]\s*/)
-        if (parts.length >= 2) {
-          lat = parseFloat(parts[0])
-          lng = parseFloat(parts[1])
-        }
-      }
-    }
-    if (isNaN(lat) || isNaN(lng)) {
-      wx.showToast({ title: '该记录无有效坐标', icon: 'none' })
-      return
-    }
-    wx.navigateTo({
-      url: '/pages/location-map/location-map' +
-        '?lat=' + lat +
-        '&lng=' + lng +
-        '&deviceId=' + encodeURIComponent(record.upDateDevice || '') +
-        '&time=' + encodeURIComponent((record.date + ' ' + record.time_part).trim()) +
-        '&lorastr=' + encodeURIComponent(record.displayLorastr || '') +
-        '&upDateDevice=' + encodeURIComponent(record.upDateDevice || '')
-    })
-  },
-
-  // 从原始消息文本判断类型：'gps' | 'time' | 'other' | ''
-  // 'other' = 除 GPS、对时外的其它所有信息
-  _getMsgType(text) {
-    try {
-      const obj = JSON.parse(text)
-      const info = obj.info || ''
-      const parts = info.split('|')
-      if (parts[0] === '1') return 'gps'
-      if (parts[0] === '2') return 'time'
-      if (parts[0]) return 'other'
-    } catch (e) { /* 非JSON */ }
-    // 回退：| 分隔格式，首段为类型
-    const idx = text.indexOf('|')
-    if (idx !== -1) {
-      const typeStr = text.substring(0, idx)
-      if (typeStr === '1') return 'gps'
-      if (typeStr === '2') return 'time'
-      if (typeStr) return 'other'
-    }
-    return ''
-  },
-
-  // 筛选按钮：GPS 切换
-  onToggleFilterGps() {
-    const next = this.data.filterType === 'gps' ? '' : 'gps'
-    this.setData({ filterType: next }, () => {
-      this._syncFromManager()
-    })
-  },
-  // 筛选按钮：对时 切换
-  onToggleFilterTime() {
-    const next = this.data.filterType === 'time' ? '' : 'time'
-    this.setData({ filterType: next }, () => {
-      this._syncFromManager()
-    })
-  },
-  // 筛选按钮：其它（除GPS、对时外的所有信息）切换
-  onToggleFilterOther() {
-    const next = this.data.filterType === 'other' ? '' : 'other'
-    this.setData({ filterType: next }, () => {
-      this._syncFromManager()
-    })
-  },
-
-  // ========== 自动上传按钮（切换：开启 / 暂停，重启保留） ==========
-  onToggleAutoUpload() {
-    bleManager.toggleAutoUpload()
-  },
-
   // ========== 数据同步 ==========
   syncData() {
     bleManager.toggleSync((newState) => {
       wx.showToast({ title: newState ? '同步已开始' : '同步已停止', icon: 'success' })
-    })
-  },
-
-  // ========== 缓存管理 ==========
-  // 双击缓存文本 → 清空缓存
-  onTapCacheText() {
-    const now = Date.now()
-    if (now - this._lastCacheTapTime < 350) {
-      // 双击触发清空
-      this._lastCacheTapTime = 0
-      const count = bleManager.getState().cacheCount
-      if (count === 0) {
-        wx.showToast({ title: '缓存已为空', icon: 'none' })
-        return
-      }
-      wx.showModal({
-        title: '清空缓存',
-        content: '确定清空 ' + count + ' 条缓存数据？',
-        success: (res) => {
-          if (res.confirm) {
-            bleManager.clearCache()
-            wx.showToast({ title: '缓存已清空', icon: 'success' })
-          }
-        }
-      })
-    } else {
-      this._lastCacheTapTime = now
-    }
-  },
-
-  // 清空缓存（按钮）
-  clearCache() {
-    const count = bleManager.getState().cacheCount
-    if (count === 0) {
-      wx.showToast({ title: '缓存已为空', icon: 'none' })
-      return
-    }
-    wx.showModal({
-      title: '确认清空',
-      content: '确定清空 ' + count + ' 条缓存数据？',
-      success: (res) => {
-        if (res.confirm) {
-          bleManager.clearCache()
-          wx.showToast({ title: '缓存已清空', icon: 'success' })
-        }
-      }
     })
   },
 

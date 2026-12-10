@@ -19,6 +19,9 @@
 
 static HardwareSerial *gDtu = NULL;
 static Preferences prefs;
+static void (*gSerialBleSink)(const char *) = NULL;
+static uint8_t gBleLinked = 0;
+static uint8_t gBleQueryPause = 0;
 
 static char gName[16] = "v0-100";
 static char gConfig[32] = "30,0M,0M";
@@ -110,6 +113,7 @@ void centen_debug_printf(const char *fmt, ...) {
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     Serial.print(buf);
+    if (gSerialBleSink) gSerialBleSink(buf);
 }
 
 static void queue_ble(const char *text) {
@@ -126,6 +130,30 @@ bool centen_pop_ble_notify(char *out, size_t size) {
     out[size - 1] = 0;
     gBleTail = (uint8_t)((gBleTail + 1) % 8);
     return true;
+}
+
+void centen_clear_ble_notify(void) {
+    gBleHead = gBleTail = 0;
+    memset(gBleQueue, 0, sizeof(gBleQueue));
+}
+
+void centen_queue_ble_text(const char *text) {
+    if (text && *text) queue_ble(text);
+}
+
+void centen_set_ble_sink(void (*sink)(const char *text)) {
+    gSerialBleSink = sink;
+}
+
+void centen_set_ble_linked(bool linked) {
+    gBleLinked = linked ? 1u : 0u;
+    if (!linked) {
+        gBleQueryPause = 0;
+    } else if (!gTimeValid) {
+        /* BLE app is a local debug link: stop cyclic DTU queries when the
+         * network time never arrives, so the notify channel stays readable. */
+        gBleQueryPause = 1;
+    }
 }
 
 static int parse_uint(const char *s, uint32_t min, uint32_t max, uint32_t *out) {
@@ -570,7 +598,7 @@ static void service_dtu_queries(void) {
     uint32_t now = millis();
     if (!gDtu) return;
     if (gQueryPending && now - gQueryTick >= 5000UL) {
-        uint8_t netFail = (gQueryStage == 2 && !gTimeValid);
+        uint8_t netFail = (gQueryStage == 2 && !gTimeValid && !gBleQueryPause);
         gQueryPending = 0;
         gQueryTick = now;
         if (netFail && ++gNetTimeFailCount >= 5) {
@@ -585,6 +613,10 @@ static void service_dtu_queries(void) {
         return;
     }
     if (gQueryStage == 2 && now - gQueryTick >= 500UL) {
+        if (gBleQueryPause && !gTimeValid) {
+            gQueryStage = 0;
+            return;
+        }
         if (!gIccid[0]) { dtu_query("config,get,iccid", 3); return; }
         if (!gImsi[0]) { dtu_query("config,get,imsi", 3); return; }
         gQueryStage = 0;
@@ -594,6 +626,7 @@ static void service_dtu_queries(void) {
         gQueryStage = 0;
         return;
     }
+    if (gBleQueryPause && !gTimeValid) return;
     uint32_t interval = gTimeValid ? (uint32_t)config_period(gConfig) * 60000UL : DTU_FIRST_QUERY_MS;
     if (gQueryStage == 0 && now - gCsqTick >= interval && now - gDtuLastSend > 1000UL) {
         gCsqTick = now;
@@ -1096,6 +1129,7 @@ static void process_dtu_frame(char *buf) {
         if (sscanf(p, "config,nettime,ok,%d,%d,%d,%d,%d,%d,%d", &y, &mo, &d, &h, &mi, &s, &ms) >= 6 &&
             centen_datetime_utc(y, mo, d, h, mi, s, &ts)) {
             apply_nettime(ts);
+            gBleQueryPause = 0;
             gQueryPending = 0;
             gQueryStage = 2;
             gQueryTick = millis();

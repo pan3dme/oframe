@@ -5,7 +5,7 @@
  * LoRa:  SX1262, 915MHz / SF11 / BW125 / CR4-5
  * DTU:   Serial2, 115200, RX=39, TX=38
  * Debug: USB Serial, 115200; accepts JSON commands just like CENTEN USART1
- * BLE:   FFE0/FFE1, writes feed the same command parser, telemetry is notified
+ * BLE:   FFE0/FFE1, writes feed the command parser, serial logs are notified
  */
 
 #include "Arduino.h"
@@ -38,12 +38,20 @@ static bool gBleConnected = false;
 static uint32_t gBleNotifyTick = 0;
 static String gBleName;
 
+static void ble_serial_sink(const char *text) {
+    if (!gBleConnected) return;
+    centen_queue_ble_text(text);
+}
+
 class CentenBleCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer *server) {
+        centen_clear_ble_notify();
+        centen_set_ble_linked(true);
         gBleConnected = true;
         centen_debug_printf("[BLE] connected\r\n");
     }
     void onDisconnect(BLEServer *server) {
+        centen_set_ble_linked(false);
         gBleConnected = false;
         BLEDevice::startAdvertising();
         centen_debug_printf("[BLE] disconnected\r\n");
@@ -72,14 +80,12 @@ static void init_ble(void) {
     gBleChar->setCallbacks(new CentenBleCharacteristicCallbacks());
     gBleChar->setValue("CENTEN-ESP32");
     service->start();
-    BLEAdvertising *adv = BLEDevice::getAdvertising();
-    adv->addServiceUUID(SERVICE_UUID);
-    adv->start();
+    BLEDevice::startAdvertising();
 }
 
 static void service_ble_notify(void) {
     if (!gBleConnected || !gBleChar) return;
-    if (millis() - gBleNotifyTick < 250UL) return;
+    if (millis() - gBleNotifyTick < 30UL) return;
     char line[160];
     if (!centen_pop_ble_notify(line, sizeof(line))) return;
     gBleChar->setValue(line);
@@ -103,10 +109,12 @@ void setup() {
     centen_init(&Serial2);
     centen_radio_init();
 
-    gBleName = String("牛羊GPS-") + String(centen_device_name());
+    gBleName = String("牛羊GPS") + String(centen_device_name()) + "-" +
+               String(centen_freq_hz() / 1000000UL);
+    centen_set_ble_sink(ble_serial_sink);
     init_ble();
 
-    centen_debug_printf("[BOOT] test_v4 ready name=%s\r\n", centen_device_name());
+    centen_debug_printf("[BOOT] esp32_centen ready name=%s\r\n", centen_device_name());
 }
 
 void loop() {

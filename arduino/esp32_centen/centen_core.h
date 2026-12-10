@@ -79,5 +79,9 @@ void centen_debug_printf(const char *fmt, ...);
 void centen_save_settings(void);
 void centen_print_settings(void);
 bool centen_pop_ble_notify(char *out, size_t size);
+void centen_clear_ble_notify(void);
+void centen_queue_ble_text(const char *text);
+void centen_set_ble_sink(void (*sink)(const char *text));
+void centen_set_ble_linked(bool linked);
 
 #endif

@@ -277,8 +277,9 @@ function disconnect(onDone) {
 }
 
 // ========== 数据接收 ==========
+// 每条消息带接收时间戳，供页面显示行首时间（列表/终端两种模式共用）
 function prependReceived(msg) {
-  state.receivedList = [msg].concat(state.receivedList)
+  state.receivedList = [{ text: msg, ts: Date.now() }].concat(state.receivedList)
   if (state.receivedList.length > 200) state.receivedList = state.receivedList.slice(0, 200)
 }
 
@@ -351,31 +352,11 @@ function handleBleData(res) {
   }
   console.log('═════════════════════════════════')
 
-  // 时间修正：若 gpsData.time 早于 2025 年，则用设备时间偏差重新计算
-  let correctedMsg = msg
-  try {
-    const gpsObj = JSON.parse(msg)
-    if (gpsObj.time && gpsObj.now !== undefined && gpsObj.ms !== undefined) {
-      const year = parseInt(String(gpsObj.time).substring(0, 4))
-      if (year && year < 2025) {
-        const offset = Number(gpsObj.now) - Number(gpsObj.ms)
-        const refTimestamp = Date.now()
-        const correctedTimestamp = refTimestamp + offset
-        gpsObj.time = getApp().formatTime(new Date(correctedTimestamp))
-        correctedMsg = JSON.stringify(gpsObj)
-        console.log('[蓝牙] 时间修正, 原时间:', msg.substring(0, 80))
-      }
-    }
-  } catch (e) { /* 非 JSON，保持原样 */ }
-
-  // 数据统一存入缓存队列（上传模式下由上传处理逐条取走，缓存逐条减少，进度直观）
-  state.cacheQueue = state.cacheQueue.concat([correctedMsg])
-  prependReceived(correctedMsg)
-  saveCache()
+  // 新版 ESP32 通过 BLE notify 直接推送原始文本（业务JSON帧 + 调试日志混在一起）。
+  // 不再做时间修正、不再写缓存队列、不再自动上传：每条原始文本直接进接收列表，
+  // 由蓝牙页在下方逐条展示（最新在前）。其它页面读到的蓝牙缓存始终为空。
+  prependReceived(msg)
   emit()
-  if (state.isCenterUploading && !state.uploading) {
-    processGPSQueue()
-  }
 }
 
 // ========== 自动上传（持久化开关，重启后恢复） ==========
@@ -779,15 +760,11 @@ function _parseCacheEntry(raw) {
 function init() {
   if (_inited) return
   _inited = true
-  loadCache()
-  // 恢复自动上传设置：开启时直接进入上传模式（重启后保留）
-  try {
-    const auto = wx.getStorageSync(STORAGE_KEY_AUTO_UPLOAD)
-    state.autoUpload = auto === true || auto === 'true' || auto === 1 || auto === '1'
-  } catch (e) { /* ignore */ }
-  if (state.autoUpload) {
-    startAutoUpload()
-  }
+  // 新版不再缓存/上传：清掉历史遗留的本地缓存，避免旧数据继续在设备列表/详情页显示
+  state.cacheQueue = []
+  try { wx.removeStorageSync(STORAGE_KEY) } catch (e) { /* ignore */ }
+  state.autoUpload = false
+  state.isCenterUploading = false
   // 全局注册数据接收回调：页面销毁后依然生效，连接保持期间持续收数
   wx.onBLECharacteristicValueChange(function (res) {
     handleBleData(res)
