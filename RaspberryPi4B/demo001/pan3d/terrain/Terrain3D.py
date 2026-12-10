@@ -150,10 +150,11 @@ class Terrain3D(Display3D):
         self._levels = [self._build_level(seg) for seg in LOD_SEGMENTS]
         self._cur_level = -1
         self.tex = self._load_texture(texture_path)
-        self._tree_vao = self._build_trees(tree_count)
-        self._road_vao, self._road_count = self._build_road()
-        _log('Terrain3D ready tex=%s trees=%d road_tris=%d' % (
-            bool(self.tex), tree_count, self._road_count // 3))
+        # 用户要求：3D 场景不要树和草，只保留卫星地面 + 地名标签
+        self._tree_vao = None
+        self._road_vao, self._road_count = None, 0
+        self._show_trees = False
+        _log('Terrain3D ready tex=%s trees=0 road_tris=0' % bool(self.tex))
 
     # ---------- 高度 ----------
     def height_at(self, wx, wz):
@@ -387,7 +388,7 @@ class Terrain3D(Display3D):
             _log('LOD -> %d (seg=%d)' % (lvl, self._levels[lvl]['seg']))
         # 地面（贴图）
         if getattr(self, '_show_ground', True):
-            self._draw(self._levels[lvl], 1.0 if self.tex else 0.0, (0.30, 0.50, 0.24))
+            self._draw(self._levels[lvl], 1.0 if self.tex else 0.0, (0.28, 0.27, 0.24))
         # 道路已集成进地形 shader（无 z-fighting）
         # 树（纯色，法线观感）
         if getattr(self, '_show_trees', True) and self._tree_vao:

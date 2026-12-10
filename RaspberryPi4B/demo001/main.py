@@ -10,13 +10,16 @@
 
 import sys
 
-from PyQt6.QtWidgets import QApplication, QMainWindow, QTabWidget, QStatusBar, QWidget
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QTabWidget, QStatusBar, QWidget, QPushButton
+)
 
 from config import settings
 from crowui import theme
 from crowui.leftpages.analysis_page import AnalysisPage
 from crowui.leftpanel import LeftPanel
 from crowui.null_scene import NullScene
+from crowui.serial_page import SerialPage
 from crowui.wx_api import WxApi
 
 
@@ -57,24 +60,53 @@ class MainWindow(QMainWindow):
         # 树莓派 Mesa 软渲染扛不住常驻 3D，首次点击该页时才构建。
         self._pan3d_view = None
         self.tabs.addTab(QWidget(), "3D视屏")
+        # USB 串口页：显示单片机输出，可发送文本
+        self.serial_page = SerialPage()
+        self.tabs.addTab(self.serial_page, "串口")
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.tabs.setCurrentIndex(1)  # 默认进设备中心（登录页）
+
+        # 全屏后系统窗口按钮消失，保留一个应用内退出按钮（仅全屏可见）
+        self.exit_btn = QPushButton('退出', self)
+        self.exit_btn.setFont(theme.font(11, True))
+        self.exit_btn.setMinimumSize(64, 40)
+        self.exit_btn.setStyleSheet(
+            'QPushButton{background:#EF5350;color:#ffffff;'
+            'border:1px solid #C62828;border-radius:20px;font-weight:bold;}'
+            'QPushButton:pressed{background:#C62828;}')
+        self.exit_btn.clicked.connect(self.close)
+        self.exit_btn.hide()
+
+    def closeEvent(self, event):
+        try:
+            self.serial_page.cleanup()
+        except Exception:
+            pass
+        super().closeEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_exit_button()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_exit_button()
+
+    def _sync_exit_button(self):
+        visible = self.isFullScreen()
+        self.exit_btn.setVisible(visible)
+        if visible:
+            self.exit_btn.move(self.width() - self.exit_btn.width() - 8, 6)
+            self.exit_btn.raise_()
 
     def _on_tab_changed(self, index):
         if self.tabs.tabText(index) == "3D视屏" and self._pan3d_view is None:
             # Qt 槽函数里抛异常会 qFatal abort 进程（无 traceback），必须自己 catch。
             import traceback
             try:
-                # 两端默认都用 PAN3D 原类显示 role/yezhu.txt 骨骼动画野猪；
-                # DEMO_3D=simple 可切回轻量方块场景（老树莓派软渲染兜底）。
-                import os
-                engine = os.environ.get('DEMO_3D', 'simple' if os.getenv('DEMO_NO_PAN3D') == '1' else 'pan3d').lower()
-                if engine == 'pan3d':
-                    from crowui.pan3d_view import Pan3DView
-                    self._pan3d_view = Pan3DView()
-                else:
-                    from crowui.simple3d_view import Simple3DView
-                    self._pan3d_view = Simple3DView()
+                # 3D 页统一使用独立区域地图查看器；保留数据分析/设备中心页签。
+                from geo_viewer import GeoViewer
+                self._pan3d_view = GeoViewer()
                 placeholder = self.tabs.widget(index)
                 self.tabs.removeTab(index)
                 self.tabs.insertTab(index, self._pan3d_view, "3D视屏")
@@ -95,7 +127,11 @@ def main() -> int:
     app = QApplication(sys.argv)
     theme.apply_app_style(app)
     win = MainWindow()
-    win.show()
+    if sys.platform.startswith('linux'):
+        win.showFullScreen()
+        win._sync_exit_button()
+    else:
+        win.show()
     return app.exec()
 
 

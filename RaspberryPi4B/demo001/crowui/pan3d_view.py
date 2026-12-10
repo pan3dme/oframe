@@ -274,10 +274,10 @@ class _GLScene(QOpenGLWidget):
                 try:
                     from pan3d.terrain.Terrain3D import Terrain3D
                     base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                    # 优先用真实卫星影像（与 DEM 同坐标裁剪，UV 对齐）；无则回退草地贴图
+                    # 只用真实卫星影像（与 DEM 同坐标裁剪，UV 对齐）；不再回退草地贴图
                     tex = os.path.join(base, 'res', 'terrain', 'farm_satellite.jpg')
                     if not os.path.exists(tex):
-                        tex = os.path.join(base, 'res', 'textures', 'meadow_clean.png')
+                        tex = None
                     dem = os.path.join(base, 'res', 'terrain', 'farm_height.npy')
                     if not os.path.exists(dem):
                         dem = None
