@@ -1,0 +1,117 @@
+/*
+ * esp32_centen - ESP32-S3 / SX1262 version of STM32_LORA_CENTEN
+ *
+ * Board: Heltec WiFi LoRa 32 (V4)
+ * LoRa:  SX1262, 915MHz / SF11 / BW125 / CR4-5
+ * DTU:   Serial2, 115200, RX=39, TX=38
+ * Debug: USB Serial, 115200; accepts JSON commands just like CENTEN USART1
+ * BLE:   FFE0/FFE1, writes feed the same command parser, telemetry is notified
+ */
+
+#include "Arduino.h"
+#include "LoRaWan_APP.h"
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
+
+#include "centen_core.h"
+#include "centen_radio.h"
+
+#ifndef HELTEC_BOARD
+#define HELTEC_BOARD 30
+#endif
+#ifndef SLOW_CLK_TPYE
+#define SLOW_CLK_TPYE 0
+#endif
+
+#define DTU_RX_PIN   39
+#define DTU_TX_PIN   38
+#define PA_POWER     7
+#define PA_EN        2
+#define PA_TX_EN     46
+#define SERVICE_UUID           "0000ffe0-0000-1000-8000-00805f9b34fb"
+#define CHARACTERISTIC_UUID    "0000ffe1-0000-1000-8000-00805f9b34fb"
+
+static BLECharacteristic *gBleChar = NULL;
+static bool gBleConnected = false;
+static uint32_t gBleNotifyTick = 0;
+static String gBleName;
+
+class CentenBleCallbacks : public BLEServerCallbacks {
+    void onConnect(BLEServer *server) {
+        gBleConnected = true;
+        centen_debug_printf("[BLE] connected\r\n");
+    }
+    void onDisconnect(BLEServer *server) {
+        gBleConnected = false;
+        BLEDevice::startAdvertising();
+        centen_debug_printf("[BLE] disconnected\r\n");
+    }
+};
+
+class CentenBleCharacteristicCallbacks : public BLECharacteristicCallbacks {
+    void onWrite(BLECharacteristic *ch) {
+        String value = ch->getValue();
+        for (size_t i = 0; i < value.length(); ++i)
+            centen_feed_debug((uint8_t)value[i]);
+    }
+};
+
+static void init_ble(void) {
+    BLEDevice::init(gBleName.c_str());
+    BLEServer *server = BLEDevice::createServer();
+    server->setCallbacks(new CentenBleCallbacks());
+    BLEService *service = server->createService(SERVICE_UUID);
+    gBleChar = service->createCharacteristic(
+        CHARACTERISTIC_UUID,
+        BLECharacteristic::PROPERTY_READ |
+        BLECharacteristic::PROPERTY_WRITE |
+        BLECharacteristic::PROPERTY_NOTIFY);
+    gBleChar->addDescriptor(new BLE2902());
+    gBleChar->setCallbacks(new CentenBleCharacteristicCallbacks());
+    gBleChar->setValue("CENTEN-ESP32");
+    service->start();
+    BLEAdvertising *adv = BLEDevice::getAdvertising();
+    adv->addServiceUUID(SERVICE_UUID);
+    adv->start();
+}
+
+static void service_ble_notify(void) {
+    if (!gBleConnected || !gBleChar) return;
+    if (millis() - gBleNotifyTick < 250UL) return;
+    char line[160];
+    if (!centen_pop_ble_notify(line, sizeof(line))) return;
+    gBleChar->setValue(line);
+    gBleChar->notify();
+    gBleNotifyTick = millis();
+}
+
+void setup() {
+    Serial.begin(115200);
+    Serial2.begin(115200, SERIAL_8N1, DTU_RX_PIN, DTU_TX_PIN);
+
+    Mcu.begin(HELTEC_BOARD, SLOW_CLK_TPYE);
+
+    pinMode(PA_POWER, OUTPUT);
+    digitalWrite(PA_POWER, LOW);
+    pinMode(PA_EN, OUTPUT);
+    digitalWrite(PA_EN, LOW);
+    pinMode(PA_TX_EN, OUTPUT);
+    digitalWrite(PA_TX_EN, LOW);
+
+    centen_init(&Serial2);
+    centen_radio_init();
+
+    gBleName = String("牛羊GPS-") + String(centen_device_name());
+    init_ble();
+
+    centen_debug_printf("[BOOT] test_v4 ready name=%s\r\n", centen_device_name());
+}
+
+void loop() {
+    centen_radio_loop();
+    centen_loop();
+    service_ble_notify();
+    yield();
+}

@@ -1,0 +1,83 @@
+#ifndef CENTEN_CORE_H
+#define CENTEN_CORE_H
+
+#include <Arduino.h>
+
+#define CENTEN_RX_RING_SIZE   1024u
+#define CENTEN_FRAME_SIZE     512u
+#define CENTEN_LORA_TX_MAX    36u
+#define CENTEN_DTU_QUEUE      5u
+#define CENTEN_DTU_MSG_MAX    384u
+#define CENTEN_PENDING_MAX    30u
+#define CENTEN_REPLY_JOBS     8u
+#define CENTEN_LORA_RX_MAX    96u
+
+#define CENTEN_MSG_GPS        1
+#define CENTEN_MSG_TIME       2
+#define CENTEN_MSG_CONFIG     6
+#define CENTEN_MSG_READINFO   8
+#define CENTEN_MSG_COM        9
+#define CENTEN_MSG_UP_GPS     5
+#define CENTEN_MSG_SYN_TIME   4
+
+#define CENTEN_CMD_DELAY_MS       800u
+#define CENTEN_SYNCTIME_DELAY_MS  2300u
+
+/* Set to 1 when field deployment needs ESP32 deep sleep between windows. */
+#ifndef CENTEN_ENABLE_DEEP_SLEEP
+#define CENTEN_ENABLE_DEEP_SLEEP 0
+#endif
+
+/* RX-only diagnostic: 1 prints raw frames and disables all LoRa replies. */
+#ifndef CENTEN_RX_ONLY_TEST
+#define CENTEN_RX_ONLY_TEST 0
+#endif
+
+typedef struct {
+    char cmd[32];
+    char deviceId[32];
+    char value[32];
+    uint32_t timeMin;
+} CentenCommand;
+
+typedef struct {
+    char data[CENTEN_FRAME_SIZE];
+    uint16_t len, depth;
+    uint8_t quoted, escaped, dropping;
+    uint32_t rejected;
+} CentenFramer;
+
+void centen_init(HardwareSerial *dtuSerial);
+void centen_loop(void);
+
+/* Byte feeds from USB debug and DTU UART. */
+void centen_feed_debug(uint8_t byte);
+void centen_feed_dtu(uint8_t byte);
+
+/* Called by centen_radio.cpp on SX1262 receive. */
+void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr);
+void centen_on_lora_tx_done(void);
+void centen_on_lora_tx_timeout(void);
+
+/* Implemented by centen_radio.cpp. */
+void centenRadioSend(const char *text);
+void centenRadioWake(void);
+void centenRadioSleep(void);
+void centenRadioSetPower(uint8_t power);
+
+/* Runtime accessors used by the radio/sketch layer. */
+bool centen_lora_enabled(void);
+uint32_t centen_freq_hz(void);
+uint8_t centen_tx_power(void);
+const char *centen_device_name(void);
+uint32_t centen_report_interval_ms(void);
+uint32_t centen_now_sec(void);
+bool centen_time_valid(void);
+void centen_debug_printf(const char *fmt, ...);
+
+/* Settings helpers exposed for diagnostics. */
+void centen_save_settings(void);
+void centen_print_settings(void);
+bool centen_pop_ble_notify(char *out, size_t size);
+
+#endif

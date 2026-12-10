@@ -1,0 +1,1221 @@
+#include "centen_core.h"
+
+#include <stdarg.h>
+#include <Preferences.h>
+#include <esp_system.h>
+#include <esp_sleep.h>
+#include <esp_task_wdt.h>
+#include <sys/time.h>
+#include <time.h>
+
+#define TIME_DICT "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+#define DEFAULT_FREQ_HZ 915000000UL
+#define DEFAULT_POWER   22u
+#define DTU_FIRST_QUERY_MS   3000UL
+#define DTU_QUERY_GAP_MS     300UL
+#define DTU_SEND_GAP_MS      2000UL
+#define DTU_BOOT_GRACE_MS    120000UL
+#define BOOT_GRACE_MS        60000UL
+
+static HardwareSerial *gDtu = NULL;
+static Preferences prefs;
+
+static char gName[16] = "v0-100";
+static char gConfig[32] = "30,0M,0M";
+static char gCenter[32] = "";
+static uint8_t gPower = DEFAULT_POWER;
+static uint8_t gLoraSw = 1;
+static uint8_t gPrevLoraWin = 1;
+static uint8_t gPrevDtuWin = 1;
+static uint32_t gSeq = 0;
+static uint32_t gBootMs = 0;
+static uint32_t gSendCount = 0;
+static uint8_t gConfigBootSent = 1;
+static uint8_t gPowerDirty = 0;
+static int32_t gCenterLatI = 0, gCenterLngI = 0;
+static bool gCenterValid = false;
+
+static bool gTimeValid = false;
+static uint32_t gNetTime = 0;
+static uint32_t gNetTick = 0;
+static uint32_t gCsqTick = 0;
+static uint32_t gQueryTick = 0;
+static uint8_t gQueryStage = 0;
+static uint8_t gQueryPending = 0;
+static uint8_t gQueryAnswered = 0;
+static uint8_t gNetTimeFailCount = 0;
+static uint32_t gPingWinMs = 3600000UL;
+static uint32_t gPingGraceStart = 0;
+static uint32_t gLastPingTick = 0;
+static uint8_t gPingGot = 0;
+static uint8_t gDtuRstByPing = 0;
+static int gCsq = 0;
+static char gIccid[24] = "";
+static char gImsi[24] = "";
+static uint8_t gRebootReason = 0;
+static uint8_t gBootReportPending = 0;
+static uint8_t gSyncReportPending = 0;
+static uint32_t gSyncReportDue = 0;
+
+#define CENTEN_RST_REASON_DTU_CMD   2u
+#define CENTEN_RST_REASON_PING      3u
+#define CENTEN_RST_REASON_RELAY     6u
+
+static CentenFramer gDtuFrame, gDbgFrame;
+static uint32_t gDtuLastByte = 0;
+
+static char gDtuQueue[CENTEN_DTU_QUEUE][CENTEN_DTU_MSG_MAX];
+static uint8_t gDtuQueueLen[CENTEN_DTU_QUEUE];
+static uint8_t gDtuQueueHead = 0, gDtuQueueTail = 0;
+static uint32_t gDtuLastSend = 0;
+
+struct PendingCmd {
+    char dev[32], cmd[24], val[32];
+    uint32_t gen, stamp, expire;
+    bool hasExpiry, used;
+};
+static PendingCmd gPending[CENTEN_PENDING_MAX];
+static uint32_t gPendingGen = 1;
+static uint32_t gPendingCleanTick = 0;
+
+struct ReplyJob {
+    char dev[32];
+    uint8_t kind;   /* 0=timesync, 1=pending cmd, 2=gpstm upgps */
+    uint32_t due;
+    bool used;
+};
+static ReplyJob gJobs[CENTEN_REPLY_JOBS];
+
+static uint8_t gGpstmActive = 0;
+static uint32_t gGpstmTick = 0;
+static uint32_t gGpstmMin = 30;
+
+static char gBleQueue[8][160];
+static uint8_t gBleHead = 0, gBleTail = 0;
+
+static uint8_t gRadioTxActive = 0;
+static uint32_t gRadioTxTick = 0;
+static int16_t gRadioTxPendingSlot = -1;
+static uint32_t gRadioTxGeneration = 0;
+
+static uint32_t gLastSecCheck = 0;
+static uint32_t gLastHealthy = 0;
+
+/* ----------------------------- utilities ----------------------------- */
+
+void centen_debug_printf(const char *fmt, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    Serial.print(buf);
+}
+
+static void queue_ble(const char *text) {
+    uint8_t next = (uint8_t)((gBleHead + 1) % 8);
+    if (next == gBleTail) gBleTail = (uint8_t)((gBleTail + 1) % 8);
+    strncpy(gBleQueue[gBleHead], text, sizeof(gBleQueue[0]) - 1);
+    gBleQueue[gBleHead][sizeof(gBleQueue[0]) - 1] = 0;
+    gBleHead = next;
+}
+
+bool centen_pop_ble_notify(char *out, size_t size) {
+    if (gBleHead == gBleTail || !out || !size) return false;
+    strncpy(out, gBleQueue[gBleTail], size - 1);
+    out[size - 1] = 0;
+    gBleTail = (uint8_t)((gBleTail + 1) % 8);
+    return true;
+}
+
+static int parse_uint(const char *s, uint32_t min, uint32_t max, uint32_t *out) {
+    uint32_t v = 0;
+    if (!s || !*s) return 0;
+    while (*s) {
+        if (*s < '0' || *s > '9') return 0;
+        uint32_t d = (uint32_t)(*s++ - '0');
+        if (v > max / 10u || (v == max / 10u && d > max % 10u)) return 0;
+        v = v * 10u + d;
+    }
+    if (v < min || v > max) return 0;
+    *out = v;
+    return 1;
+}
+
+static bool ident_valid(const char *s) {
+    if (!s || !*s) return false;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        bool ok = (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                  (*p >= '0' && *p <= '9') || *p == '-' || *p == '_';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static bool device_name_valid(const char *s) {
+    return ident_valid(s) && strlen(s) <= 15u;
+}
+
+static bool frame_field_valid(const char *s, bool required) {
+    if (!s || (!*s && required)) return false;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        if (*p < 0x20u || *p > 0x7Eu || *p == '|') return false;
+    }
+    return true;
+}
+
+static bool centen_datetime_utc(int y, int mo, int d, int h, int mi, int s, uint32_t *out) {
+    static const uint8_t dim[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    if (y < 1970 || y > 2106 || mo < 1 || mo > 12 || h < 0 || h > 23 ||
+        mi < 0 || mi > 59 || s < 0 || s > 59) return false;
+    int limit = dim[mo - 1];
+    if (mo == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) limit++;
+    if (d < 1 || d > limit) return false;
+    uint64_t days = 0;
+    for (int yy = 1970; yy < y; ++yy)
+        days += 365u + (yy % 4 == 0 && (yy % 100 != 0 || yy % 400 == 0) ? 1u : 0u);
+    for (int mm = 1; mm < mo; ++mm) {
+        days += dim[mm - 1];
+        if (mm == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) days++;
+    }
+    days += (uint32_t)(d - 1);
+    uint64_t secs = days * 86400ULL + (uint32_t)h * 3600u + (uint32_t)mi * 60u + (uint32_t)s;
+    if (secs > 0xffffffffULL) return false;
+    *out = (uint32_t)secs;
+    return true;
+}
+
+static bool parse_coordinate(const char **cursor, double *value) {
+    const char *p = *cursor;
+    uint32_t whole = 0, fraction = 0, scale = 1;
+    bool negative = false;
+    if (*p == '-' || *p == '+') { negative = (*p == '-'); ++p; }
+    if (*p < '0' || *p > '9') return false;
+    do {
+        whole = whole * 10u + (uint32_t)(*p++ - '0');
+        if (whole > 180u) return false;
+    } while (*p >= '0' && *p <= '9');
+    if (*p == '.') {
+        ++p;
+        if (*p < '0' || *p > '9') return false;
+        do {
+            if (scale >= 1000000000u) return false;
+            fraction = fraction * 10u + (uint32_t)(*p++ - '0');
+            scale *= 10u;
+        } while (*p >= '0' && *p <= '9');
+    }
+    *value = (double)whole + (double)fraction / (double)scale;
+    if (negative) *value = -*value;
+    *cursor = p;
+    return true;
+}
+
+static bool center_parse(const char *str, double *lat, double *lng) {
+    if (!parse_coordinate(&str, lat) || *str++ != ',') return false;
+    if (!parse_coordinate(&str, lng) || *str) return false;
+    return *lat >= -90.0 && *lat <= 90.0 && *lng >= -180.0 && *lng <= 180.0;
+}
+
+static void coord1e5_str(int32_t v, char *out, size_t size) {
+    uint32_t a = (v < 0) ? (uint32_t)(-v) : (uint32_t)v;
+    snprintf(out, size, "%s%lu.%05lu", v < 0 ? "-" : "",
+             (unsigned long)(a / 100000u), (unsigned long)(a % 100000u));
+}
+
+static void sync_relay_center(void) {
+    double la = 0, lo = 0;
+    if (gCenter[0] && center_parse(gCenter, &la, &lo)) {
+        gCenterLatI = (int32_t)(la * 100000.0 + (la >= 0 ? 0.5 : -0.5));
+        gCenterLngI = (int32_t)(lo * 100000.0 + (lo >= 0 ? 0.5 : -0.5));
+        gCenterValid = true;
+    } else {
+        gCenterLatI = gCenterLngI = 0;
+        gCenterValid = false;
+    }
+}
+
+static int json_get_string(const char *json, const char *key, char *out, size_t size) {
+    if (!json || !key || !out || !size) return -1;
+    out[0] = 0;
+    char pattern[48];
+    snprintf(pattern, sizeof(pattern), "\"%s\"", key);
+    const char *p = strstr(json, pattern);
+    if (!p) return 0;
+    p += strlen(pattern);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    if (*p != ':') return -1;
+    ++p;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+
+    size_t n = 0;
+    if (*p == '"') {
+        ++p;
+        while (*p && *p != '"') {
+            unsigned char c = (unsigned char)*p++;
+            if (c == '\\' && *p) {
+                c = (unsigned char)*p++;
+                if (c == 'n') c = '\n';
+                else if (c == 'r') c = '\r';
+                else if (c == 't') c = '\t';
+                else if (c == 'u' && p[0] == '0' && p[1] == '0') {
+                    p += 2;
+                    char hex[3] = {p[0], p[1], 0};
+                    c = (unsigned char)strtoul(hex, NULL, 16);
+                    p += 2;
+                }
+            }
+            if (n + 1 >= size) return -1;
+            out[n++] = (char)c;
+        }
+        if (*p != '"') return -1;
+        out[n] = 0;
+        return 1;
+    }
+    while (*p && *p != ',' && *p != '}' && *p != ' ' && *p != '\r' && *p != '\n') {
+        if (n + 1 >= size) return -1;
+        out[n++] = *p++;
+    }
+    out[n] = 0;
+    return n ? 1 : 0;
+}
+
+static int json_escape(const char *in, char *out, size_t size) {
+    if (!size) return -1;
+    size_t n = 0;
+    while (in && *in) {
+        unsigned char c = (unsigned char)*in++;
+        size_t need = (c == '"' || c == '\\') ? 2u :
+                      (c < 0x20u ? 6u : 1u);
+        if (n + need + 1u >= size) return -1;
+        if (need == 6u) {
+            static const char hex[] = "0123456789abcdef";
+            out[n++] = '\\'; out[n++] = 'u'; out[n++] = '0'; out[n++] = '0';
+            out[n++] = hex[c >> 4]; out[n++] = hex[c & 15u];
+        } else {
+            if (need == 2u) out[n++] = '\\';
+            out[n++] = (char)c;
+        }
+    }
+    out[n] = 0;
+    return (int)n;
+}
+
+static int frame_feed(CentenFramer *f, uint8_t b) {
+    if (f->depth == 0xffffu) {
+        f->len = f->depth = 0;
+        f->quoted = f->escaped = f->dropping = 0;
+    }
+    if (!f->len && !f->dropping && (b == ' ' || b == '\r' || b == '\n' || b == '\t')) return 0;
+    if (b == 0) { f->rejected++; f->len = f->depth = 0; f->dropping = 1; return 0; }
+    if (!f->depth && (b == '\r' || b == '\n')) {
+        if (f->dropping) { f->len = f->depth = 0; f->dropping = 0; return 0; }
+        if (!f->len) return 0;
+        f->data[f->len] = 0;
+        f->depth = 0xffffu;
+        return 1;
+    }
+    if (f->len + 1u >= CENTEN_FRAME_SIZE) { f->rejected++; f->len = f->depth = 0; f->dropping = 1; return 0; }
+    f->data[f->len++] = (char)b;
+    if (f->depth || (f->len == 1u && b == '{')) {
+        if (f->quoted) {
+            if (f->escaped) f->escaped = 0;
+            else if (b == '\\') f->escaped = 1;
+            else if (b == '"') f->quoted = 0;
+        } else if (b == '"') {
+            f->quoted = 1;
+        } else if (b == '{') {
+            ++f->depth;
+        } else if (b == '}' && f->depth) {
+            --f->depth;
+            if (!f->depth) { f->data[f->len] = 0; f->depth = 0xffffu; return 1; }
+        }
+    }
+    return 0;
+}
+
+static bool parse_command(const char *json, CentenCommand *cmd) {
+    char inner[CENTEN_FRAME_SIZE];
+    memset(cmd, 0, sizeof(*cmd));
+    int r = json_get_string(json, "cominfo", inner, sizeof(inner));
+    const char *src = (r == 1) ? inner : json;
+    if (json_get_string(src, "cmd", cmd->cmd, sizeof(cmd->cmd)) != 1) return false;
+    r = json_get_string(src, "deviceId", cmd->deviceId, sizeof(cmd->deviceId));
+    if (r == 0) strncpy(cmd->deviceId, gName, sizeof(cmd->deviceId) - 1);
+    else if (r < 0) return false;
+    r = json_get_string(src, "value", cmd->value, sizeof(cmd->value));
+    if (r < 0) return false;
+    char t[16] = "";
+    r = json_get_string(src, "time", t, sizeof(t));
+    if (r < 0 || (r == 1 && !parse_uint(t, 0, 120, &cmd->timeMin))) return false;
+    return ident_valid(cmd->cmd) && ident_valid(cmd->deviceId);
+}
+
+/* -------------------------- config / windows -------------------------- */
+
+static int two_char_index(const char *s) {
+    if (!s || strlen(s) != 2) return -1;
+    const char *a = strchr(TIME_DICT, s[0]);
+    const char *b = strchr(TIME_DICT, s[1]);
+    if (!a || !b) return -1;
+    return (int)(a - TIME_DICT) * 62 + (int)(b - TIME_DICT);
+}
+
+static bool index_window(int idx, uint8_t *start, uint8_t *end) {
+    int sum = 0;
+    if (idx < 0 || idx > 275) return false;
+    for (int s = 0; s < 23; ++s) {
+        int valid = 23 - s;
+        if (idx < sum + valid) {
+            *start = (uint8_t)s;
+            *end = (uint8_t)(s + 1 + (idx - sum));
+            return true;
+        }
+        sum += valid;
+    }
+    return false;
+}
+
+static int config_code(const char *cfg, int n) {
+    char buf[8] = "";
+    int part = 0, i = 0, k = 0;
+    while (cfg && *cfg) {
+        if (*cfg == ',') { ++part; k = 0; ++cfg; continue; }
+        if (part == n && k < (int)sizeof(buf) - 1) buf[k++] = *cfg;
+        ++k; ++cfg; ++i;
+    }
+    buf[k] = 0;
+    return two_char_index(buf);
+}
+
+static int config_period(const char *cfg) {
+    uint32_t v = 0;
+    if (!cfg || !parse_uint(cfg, 5, 60, &v)) return -1;
+    return (int)v;
+}
+
+static bool config_valid(const char *cfg) {
+    if (!cfg || !*cfg) return false;
+    const char *p1 = strchr(cfg, ',');
+    if (!p1) return false;
+    const char *p2 = strchr(p1 + 1, ',');
+    if (!p2 || strchr(p2 + 1, ',')) return false;
+    size_t l0 = (size_t)(p1 - cfg);
+    size_t l1 = (size_t)(p2 - (p1 + 1));
+    size_t l2 = strlen(p2 + 1);
+    if (!l0 || l0 >= 8 || l1 != 2u || l2 != 2u) return false;
+    char period[8], win1[4], win2[4];
+    memcpy(period, cfg, l0); period[l0] = 0;
+    memcpy(win1, p1 + 1, 2); win1[2] = 0;
+    memcpy(win2, p2 + 1, 2); win2[2] = 0;
+    uint32_t minutes = 0;
+    int c1 = two_char_index(win1), c2 = two_char_index(win2);
+    return parse_uint(period, 5, 60, &minutes) && c1 >= 0 && c1 < 276 && c2 >= 0 && c2 < 276;
+}
+
+static bool config_windows_valid(const char *cfg) {
+    uint8_t ds = 0, de = 0, ls = 0, le = 0;
+    if (!index_window(config_code(cfg, 1), &ds, &de)) return false;
+    if (!index_window(config_code(cfg, 2), &ls, &le)) return false;
+    if (de <= ds || le <= ls) return false;
+    de = (de == 23) ? 24 : de;
+    le = (le == 23) ? 24 : le;
+    return ls >= ds && le <= de;
+}
+
+static bool in_window(int code) {
+    if (millis() < DTU_BOOT_GRACE_MS || !gTimeValid) return true;
+    if (code < 0) return true;
+    uint8_t s = 0, e = 0;
+    if (!index_window(code, &s, &e)) return true;
+    if (e == 23) e = 24;
+    uint8_t hour = (uint8_t)((centen_now_sec() % 86400UL) / 3600UL);
+    return hour >= s && hour < e;
+}
+
+static bool in_dtu_window(void) { return in_window(config_code(gConfig, 1)); }
+static bool in_lora_window(void) { return in_window(config_code(gConfig, 2)); }
+
+/* ------------------------------- settings ------------------------------ */
+
+static uint8_t max_tx_power(void) {
+    return (DEFAULT_FREQ_HZ < 565000000u) ? 23u : 22u;
+}
+
+static void save_reboot_reason(uint8_t reason) {
+    prefs.begin("centen", false);
+    prefs.putUChar("rstreason", reason);
+    prefs.end();
+}
+
+/* ESP32 board has no DTU reset pin; keep STM32-equivalent reason/report chain
+ * by restarting the module and reporting the reason after nettime recovers. */
+static void soft_reset_dtu(uint8_t reason) {
+    save_reboot_reason(reason);
+    centen_debug_printf("[DTU] RST reason=%u\r\n", (unsigned int)reason);
+    Serial.flush();
+    esp_restart();
+}
+
+void centen_save_settings(void) {
+    prefs.begin("centen", false);
+    prefs.putUInt("seq", gSeq + 1);
+    prefs.putString("name", gName);
+    prefs.putString("cfg", gConfig);
+    prefs.putString("center", gCenter);
+    prefs.putUChar("power", gPower);
+    prefs.end();
+    ++gSeq;
+}
+
+static void load_settings(void) {
+    prefs.begin("centen", false);
+    String n = prefs.getString("name", gName);
+    String c = prefs.getString("cfg", gConfig);
+    String ctr = prefs.getString("center", "");
+    gPower = prefs.getUChar("power", DEFAULT_POWER);
+    gSeq = prefs.getUInt("seq", 0);
+    gRebootReason = prefs.getUChar("rstreason", 0);
+    if (gRebootReason) prefs.putUChar("rstreason", 0);
+    prefs.end();
+    n.toCharArray(gName, sizeof(gName));
+    c.toCharArray(gConfig, sizeof(gConfig));
+    ctr.toCharArray(gCenter, sizeof(gCenter));
+    if (!device_name_valid(gName)) strcpy(gName, "v0-100");
+    if (!config_valid(gConfig) || !config_windows_valid(gConfig)) strcpy(gConfig, "30,0M,0M");
+    if (gPower < 1 || gPower > max_tx_power()) gPower = DEFAULT_POWER;
+    sync_relay_center();
+    gBootReportPending = (gRebootReason != 0);
+    gConfigBootSent = 1;
+    gPingGraceStart = millis();
+}
+
+void centen_print_settings(void) {
+    centen_debug_printf("[CFG] name=%s cfg=%s center=%s p=%u\r\n", gName, gConfig, gCenter, gPower);
+}
+
+/* ---------------------------- time / reports --------------------------- */
+
+uint32_t centen_now_sec(void) {
+    if (!gTimeValid) return 0;
+    return gNetTime + (millis() - gNetTick) / 1000UL;
+}
+
+bool centen_time_valid(void) { return gTimeValid; }
+const char *centen_device_name(void) { return gName; }
+uint32_t centen_freq_hz(void) { return DEFAULT_FREQ_HZ; }
+uint8_t centen_tx_power(void) { return gPower; }
+bool centen_lora_enabled(void) { return gLoraSw != 0; }
+uint32_t centen_report_interval_ms(void) { return (uint32_t)config_period(gConfig) * 60000UL; }
+
+static void apply_nettime(uint32_t ts) {
+    gNetTime = ts;
+    gNetTick = millis();
+    gTimeValid = true;
+    struct timeval tv;
+    tv.tv_sec = (time_t)ts;
+    tv.tv_usec = 0;
+    settimeofday(&tv, NULL);
+}
+
+/* ------------------------------- DTU out ------------------------------- */
+
+static void queue_dtu(const char *text) {
+    if (!gDtu || !in_dtu_window()) return;
+    size_t len = strlen(text);
+    if (!len || len >= CENTEN_DTU_MSG_MAX) return;
+    uint8_t next = (uint8_t)((gDtuQueueTail + 1) % CENTEN_DTU_QUEUE);
+    if (next == gDtuQueueHead) gDtuQueueHead = (uint8_t)((gDtuQueueHead + 1) % CENTEN_DTU_QUEUE);
+    memcpy(gDtuQueue[gDtuQueueTail], text, len);
+    gDtuQueue[gDtuQueueTail][len] = 0;
+    gDtuQueueLen[gDtuQueueTail] = (uint8_t)len;
+    gDtuQueueTail = next;
+}
+
+static void send_to_dtu(const char *lora, int rssi, int snr) {
+    char esc[CENTEN_FRAME_SIZE * 2u];
+    char out[768];
+    if (json_escape(lora, esc, sizeof(esc)) < 0) return;
+    snprintf(out, sizeof(out),
+             "{\"version\":\"1.0\",\"method\":\"thing.event.property.post\","
+             "\"params\":{\"lorainfo\":\"%s\",\"upDateDevice\":\"%s\","
+             "\"tm\":%lu,\"rssi\":%d,\"snr\":%d}}",
+             esc, gName, (unsigned long)centen_now_sec(), rssi, snr);
+    queue_dtu(out);
+    queue_ble(out);
+    centen_debug_printf("[DTU Q TX] %s\r\n", out);
+}
+
+static void service_dtu_queue(void) {
+    if (!gDtu || gDtuQueueHead == gDtuQueueTail) return;
+    if (millis() - gDtuLastSend < DTU_SEND_GAP_MS) return;
+    if (gQueryPending && millis() - gQueryTick < 800UL) return;
+    gDtu->write(gDtuQueue[gDtuQueueHead]);
+    gDtu->write("\r\n");
+    gDtu->flush();
+    gDtuLastSend = millis();
+    gDtuQueueHead = (uint8_t)((gDtuQueueHead + 1) % CENTEN_DTU_QUEUE);
+}
+
+static void dtu_query(const char *cmd, uint8_t stage) {
+    if (!gDtu) return;
+    gDtu->print(cmd);
+    gDtu->print("\r\n");
+    gQueryStage = stage;
+    gQueryPending = 1;
+    gQueryTick = millis();
+    centen_debug_printf("[DTU QUERY] %s\r\n", cmd);
+}
+
+static void service_dtu_queries(void) {
+    uint32_t now = millis();
+    if (!gDtu) return;
+    if (gQueryPending && now - gQueryTick >= 5000UL) {
+        uint8_t netFail = (gQueryStage == 2 && !gTimeValid);
+        gQueryPending = 0;
+        gQueryTick = now;
+        if (netFail && ++gNetTimeFailCount >= 5) {
+            gNetTimeFailCount = 0;
+            soft_reset_dtu(CENTEN_RST_REASON_DTU_CMD);
+            return;
+        }
+    }
+    if (gQueryPending) return;
+    if (gQueryStage == 1 && now - gQueryTick >= DTU_QUERY_GAP_MS) {
+        dtu_query("config,get,nettime", 2);
+        return;
+    }
+    if (gQueryStage == 2 && now - gQueryTick >= 500UL) {
+        if (!gIccid[0]) { dtu_query("config,get,iccid", 3); return; }
+        if (!gImsi[0]) { dtu_query("config,get,imsi", 3); return; }
+        gQueryStage = 0;
+        return;
+    }
+    if (gQueryStage == 3 && now - gQueryTick >= 500UL) {
+        gQueryStage = 0;
+        return;
+    }
+    uint32_t interval = gTimeValid ? (uint32_t)config_period(gConfig) * 60000UL : DTU_FIRST_QUERY_MS;
+    if (gQueryStage == 0 && now - gCsqTick >= interval && now - gDtuLastSend > 1000UL) {
+        gCsqTick = now;
+        dtu_query("config,get,csq", 1);
+    }
+}
+
+/* ---------------------------- LoRa frames ------------------------------ */
+
+static void clear_pending_slot(int i) {
+    if (i < 0 || i >= CENTEN_PENDING_MAX) return;
+    memset(&gPending[i], 0, sizeof(gPending[i]));
+}
+
+static bool pending_valid(PendingCmd *p) {
+    if (!p || !p->used) return false;
+    if (p->hasExpiry && (int32_t)(millis() - p->expire) >= 0) {
+        centen_debug_printf("[PND] exp %s\r\n", p->cmd);
+        memset(p, 0, sizeof(*p));
+        return false;
+    }
+    return true;
+}
+
+static int find_pending_slot(const char *dev) {
+    for (int i = 0; i < CENTEN_PENDING_MAX; ++i)
+        if (pending_valid(&gPending[i]) && strcmp(gPending[i].dev, dev) == 0) return i;
+    return -1;
+}
+
+static PendingCmd *find_pending(const char *dev) {
+    int i = find_pending_slot(dev);
+    return (i < 0) ? NULL : &gPending[i];
+}
+
+static void service_pending_cleanup(void) {
+    uint32_t now = millis();
+    if (now - gPendingCleanTick < 30000UL) return;
+    gPendingCleanTick = now;
+    for (int i = 0; i < CENTEN_PENDING_MAX; ++i) pending_valid(&gPending[i]);
+}
+
+static void cache_pending(const char *dev, const char *cmd, const char *val, uint32_t timeMin) {
+    if (!frame_field_valid(dev, true) || !frame_field_valid(cmd, true) ||
+        !frame_field_valid(val, false)) return;
+    if (timeMin > 120u) timeMin = 120u;
+    int slot = find_pending_slot(dev);
+    if (slot < 0) {
+        slot = -1;
+        for (int i = 0; i < CENTEN_PENDING_MAX; ++i)
+            if (!gPending[i].used) { slot = i; break; }
+        if (slot < 0) {
+            slot = 0;
+            for (int i = 1; i < CENTEN_PENDING_MAX; ++i)
+                if (gPending[i].gen < gPending[slot].gen) slot = i;
+        }
+    }
+    strncpy(gPending[slot].dev, dev, sizeof(gPending[slot].dev) - 1);
+    gPending[slot].dev[sizeof(gPending[slot].dev) - 1] = 0;
+    strncpy(gPending[slot].cmd, cmd, sizeof(gPending[slot].cmd) - 1);
+    gPending[slot].cmd[sizeof(gPending[slot].cmd) - 1] = 0;
+    strncpy(gPending[slot].val, val, sizeof(gPending[slot].val) - 1);
+    gPending[slot].val[sizeof(gPending[slot].val) - 1] = 0;
+    gPending[slot].hasExpiry = (timeMin != 0);
+    gPending[slot].expire = timeMin ? millis() + timeMin * 60000UL : 0;
+    gPending[slot].stamp = millis();
+    gPending[slot].gen = gPendingGen++;
+    gPending[slot].used = true;
+}
+
+static void schedule_reply(const char *dev, uint8_t kind) {
+    int slot = -1;
+    for (int i = 0; i < CENTEN_REPLY_JOBS; ++i) {
+        if (gJobs[i].used && strcmp(gJobs[i].dev, dev) == 0) { slot = i; break; }
+        if (!gJobs[i].used && slot < 0) slot = i;
+    }
+    if (slot < 0) return;
+    strncpy(gJobs[slot].dev, dev, sizeof(gJobs[slot].dev) - 1);
+    gJobs[slot].dev[sizeof(gJobs[slot].dev) - 1] = 0;
+    gJobs[slot].kind = kind;
+    gJobs[slot].due = millis() + (kind == 0 ? CENTEN_SYNCTIME_DELAY_MS : CENTEN_CMD_DELAY_MS);
+    gJobs[slot].used = true;
+}
+
+static void send_lora_now(const char *text, int pendingSlot = -1) {
+#if CENTEN_RX_ONLY_TEST
+    (void)text;
+    (void)pendingSlot;
+    return;
+#endif
+    size_t n = strlen(text);
+    if (n > CENTEN_LORA_TX_MAX) n = CENTEN_LORA_TX_MAX;
+    char buf[CENTEN_LORA_TX_MAX + 1];
+    memcpy(buf, text, n);
+    buf[n] = 0;
+    if (!gLoraSw) return;
+    gRadioTxPendingSlot = pendingSlot;
+    gRadioTxGeneration = (pendingSlot >= 0) ? gPending[pendingSlot].gen : 0;
+    centen_debug_printf("[TX] %s\r\n", buf);
+    centenRadioSend(buf);
+    gRadioTxActive = 1;
+    gRadioTxTick = millis();
+}
+
+static void service_replies(void) {
+    if (gRadioTxActive || !gLoraSw) return;
+    uint32_t now = millis();
+    int selected = -1;
+    for (int i = 0; i < CENTEN_REPLY_JOBS; ++i) {
+        ReplyJob *j = &gJobs[i];
+        if (!j->used || (int32_t)(now - j->due) < 0) continue;
+        if (selected < 0 || (int32_t)(j->due - gJobs[selected].due) < 0) selected = i;
+    }
+    if (selected < 0) return;
+    ReplyJob *j = &gJobs[selected];
+    if ((int32_t)(now - j->due) > 1000) {
+        j->used = false;
+        return;
+    }
+    char out[80];
+    int slot = find_pending_slot(j->dev);
+    if (slot >= 0) {
+        snprintf(out, sizeof(out), "%d|%s|%s|%s", CENTEN_MSG_COM,
+                 gPending[slot].dev, gPending[slot].cmd, gPending[slot].val);
+        send_lora_now(out, slot);
+    } else if (j->kind == 2 && gGpstmActive && now - gGpstmTick < gGpstmMin * 60000UL) {
+        snprintf(out, sizeof(out), "%d|%s|upgps|0", CENTEN_MSG_COM, j->dev);
+        send_lora_now(out);
+    } else if (gTimeValid) {
+        uint32_t ts = centen_now_sec(), sum = 0, v = ts;
+        while (v) { sum += v % 10u; v /= 10u; }
+        snprintf(out, sizeof(out), "%d|%lu|%02lu|%s", CENTEN_MSG_SYN_TIME,
+                 (unsigned long)ts, (unsigned long)(sum % 100u), gName);
+        send_lora_now(out);
+    }
+    j->used = false;
+}
+
+static void split_pipe(const char *s, char seg[][96], int *count, int max) {
+    int n = 0;
+    const char *p = s;
+    while (*p && n < max) {
+        const char *q = strchr(p, '|');
+        size_t len = q ? (size_t)(q - p) : strlen(p);
+        if (len >= 96) len = 95;
+        memcpy(seg[n], p, len);
+        seg[n][len] = 0;
+        ++n;
+        if (!q) break;
+        p = q + 1;
+    }
+    *count = n;
+}
+
+static void restore_rel_coord(char seg[][96], int count) {
+    if (!gCenterValid || count < 3 || strchr(seg[2], '.')) return;
+    const char *comma = strchr(seg[2], ',');
+    if (!comma) return;
+    char *end = NULL;
+    long dlat = strtol(seg[2], &end, 10);
+    if (end == seg[2] || end != comma || dlat < -18000000L || dlat > 18000000L) return;
+    const char *lngStart = comma + 1;
+    long dlng = strtol(lngStart, &end, 10);
+    if (end == lngStart || *end || dlng < -36000000L || dlng > 36000000L) return;
+    int32_t lat = gCenterLatI + (int32_t)dlat;
+    int32_t lng = gCenterLngI + (int32_t)dlng;
+    if (lat < -9000000 || lat > 9000000 || lng < -18000000 || lng > 18000000) return;
+    char latBuf[16], lngBuf[16];
+    coord1e5_str(lat, latBuf, sizeof(latBuf));
+    coord1e5_str(lng, lngBuf, sizeof(lngBuf));
+    snprintf(seg[2], 96, "%s,%s", latBuf, lngBuf);
+}
+
+static void replace_time_segment(char seg[][96], int count) {
+    if (count < 3 || !seg[2][0]) return;
+    const char *p = seg[2];
+    size_t len = strlen(p);
+    for (size_t i = 0; i < len; ++i)
+        if (p[i] < '0' || p[i] > '9') return;
+    uint32_t field = (uint32_t)strtoul(p, NULL, 10);
+    if (len >= 10) {
+        snprintf(seg[2], 96, "%lu", (unsigned long)field);
+        return;
+    }
+    if (!gTimeValid) return;
+    uint32_t days = centen_now_sec() / 86400UL;
+    uint32_t year = 1970, month = 1, day = 1;
+    while (true) {
+        uint32_t leap = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ? 1u : 0u;
+        uint32_t diy = 365u + leap;
+        if (days < diy) break;
+        days -= diy;
+        ++year;
+    }
+    static const uint8_t dim[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    for (month = 1; month <= 12; ++month) {
+        uint8_t md = dim[month - 1];
+        if (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) md = 29;
+        if (days < (uint32_t)md) break;
+        days -= md;
+    }
+    day = days + 1;
+    uint32_t ts = 0;
+    if (!centen_datetime_utc((int)year, (int)month, (int)day,
+                             (int)(field / 3600u), (int)((field % 3600u) / 60u),
+                             (int)(field % 60u), &ts)) return;
+    snprintf(seg[2], 96, "%lu", (unsigned long)ts);
+}
+
+static void rebuild_frame(char seg[][96], int count, char *out, size_t size) {
+    size_t n = 0;
+    for (int i = 0; i < count; ++i) {
+        int w = snprintf(out + n, size - n, "%s%s", i ? "|" : "", seg[i]);
+        if (w < 0 || (size_t)w >= size - n) break;
+        n += (size_t)w;
+    }
+}
+
+void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr) {
+    if (!size || size >= CENTEN_LORA_RX_MAX) return;
+    char frame[CENTEN_LORA_RX_MAX];
+    memcpy(frame, payload, size);
+    frame[size] = 0;
+#if CENTEN_RX_ONLY_TEST
+    {
+        char hex[CENTEN_LORA_RX_MAX * 3u + 1u];
+        size_t hp = 0;
+        for (uint16_t i = 0; i < size; ++i) {
+            int w = snprintf(hex + hp, sizeof(hex) - hp, "%02x ", (unsigned int)payload[i]);
+            if (w <= 0) break;
+            hp += (size_t)w;
+        }
+        centen_debug_printf("[RX TEST] len=%u rssi=%d snr=%d str=%s hex=%s\r\n",
+                            (unsigned int)size, (int)rssi, (int)snr, frame, hex);
+    }
+    return;
+#endif
+    char seg[12][96];
+    int count = 0;
+    split_pipe(frame, seg, &count, 12);
+    if (count < 2) return;
+    int type = atoi(seg[0]);
+    if (type == CENTEN_MSG_COM) return; /* downlink, never report */
+    if (type == CENTEN_MSG_GPS || type == CENTEN_MSG_UP_GPS) restore_rel_coord(seg, count);
+    if (type == CENTEN_MSG_TIME) replace_time_segment(seg, count);
+    char rebuilt[CENTEN_LORA_RX_MAX];
+    rebuild_frame(seg, count, rebuilt, sizeof(rebuilt));
+    centen_debug_printf("[LORA RX] %s rssi=%d snr=%d\r\n", rebuilt, (int)rssi, (int)snr);
+
+    if (type == CENTEN_MSG_GPS || type == CENTEN_MSG_TIME ||
+        type == CENTEN_MSG_UP_GPS || type == CENTEN_MSG_CONFIG ||
+        type == CENTEN_MSG_READINFO) {
+        send_to_dtu(rebuilt, (int)rssi, (int)snr);
+    }
+    if (type == CENTEN_MSG_GPS || type == CENTEN_MSG_TIME) {
+        uint8_t kind = find_pending(seg[1]) ? 1u :
+                       ((gGpstmActive && millis() - gGpstmTick < gGpstmMin * 60000UL) ? 2u : 0u);
+        if (kind || gTimeValid) schedule_reply(seg[1], kind);
+    }
+}
+
+void centen_on_lora_tx_done(void) {
+    if (gRadioTxPendingSlot >= 0 && gPending[gRadioTxPendingSlot].used &&
+        gPending[gRadioTxPendingSlot].gen == gRadioTxGeneration) {
+        centen_debug_printf("[PND] tx\r\n");
+        clear_pending_slot(gRadioTxPendingSlot);
+    }
+    gRadioTxPendingSlot = -1;
+    gRadioTxGeneration = 0;
+    gRadioTxActive = 0;
+}
+void centen_on_lora_tx_timeout(void) {
+    gRadioTxPendingSlot = -1;
+    gRadioTxGeneration = 0;
+    gRadioTxActive = 0;
+    centen_debug_printf("[RF] tx timeout\r\n");
+}
+
+/* ----------------------------- commands -------------------------------- */
+
+static void send_frame_to_dtu(const char *s) { send_to_dtu(s, gCsq, 0); }
+
+static void send_center(void) {
+    char s[64];
+    snprintf(s, sizeof(s), "%d|%s|%s|", CENTEN_MSG_GPS, gName, gCenter[0] ? gCenter : "0,0");
+    send_frame_to_dtu(s);
+}
+
+static void send_config(void) {
+    char s[80];
+    uint32_t count = gSendCount++;
+    snprintf(s, sizeof(s), "%d|%s|%s|%lu|", CENTEN_MSG_CONFIG, gName, gConfig,
+             (unsigned long)count);
+    send_frame_to_dtu(s);
+}
+
+static void send_time_sync_to_dtu(void) {
+    char s[80];
+    uint32_t count = gSendCount++;
+    snprintf(s, sizeof(s), "%d|%s|%lu|99|%lu|", CENTEN_MSG_TIME, gName,
+             (unsigned long)centen_now_sec(), (unsigned long)count);
+    send_frame_to_dtu(s);
+}
+
+static void send_readinfo(void) {
+    char s[96];
+    snprintf(s, sizeof(s), "%d|%s|INFO|0T|%luHZ|%udbm|V1.4|%lu|",
+             CENTEN_MSG_READINFO, gName, (unsigned long)(DEFAULT_FREQ_HZ / 1000000UL),
+             (unsigned int)gPower, (unsigned long)gSendCount);
+    send_frame_to_dtu(s);
+    snprintf(s, sizeof(s), "%d|%s|ICCID|%s|", CENTEN_MSG_READINFO, gName, gIccid);
+    send_frame_to_dtu(s);
+    snprintf(s, sizeof(s), "%d|%s|IMSI|%s|", CENTEN_MSG_READINFO, gName, gImsi);
+    send_frame_to_dtu(s);
+}
+
+static void report_boot_reason(void) {
+    if (!gBootReportPending) return;
+    char s[80];
+    if (gRebootReason == CENTEN_RST_REASON_RELAY) {
+        snprintf(s, sizeof(s), "%d|%s|RECBOOT|%u|", CENTEN_MSG_READINFO, gName,
+                 (unsigned int)gRebootReason);
+        send_frame_to_dtu(s);
+    } else if (gRebootReason == CENTEN_RST_REASON_PING) {
+        snprintf(s, sizeof(s), "%d|%s|DTURST|PING%lu|", CENTEN_MSG_READINFO, gName,
+                 (unsigned long)(gPingWinMs / 1000UL));
+        send_frame_to_dtu(s);
+    } else if (gRebootReason == CENTEN_RST_REASON_DTU_CMD) {
+        snprintf(s, sizeof(s), "%d|%s|rst_dtu", CENTEN_MSG_READINFO, gName);
+        send_frame_to_dtu(s);
+    }
+    gBootReportPending = 0;
+}
+
+static void service_sync_report(void) {
+    if (!gSyncReportPending || !gTimeValid) return;
+    if (!gPingGot && millis() < gSyncReportDue) return;
+    gSyncReportPending = 0;
+    send_time_sync_to_dtu();
+    report_boot_reason();
+    if (gConfigBootSent) {
+        gConfigBootSent = 0;
+        send_config();
+    }
+}
+
+static void service_ping_watchdog(void) {
+    uint32_t now = millis();
+    if (now - gPingGraceStart < 180000UL) return;
+    if ((!gPingGot && now - gPingGraceStart > gPingWinMs) ||
+        (gPingGot && now - gLastPingTick > gPingWinMs)) {
+        soft_reset_dtu(CENTEN_RST_REASON_PING);
+    }
+}
+
+static void execute_command(CentenCommand *cmd) {
+    const char *c = cmd->cmd;
+    char *v = cmd->value;
+    if (strcmp(c, "bindDeviceId") == 0) {
+        const char *status = "invalid";
+        if (!device_name_valid(v)) {
+            status = "invalid";
+        } else if (strcmp(v, gName) == 0) {
+            status = "unchanged";
+        } else {
+            strncpy(gName, v, sizeof(gName) - 1); gName[sizeof(gName) - 1] = 0;
+            centen_save_settings();
+            status = "saved";
+        }
+        centen_debug_printf("[CMD] bindid %s %s\r\n", v, status);
+        char ack[48]; snprintf(ack, sizeof(ack), "%d|%s|bindid", CENTEN_MSG_READINFO, gName);
+        send_frame_to_dtu(ack);
+        return;
+    }
+    if (strcmp(c, "relayreboot") == 0) {
+        centen_debug_printf("[CMD] reboot\r\n");
+        save_reboot_reason(CENTEN_RST_REASON_RELAY);
+        delay(500);
+        esp_restart();
+    } else if (strcmp(c, "mapcenter") == 0) {
+        double la = 0, lo = 0;
+        if (center_parse(v, &la, &lo)) {
+            int32_t laI = (int32_t)(la * 100000.0 + (la >= 0 ? 0.5 : -0.5));
+            int32_t loI = (int32_t)(lo * 100000.0 + (lo >= 0 ? 0.5 : -0.5));
+            char latText[16], lngText[16];
+            coord1e5_str(laI, latText, sizeof(latText));
+            coord1e5_str(loI, lngText, sizeof(lngText));
+            snprintf(gCenter, sizeof(gCenter), "%s,%s", latText, lngText);
+            sync_relay_center();
+            centen_save_settings();
+            centen_debug_printf("[CMD] center %s\r\n", gCenter);
+        } else {
+            centen_debug_printf("[CMD] center bad\r\n");
+        }
+        send_center();
+    } else if (strcmp(c, "A") == 0) {
+        if (config_valid(v) && config_windows_valid(v)) {
+            strncpy(gConfig, v, sizeof(gConfig) - 1); gConfig[sizeof(gConfig) - 1] = 0;
+            centen_save_settings();
+            send_config();
+            centen_debug_printf("[CMD] cfg %s\r\n", gConfig);
+        } else {
+            centen_debug_printf("[CMD] badwin %s\r\n", v);
+        }
+    } else if (strcmp(c, "gpstm") == 0) {
+        if (parse_uint(v, 0, 120, &gGpstmMin)) {
+            if (!gGpstmMin) gGpstmMin = 30;
+            gGpstmActive = 1; gGpstmTick = millis();
+        }
+    } else if (strcmp(c, "lorasw") == 0) {
+        uint32_t on = 0;
+        if (parse_uint(v, 0, 1, &on)) {
+            if (on && !in_lora_window()) {
+                centen_debug_printf("[CMD] lorasw no\r\n");
+            } else {
+                gLoraSw = (uint8_t)on;
+                if (on) centenRadioWake(); else centenRadioSleep();
+                centen_debug_printf("[CMD] rf %s\r\n", on ? "on" : "off");
+            }
+        }
+    } else if (strcmp(c, "txpower") == 0) {
+        uint32_t p = 0;
+        if (parse_uint(v, 1, max_tx_power(), &p)) {
+            gPower = (uint8_t)p;
+            gPowerDirty = 1;
+            centen_save_settings();
+            centen_debug_printf("[CMD] txp %u\r\n", (unsigned int)p);
+        }
+    } else if (strcmp(c, "readinfo") == 0) {
+        send_readinfo();
+    } else if (strcmp(c, "debug") == 0) {
+        uint32_t d = 0;
+        if (parse_uint(v, 0, 2, &d)) {
+            if (d == 2) soft_reset_dtu(CENTEN_RST_REASON_DTU_CMD);
+            else centen_debug_printf("[CMD] debug %lu\r\n", (unsigned long)d);
+        }
+    } else if (strcmp(c, "realyname") == 0) {
+        char *eq = strchr(v, '=');
+        if (eq && eq != v && eq[1]) {
+            *eq = 0;
+            centen_debug_printf("[CMD] rn %s=%s\r\n", v, eq + 1);
+            cache_pending(v, "realyname", eq + 1, cmd->timeMin);
+        } else {
+            centen_debug_printf("[CMD] realyname bad\r\n");
+        }
+    } else {
+        centen_debug_printf("[CMD] ? %s\r\n", c);
+    }
+}
+
+static void process_command_frame(char *buf) {
+    CentenCommand cmd;
+    if (!parse_command(buf, &cmd)) {
+        centen_debug_printf("[CMD] bad cmd\r\n");
+        return;
+    }
+    centen_debug_printf("[DBG CMD] %s\r\n", buf);
+    if (strcmp(cmd.deviceId, gName) != 0 && strcmp(cmd.cmd, "bindDeviceId") != 0) {
+        cache_pending(cmd.deviceId, cmd.cmd, cmd.value, cmd.timeMin);
+        return;
+    }
+    execute_command(&cmd);
+}
+
+/* ------------------------------ DTU in -------------------------------- */
+
+static void process_dtu_frame(char *buf) {
+    centen_debug_printf("[DTU RX] %s\r\n", buf);
+    if (buf[0] == '{') { process_command_frame(buf); return; }
+    bool handled = false;
+    if (strncmp(buf, "PING", 4) == 0) {
+        uint32_t w = 0;
+        bool valid = parse_uint(buf + 4, 60, 86400, &w);
+        if (valid) gPingWinMs = w * 1000UL;
+        gPingGot = 1;
+        gLastPingTick = millis();
+        gPingGraceStart = millis();
+        gNetTimeFailCount = 0;
+        centen_debug_printf("[DTU PING] w=%lu%s\r\n", (unsigned long)(gPingWinMs / 1000UL),
+                            valid ? "" : " (def)");
+        handled = true;
+    }
+    char *p = strstr(buf, "config,csq,ok,");
+    if (p) {
+        int csq = -1;
+        if (sscanf(p, "config,csq,ok,%d", &csq) == 1 &&
+            ((csq >= 0 && csq <= 31) || csq == 99)) {
+            gCsq = csq;
+            gQueryPending = 0;
+            gQueryTick = millis();
+            gQueryAnswered = 1;
+            gNetTimeFailCount = 0;
+        }
+        handled = true;
+    }
+    p = strstr(buf, "config,nettime,ok,");
+    if (p) {
+        int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0, ms = 0;
+        uint32_t ts = 0;
+        if (sscanf(p, "config,nettime,ok,%d,%d,%d,%d,%d,%d,%d", &y, &mo, &d, &h, &mi, &s, &ms) >= 6 &&
+            centen_datetime_utc(y, mo, d, h, mi, s, &ts)) {
+            apply_nettime(ts);
+            gQueryPending = 0;
+            gQueryStage = 2;
+            gQueryTick = millis();
+            gQueryAnswered = 1;
+            gNetTimeFailCount = 0;
+            gSyncReportPending = 1;
+            gSyncReportDue = millis() + 10000UL;
+            centen_debug_printf("[DTU TIME] %lu\r\n", (unsigned long)gNetTime);
+        }
+        handled = true;
+    }
+    p = strstr(buf, "config,iccid,ok,");
+    if (p) {
+        char tmp[24] = "";
+        if (sscanf(p, "config,iccid,ok,%23s", tmp) == 1 && tmp[0]) {
+            strncpy(gIccid, tmp, sizeof(gIccid) - 1); gIccid[sizeof(gIccid) - 1] = 0;
+            gQueryPending = 0; gQueryStage = 3; gQueryTick = millis();
+        }
+        handled = true;
+    }
+    p = strstr(buf, "config,imsi,ok,");
+    if (p) {
+        char tmp[24] = "";
+        if (sscanf(p, "config,imsi,ok,%23s", tmp) == 1 && tmp[0]) {
+            strncpy(gImsi, tmp, sizeof(gImsi) - 1); gImsi[sizeof(gImsi) - 1] = 0;
+            gQueryPending = 0; gQueryStage = 3; gQueryTick = millis();
+        }
+        handled = true;
+    }
+    if (!handled && !strstr(buf, "config,get,")) process_command_frame(buf);
+}
+
+void centen_feed_dtu(uint8_t b) {
+    gDtuLastByte = millis();
+    if (frame_feed(&gDtuFrame, b)) process_dtu_frame(gDtuFrame.data);
+}
+
+void centen_feed_debug(uint8_t b) {
+    if (frame_feed(&gDbgFrame, b)) {
+        centen_debug_printf("[DBG RX] %s\r\n", gDbgFrame.data);
+        process_command_frame(gDbgFrame.data);
+    }
+}
+
+/* ------------------------------- lifecycle ----------------------------- */
+
+static uint32_t next_dtu_window_start(void) {
+    uint8_t s = 0, e = 0;
+    if (!index_window(config_code(gConfig, 1), &s, &e)) return centen_now_sec() + 60UL;
+    uint32_t now = centen_now_sec();
+    uint32_t hour = (now % 86400UL) / 3600UL;
+    uint32_t today0 = now - hour * 3600UL;
+    if (hour < s) return today0 + (uint32_t)s * 3600UL;
+    return today0 + 86400UL + (uint32_t)s * 3600UL;
+}
+
+static void service_windows(void) {
+    uint32_t now = millis();
+    if (now - gLastSecCheck < 1000UL) return;
+    gLastSecCheck = now;
+    bool lora = in_lora_window();
+    bool dtu = in_dtu_window();
+    if (lora != gPrevLoraWin) {
+        gPrevLoraWin = lora;
+        centenRadioWake();
+    }
+    gPrevDtuWin = dtu;
+    if (!gRadioTxActive) gLastHealthy = now;
+
+#if CENTEN_ENABLE_DEEP_SLEEP
+    if (now - gBootMs > BOOT_GRACE_MS && gTimeValid && !lora && !dtu &&
+        gDtuQueueHead == gDtuQueueTail && !gRadioTxActive && !gQueryStage) {
+        centenRadioSleep();
+        uint32_t start = next_dtu_window_start();
+        uint32_t wake = (start > 60UL) ? (start - 60UL) : centen_now_sec() + 5UL;
+        uint64_t us = wake > centen_now_sec() ?
+                      (uint64_t)(wake - centen_now_sec()) * 1000000ULL : 5000000ULL;
+        esp_sleep_enable_timer_wakeup(us);
+        esp_deep_sleep_start();
+    }
+#endif
+}
+
+void centen_init(HardwareSerial *dtu) {
+    gDtu = dtu;
+    gBootMs = millis();
+    load_settings();
+    esp_task_wdt_config_t wdtCfg;
+    wdtCfg.timeout_ms = 10000;
+    wdtCfg.idle_core_mask = 0;
+    wdtCfg.trigger_panic = true;
+    esp_task_wdt_init(&wdtCfg);
+    esp_task_wdt_add(NULL);
+    centen_debug_printf("[BOOT] %s cfg=%s p=%u\r\n", gName, gConfig, gPower);
+}
+
+void centen_loop(void) {
+    esp_task_wdt_reset();
+    if (gDtu) {
+        while (gDtu->available()) {
+            centen_feed_dtu((uint8_t)gDtu->read());
+            yield();
+        }
+    }
+    while (Serial.available()) {
+        centen_feed_debug((uint8_t)Serial.read());
+        yield();
+    }
+    if (gDtuFrame.len && millis() - gDtuLastByte > 500UL && frame_feed(&gDtuFrame, '\n'))
+        process_dtu_frame(gDtuFrame.data);
+    service_dtu_queries();
+    service_ping_watchdog();
+    service_sync_report();
+    service_pending_cleanup();
+    service_dtu_queue();
+    if (gPowerDirty && !gRadioTxActive) {
+        centenRadioSetPower(gPower);
+        gPowerDirty = 0;
+    }
+    service_replies();
+    service_windows();
+    if (gRadioTxActive && millis() - gRadioTxTick > 3000UL) centen_on_lora_tx_timeout();
+}
