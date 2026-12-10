@@ -2113,6 +2113,49 @@ static void parseDtuCommand(char *buf) {
   }
 }
 
+/* USART1 (USB-TTL from the Pi) command path.
+ * The Pi sends the inner command JSON directly, e.g.
+ *   {"cmd":"relayreboot","value":1,"time":0}
+ * while DTU frames wrap it in a "cominfo" string. Normalise both forms here
+ * and feed the existing DTU command executor, so behaviour stays identical. */
+static void processDebugCommandFrame(char *pBuf) {
+  static char inner[CENTEN_FRAME_SIZE];
+  static char escaped[CENTEN_FRAME_SIZE * 2u];
+  static char wrapped[CENTEN_FRAME_SIZE * 2u + 32u];
+  const char *src = pBuf;
+  int n;
+
+  printf("[DBG CMD] %s\r\n", pBuf);
+  if (src[0] != '{') return;
+
+  /* Already a platform-wrapped frame: execute as-is. */
+  if (strstr(src, "\"cominfo\"")) {
+    parseDtuCommand(pBuf);
+    return;
+  }
+
+  /* Direct inner JSON: inject this relay's name as deviceId when omitted,
+   * then wrap into the DTU outer frame expected by parseDtuCommand(). */
+  if (strstr(src, "\"deviceId\""))
+    n = snprintf(inner, sizeof(inner), "%s", src);
+  else
+    n = snprintf(inner, sizeof(inner), "{\"deviceId\":\"%s\",%s", deviceName, src + 1);
+  if (n < 0 || (size_t)n >= sizeof(inner)) {
+    printf("[DBG CMD] long\r\n");
+    return;
+  }
+  if (centen_json_escape(inner, escaped, sizeof(escaped)) < 0) {
+    printf("[DBG CMD] esc fail\r\n");
+    return;
+  }
+  n = snprintf(wrapped, sizeof(wrapped), "{\"cominfo\":\"%s\"}", escaped);
+  if (n < 0 || (size_t)n >= sizeof(wrapped)) {
+    printf("[DBG CMD] wrap fail\r\n");
+    return;
+  }
+  parseDtuCommand(wrapped);
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -2507,6 +2550,7 @@ int main(void) {
   /* �?Flash 加载配置 */
   loadConfigFromFlash();
   loadNameFromFlash();   /* override default if a bindDeviceId was saved */
+  centen_debug_set_cmd_handler(processDebugCommandFrame); /* Pi USB-TTL commands */
 
   /* RTC 备份域启动（休眠调度 + 跨复位时间恢复）；曾同步过则软件时钟立即
    * 从 RTC 恢复，避免复位后按 1970 基准误判工作窗 */

@@ -13,7 +13,7 @@ import re as _re
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QColor, QTextCursor
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QComboBox,
     QPlainTextEdit, QLineEdit, QCheckBox, QFrame, QGraphicsDropShadowEffect, QDialog
 )
 
@@ -106,6 +106,7 @@ class SerialPage(QWidget):
         self._name_scan_buf = bytearray()
         self._relay_name = None
         self._lorasw_val = 0       # 快捷指令「开关LORA」下一次发送值
+        self._debug_val = 0        # 快捷指令「开关Debug」下一次发送值
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 8)
@@ -386,34 +387,58 @@ class SerialPage(QWidget):
             self.disconnect_port()
 
     def _open_quick_panel(self):
-        """快捷指令小面板：重启中继 / 开关LORA，点击后只填入发送输入框，不自动发送。"""
+        """九宫格快捷指令：点击后只填入发送输入框，不自动发送。"""
         dlg = QDialog(self)
         dlg.setWindowTitle('快捷指令')
-        dlg.setFixedSize(260, 150)
-        v = QVBoxLayout(dlg)
-        v.setContentsMargins(18, 16, 18, 16)
-        v.setSpacing(10)
+        dlg.setFixedSize(600, 250)
+        outer = QVBoxLayout(dlg)
+        outer.setContentsMargins(16, 14, 16, 16)
+        outer.setSpacing(10)
 
-        def add_item(text, handler):
+        head = QLabel('快捷指令')
+        head.setFont(theme.font(14, True))
+        head.setStyleSheet(f'color:{theme.TEXT_MAIN};')
+        outer.addWidget(head)
+
+        grid = QGridLayout()
+        grid.setSpacing(8)
+
+        def add_item(row, col, text, handler):
             b = QPushButton(text)
-            b.setFixedHeight(40)
+            b.setFixedHeight(44)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(
                 'QPushButton{background:#f5f5f5;color:#333333;border:1px solid #e0e0e0;'
-                'border-radius:6px;font-size:13px;}'
+                'border-radius:6px;font-size:12px;}'
                 'QPushButton:hover{background:#e3f2fd;color:#1989fa;border-color:#1989fa;}'
                 'QPushButton:pressed{background:#d6eaff;}')
             b.clicked.connect(handler)
-            v.addWidget(b)
+            grid.addWidget(b, row, col)
 
-        add_item('🔄 重启中继', lambda: (self._quick_send('relayreboot', 1), dlg.accept()))
-        add_item('🔘 开关LORA', lambda: (self._quick_send_lora(), dlg.accept()))
+        add_item(0, 0, '🕒 工作时间', lambda: (self._quick_send('A', '30,0M,0M'), dlg.accept()))
+        add_item(0, 1, '📋 获取信息', lambda: (self._quick_send('readinfo', ''), dlg.accept()))
+        add_item(0, 2, '📡 发射功率', lambda: (self._quick_send('txpower', 20), dlg.accept()))
+        add_item(1, 0, '🔘 开关LORA(%d)' % self._lorasw_val,
+                 lambda: (self._quick_send_lora(), dlg.accept()))
+        add_item(1, 1, '🔄 重启中继', lambda: (self._quick_send('relayreboot', 1), dlg.accept()))
+        add_item(1, 2, '⚙ 配置下发', lambda: (self._quick_send('A', '30,0M,0M'), dlg.accept()))
+        add_item(2, 0, '📇 绑定IMU卡', lambda: (self._quick_send('bindDeviceId', 'TODO'), dlg.accept()))
+        add_item(2, 1, '✏ 修改设备名', lambda: (self._quick_send('realyname', 'old=new'), dlg.accept()))
+        add_item(2, 2, '🐞 开关Debug(%d)' % self._debug_val,
+                 lambda: (self._quick_send_debug(), dlg.accept()))
+
+        outer.addLayout(grid)
         dlg.exec()
 
     def _quick_send_lora(self):
         val = self._lorasw_val
         self._lorasw_val = 1 if val == 0 else 0
         self._quick_send('lorasw', val)
+
+    def _quick_send_debug(self):
+        val = self._debug_val
+        self._debug_val = 1 if val == 0 else 0
+        self._quick_send('debug', val)
 
     def _quick_send(self, cmd, value):
         text = _json.dumps({'cmd': cmd, 'value': value, 'time': 0}, ensure_ascii=False)

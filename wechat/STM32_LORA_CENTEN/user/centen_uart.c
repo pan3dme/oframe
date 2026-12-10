@@ -1,5 +1,6 @@
 #include "centen_uart.h"
 #include <stdio.h>
+#include <string.h>
 
 CentenRxRing centenDtuRing;
 volatile uint32_t centenDtuLastRxTick;
@@ -9,7 +10,7 @@ static uint8_t receiveByte;
 
 /* USART1 debug port: RX bytes are queued in ISR, printed from the main loop.
  * printf() itself uses USART1 TX, so it must never be called from the IRQ. */
-#define DEBUG_RX_RING_SIZE 64u
+#define DEBUG_RX_RING_SIZE 256u
 static uint8_t  debugReceiveByte;
 static volatile uint8_t  debugRxRing[DEBUG_RX_RING_SIZE];
 static volatile uint16_t debugRxHead, debugRxTail;
@@ -18,6 +19,17 @@ static uint8_t  debugLine[DEBUG_RX_RING_SIZE + 1u];
 static uint16_t debugLineLen;
 static uint32_t debugFlushTick;
 static uint8_t  debugLastCr;
+
+/* USART1 command framing: JSON frames from the Pi are longer than a debug line,
+ * so use an independent CentenFramer instead of the 64-byte echo buffer. */
+static CentenFramer debugFrame;
+static void (*debugCmdHandler)(char *) = 0;
+
+void centen_debug_set_cmd_handler(void (*handler)(char *frame))
+{
+    debugCmdHandler = handler;
+    memset(&debugFrame, 0, sizeof(debugFrame));
+}
 
 void centen_dtu_receive_start(UART_HandleTypeDef *uart)
 {
@@ -77,6 +89,11 @@ void service_debug_uart_input(void)
     while (debugRxTail != debugRxHead) {
         b = debugRxRing[debugRxTail];
         debugRxTail = (uint16_t)((debugRxTail + 1u) % DEBUG_RX_RING_SIZE);
+
+        /* Feed the command framer first; a complete JSON frame is dispatched
+         * to the main-loop handler (never from the UART IRQ). */
+        if (centen_frame_feed(&debugFrame, b) && debugCmdHandler)
+            debugCmdHandler(debugFrame.data);
 
         /* Treat CRLF as one terminator. */
         if (debugLastCr && b == '\n') {
