@@ -44,8 +44,8 @@ page {
 .btn-stop-sync { background: #e74c3c; }
 
 .btn-disabled {
-  background: #ccc !important;
-  color: #999 !important;
+  background: #c8ccd2;
+  color: #fff;
 }
 
 /* 设备信息卡片 */
@@ -148,7 +148,7 @@ page {
 
 .cmd-input {
   width: 100%;
-  min-height: 120rpx;
+  height: 132rpx; /* 固定约两行高度，长指令可在框内滚动 */
   padding: 18rpx 24rpx;
   font-size: 26rpx;
   color: #333;
@@ -295,11 +295,11 @@ page {
 /* ========== 接收数据列表（flex:1 撑满底部） ========== */
 .recv-panel {
   flex: 1;
-  margin: 0 24rpx 12rpx;
+  margin: 0 0 12rpx;
   background: #fff;
-  border-radius: 14rpx;
+  border-radius: 0;
   overflow: hidden;
-  box-shadow: 0 2rpx 10rpx rgba(0,0,0,0.05);
+  border-top: 1rpx solid #f0f0f0;
   display: flex;
   flex-direction: column;
   min-height: 200rpx;
@@ -320,35 +320,38 @@ page {
 
 .recv-label {
   font-size: 28rpx;
-  font-weight: bold;
-  color: #333;
+  font-weight: 600;
+  color: #555;
 }
 
 .recv-count {
   margin-left: auto;
-  font-size: 26rpx;
+  font-size: 24rpx;
   color: #999;
   flex-shrink: 0;
 }
 
-/* 列表筛选栏：全部 / 定位 / 对时 */
+/* 列表筛选栏：全部 / 定位 / 对时（对齐云端记录筛选按钮） */
 .filter-bar {
   flex-shrink: 0;
   display: flex;
-  gap: 16rpx;
+  gap: 10rpx;
   padding: 12rpx 24rpx;
   border-bottom: 1rpx solid #f0f0f0;
 }
 .filter-btn {
-  font-size: 24rpx;
-  padding: 8rpx 24rpx;
-  border-radius: 24rpx;
-  color: #666;
-  background: #f2f3f5;
+  font-size: 22rpx;
+  padding: 4rpx 14rpx;
+  border-radius: 20rpx;
+  border: 1rpx solid #ddd;
+  color: #999;
+  background: #fff;
+  white-space: nowrap;
 }
 .filter-on {
   color: #fff;
   background: #1989fa;
+  border-color: #1989fa;
 }
 
 .recv-scroll {
@@ -364,72 +367,80 @@ page {
   padding-bottom: 100rpx;
 }
 
-/* ========== 结构化记录列表（参考设备详情样式） ========== */
+/* ========== 结构化记录列表（数值完全对齐 pages/cloud-records） ========== */
 .rec-item {
-  padding: 18rpx 24rpx;
-  border-bottom: 1rpx solid rgba(0, 0, 0, 0.05);
-  font-size: 28rpx;
+  padding: 20rpx 24rpx;
+  font-size: 32rpx;
+  border-bottom: 1rpx solid rgba(0, 0, 0, 0.04);
   line-height: 1.6;
 }
 .rec-item:last-child { border-bottom: none; }
 
+/* 第一行：时间 | 设备名(别名) */
 .rec-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  margin-bottom: 6rpx;
+  padding: 6rpx 0 0;
 }
 .rec-time {
-  font-size: 26rpx;
+  flex: 1;
+  font-size: 28rpx;
+  color: #555;
+  font-weight: 500;
+}
+.rec-pipe {
+  font-size: 28rpx;
   color: #888;
-  margin-right: 12rpx;
+  margin: 0 10rpx;
 }
-.rec-type {
-  font-size: 22rpx;
-  padding: 2rpx 10rpx;
-  border-radius: 6rpx;
-  color: #fff;
-  margin-right: 12rpx;
-  flex-shrink: 0;
-}
-.rt-gps { background: #1976d2; }
-.rt-time { background: #fb8c00; }
-.rt-set { background: #607d8b; }
-.rt-info { background: #8e24aa; }
-.rt-other { background: #999; }
 .rec-device {
   font-size: 30rpx;
   font-weight: bold;
 }
+.rec-alias {
+  font-size: 24rpx;
+  font-weight: normal;
+  color: #000;
+}
 
+/* 第二行：[类型标签] LORA数据 */
 .rec-body {
   display: flex;
-  align-items: flex-start;
-  padding: 4rpx 0;
+  align-items: center;
+  padding: 6rpx 0;
 }
 .rec-tag {
   font-size: 22rpx;
   padding: 2rpx 10rpx;
   border-radius: 6rpx;
   color: #fff;
-  margin-right: 12rpx;
+  margin-right: 10rpx;
   flex-shrink: 0;
+  line-height: 1.6;
 }
+.rt-gps { background: #1976d2; }
+.rt-time { background: #ff9500; }
+.rt-set { background: #607d8b; }
+.rt-info { background: #8e24aa; }
+.rt-other { background: #999; }
 .rec-value {
   flex: 1;
-  font-size: 30rpx;
+  font-size: 32rpx;
+  color: #1565c0;
   word-break: break-all;
-  font-family: 'Courier New', monospace;
 }
 
+/* 第三行：RSSI / SNR 分列两端 */
 .rec-signal {
   display: flex;
   justify-content: space-between;
-  padding-top: 4rpx;
+  padding: 4rpx 0 6rpx;
 }
 .rec-rssi, .rec-snr {
   font-size: 24rpx;
-  color: #888;
+  color: #333;
+  flex-shrink: 0;
 }
 
 .raw-empty {
@@ -461,36 +472,44 @@ page {
   line-height: 1.4;
 }
 
-/* ========== 终端模式：黑底白字 ========== */
+/* ========== 终端模式：白底黑字 ========== */
 .recv-panel.recv-terminal {
-  background: #000;
-  box-shadow: 0 2rpx 10rpx rgba(0,0,0,0.25);
+  background: #fff;
+  box-shadow: 0 2rpx 10rpx rgba(0,0,0,0.06);
 }
 .recv-terminal .recv-header {
-  border-bottom-color: #222;
-}
-.recv-terminal .recv-icon,
-.recv-terminal .recv-label {
-  color: #d0d0d0;
-}
-.recv-terminal .recv-count {
-  color: #888;
+  border-bottom-color: #f0f0f0;
 }
 .recv-terminal .mode-switch {
-  border-color: #444;
-  background: #111;
+  border-color: #d0d0d0;
+  background: #fff;
 }
 .recv-terminal .mode-icon {
-  color: #4fc3f7;
+  color: #1989fa;
 }
 .recv-terminal .mode-label {
-  color: #ddd;
+  color: #555;
+}
+/* 终端模式：显示时间开关按钮 */
+.term-time-toggle {
+  font-size: 22rpx;
+  padding: 6rpx 16rpx;
+  border-radius: 20rpx;
+  color: #999;
+  background: #f5f5f5;
+  border: 1rpx solid #e0e0e0;
+  flex-shrink: 0;
+}
+.term-time-toggle.tt-on {
+  color: #1989fa;
+  background: #eaf3ff;
+  border-color: #b9d9fb;
 }
 
 .term-scroll {
   flex: 1;
   min-height: 0;
-  background: #000;
+  background: #fff;
 }
 .term-wrap {
   padding: 12rpx 16rpx 60rpx;
@@ -505,22 +524,24 @@ page {
 }
 .term-time {
   flex-shrink: 0;
-  font-size: 22rpx;
-  color: #5a9c6d;
+  font-size: 24rpx;
+  color: #6f9c80;
   font-family: 'Courier New', monospace;
+  font-weight: 600;
   margin-right: 12rpx;
 }
 .term-text {
   flex: 1;
-  font-size: 24rpx;
-  color: #e0e0e0;
+  font-size: 28rpx;
+  color: #111;
   font-family: 'Courier New', monospace;
+  font-weight: bold;
   word-break: break-all;
   white-space: pre-wrap;
 }
 .term-empty {
   padding: 40rpx 8rpx;
-  font-size: 24rpx;
-  color: #555;
+  font-size: 26rpx;
+  color: #aaa;
   font-family: 'Courier New', monospace;
 }

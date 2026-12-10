@@ -21,6 +21,8 @@ Page({
     // 原始文本行（终端模式用，最早在前、最新在后）+ 自动滚动定位
     terminalLines: [],
     terminalScrollTo: '',
+    // 终端模式：是否显示行首时间
+    termShowTime: true,
     // 发送指令弹窗
     showCmdModal: false,
     cmdMode: '',
@@ -34,10 +36,14 @@ Page({
   _scanTimer: null,       // 扫描超时定时器
   _lastCmdRaw: null,      // 上次指令设备列表引用（用于重置选中项）
 
+  _deviceRenameMap: {},   // deviceId -> 云端别名（用于记录列表显示 设备(别名)）
+
   // ========== 页面生命周期 ==========
   onLoad() {
     // 初始化全局蓝牙管理（幂等，只注册一次数据接收回调）
     bleManager.init()
+    // 加载云端设备别名表（deviceId -> rename），用于列表显示 设备(别名)
+    this._loadRenameMap()
     // 显示模式默认列表（每次进入都从列表开始，不恢复上次终端模式）
     // 开发工具不支持蓝牙，跳过自动连接避免 timeout
     const sysInfo = wx.getSystemInfoSync()
@@ -187,14 +193,10 @@ Page({
       timeText = this._fmtTime(ts, true)
     }
 
-    // 设备显示名：lorainfo 第2段（目标设备），没有则用 upDateDevice
-    const showDevice = deviceId || upDateDevice || '-'
-
-    // 定位/跟踪的第3段是坐标，去掉便于显示；对时第3段是时间戳
-    let valueText = lorainfo
-    if (filterKey === 'gps' && dataSeg) {
-      // 坐标单独在 loraValue 展示，lorainfo 整串仍保留在 valueText
-    }
+    // 设备显示名：与云端记录一致，显示上传设备 upDateDevice（转发该条数据的 DTU），
+    // 没有则回退 lorainfo 第2段。括号内为云端设备表的 rename 别名。
+    const showDevice = upDateDevice || deviceId || '-'
+    const alias = (this._deviceRenameMap && this._deviceRenameMap[showDevice]) || ''
 
     return {
       _key: row._key,
@@ -204,12 +206,14 @@ Page({
       typeId,
       timeText,
       device: showDevice,
+      alias,
       deviceColor: this._deviceColor(showDevice),
       loraValue: lorainfo || text,
-      valueColor: filterKey === 'gps' ? '#1565c0' : (filterKey === 'time' ? '#2e7d32' : '#333'),
+      valueColor: filterKey === 'gps' ? '#1565c0' : (filterKey === 'time' ? '#1565c0' : '#333'),
       rssi,
       snr,
-      bgColor: this._recordPastel(lorainfo || text)
+      // 背景与云端记录一致：按上传设备名生成固定淡色（同设备同色）
+      bgColor: this._devicePastel(showDevice)
     }
   },
 
@@ -228,26 +232,46 @@ Page({
     })
   },
 
-  // 每条记录柔和浅色背景（按内容哈希，同一条颜色稳定）
-  _recordPastel(msg) {
-    const key = msg || ''
-    let h = 0
-    for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) % 360
-    const s = 35 + (h % 15)
-    const l = 86 + (h % 10)
-    return `hsl(${h}, ${s}%, ${l}%)`
+  // 加载云端设备别名表（deviceId -> rename），用于记录列表显示 设备(别名)
+  _loadRenameMap() {
+    dataCache.getDeviceList((cacheData) => {
+      const list = (cacheData && cacheData.recordList) ? cacheData.recordList : []
+      const map = {}
+      list.forEach(v => { if (v.deviceId) map[v.deviceId] = v.rename || '' })
+      if (JSON.stringify(map) !== JSON.stringify(this._deviceRenameMap)) {
+        this._deviceRenameMap = map
+        // 别名变化后刷新已解析记录（重算 alias）
+        if (this.data.recordList.length) this._syncFromManager()
+      }
+    }, false)
   },
 
   // 设备名稳定颜色
   _deviceColor(deviceName) {
     if (!deviceName || deviceName === '-') return '#999'
-    const colors = [
-      '#1E88E5', '#43A047', '#FB8C00', '#8E24AA', '#00ACC1',
-      '#E53935', '#D81B60', '#5E35B1', '#2E7D32', '#C0CA33'
+    // 与云端记录页完全一致的调色板与哈希，保证同一设备两页同色
+    const vividColors = [
+      '#E53935', '#1E88E5', '#43A047', '#FB8C00', '#8E24AA',
+      '#00ACC1', '#F4511E', '#D81B60', '#5E35B1', '#039BE5',
+      '#2E7D32', '#C0CA33',
     ]
     let idx = 0
-    for (let i = 0; i < deviceName.length; i++) idx = (idx * 31 + deviceName.charCodeAt(i)) % colors.length
-    return colors[idx]
+    for (let i = 0; i < deviceName.length; i++) {
+      idx = (idx * 31 + deviceName.charCodeAt(i)) % vividColors.length
+    }
+    return vividColors[idx]
+  },
+
+  // 按设备名生成稳定浅色背景：与云端记录、设备详情完全一致
+  _devicePastel(deviceName) {
+    if (!deviceName || deviceName === '-') return 'hsl(0, 0%, 95%)'
+    let h = 0
+    for (let i = 0; i < deviceName.length; i++) {
+      h = (h * 31 + deviceName.charCodeAt(i)) % 360
+    }
+    const s = 35 + (h % 15)
+    const l = 86 + (h % 10)
+    return `hsl(${h}, ${s}%, ${l}%)`
   },
 
   // 毫秒时间戳 → HH:mm:ss（终端行首短标记）
@@ -270,6 +294,11 @@ Page({
   onToggleDisplayMode() {
     const mode = this.data.displayMode === 'list' ? 'terminal' : 'list'
     this.setData({ displayMode: mode })
+  },
+
+  // 终端模式：切换是否显示行首时间
+  onToggleTermTime() {
+    this.setData({ termShowTime: !this.data.termShowTime })
   },
 
   // ========== 扫描与连接 ==========

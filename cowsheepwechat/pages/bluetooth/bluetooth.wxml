@@ -85,6 +85,7 @@
         <text class="mode-icon">{{displayMode === 'list' ? '☰' : '▤'}}</text>
         <text class="mode-label">{{displayMode === 'list' ? '列表' : '终端'}}</text>
       </view>
+      <view wx:if="{{displayMode === 'terminal'}}" class="term-time-toggle {{termShowTime ? 'tt-on' : ''}}" bindtap="onToggleTermTime">🕐时间</view>
       <text class="recv-count">{{displayMode === 'list' ? filteredList.length : terminalLines.length}} 条</text>
     </view>
     <!-- 列表模式：全部 / 定位 / 对时 筛选 -->
@@ -100,8 +101,9 @@
         <view class="rec-item" wx:for="{{filteredList}}" wx:key="_key" style="background-color:{{item.bgColor}}">
           <view class="rec-head">
             <text class="rec-time">{{item.timeText}}</text>
-            <text class="rec-type {{item.typeCls}}">{{item.typeLabel}}</text>
+            <text class="rec-pipe">|</text>
             <text class="rec-device" style="color:{{item.deviceColor}}">{{item.device}}</text>
+            <text class="rec-alias" wx:if="{{item.alias}}">({{item.alias}})</text>
           </view>
           <view class="rec-body">
             <text class="rec-tag {{item.typeCls}}">{{item.typeLabel}}</text>
@@ -120,7 +122,7 @@
     <scroll-view wx:else class="term-scroll" scroll-y scroll-into-view="{{terminalScrollTo}}">
       <view class="term-wrap">
         <view class="term-line" wx:for="{{terminalLines}}" wx:key="_key" id="line-{{index}}">
-          <text class="term-time">{{item.timeText}}</text><text class="term-text">{{item.text}}</text>
+          <text class="term-time" wx:if="{{termShowTime}}">{{item.timeText}}</text><text class="term-text">{{item.text}}</text>
         </view>
         <view class="term-empty" wx:if="{{terminalLines.length === 0}}">等待接收数据...</view>
       </view>

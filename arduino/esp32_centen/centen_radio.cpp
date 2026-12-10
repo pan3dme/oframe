@@ -12,7 +12,6 @@ static void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr) 
 }
 
 static void OnRxTimeout(void) {
-    centen_debug_printf("[RF] rx timeout\r\n");
     if (centen_lora_enabled()) Radio.Rx(0);
 }
 
