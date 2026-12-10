@@ -2546,6 +2546,7 @@ int main(void) {
   while (1) {
     wdg_feed();   /* 主循环喂狗：任意单圈卡死超 10s 即咬狗复位 */
     serviceUartRecovery();
+    service_debug_uart_input();  /* 打印 USB 串口(USART1)收到的数据 */
     processDtuInput();
     serviceRadio();
     getCurrentTimestamp();
@@ -2830,7 +2831,8 @@ static void MX_USART1_UART_Init(void) {
     Error_Handler();
   }
   /* USER CODE BEGIN USART1_Init 2 */
-
+  /* 调试串口(USART1)接收：从 USB 串口发来的字节在中断里入队，主循环打印 */
+  debug_uart_receive_start(&huart1);
   /* USER CODE END USART1_Init 2 */
 }
 
@@ -2970,6 +2972,10 @@ static void MX_NVIC_Init(void) {
   /* USART3 中断用于 DTU 数据接收 */
   HAL_NVIC_SetPriority(USART3_IRQn, 1, 0);
   HAL_NVIC_EnableIRQ(USART3_IRQn);
+
+  /* USART1 中断用于调试串口接收回显（优先级低于 DTU） */
+  HAL_NVIC_SetPriority(USART1_IRQn, 2, 0);
+  HAL_NVIC_EnableIRQ(USART1_IRQn);
 }
 
 /* USER CODE BEGIN 4 */

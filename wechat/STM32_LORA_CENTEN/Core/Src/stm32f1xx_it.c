@@ -60,6 +60,7 @@
  * 故该句柄声明一并删除 */
 
 extern UART_HandleTypeDef huart3;
+extern UART_HandleTypeDef huart1;
 /* USER CODE BEGIN EV */
 
 /* USER CODE END EV */
@@ -246,6 +247,11 @@ void EXTI2_IRQHandler(void)
  * 故该中断线无来源，删除安全 */
 
 /* USER CODE BEGIN 1 */
+
+void USART1_IRQHandler(void)
+{
+  HAL_UART_IRQHandler(&huart1);
+}
 
 void USART3_IRQHandler(void)
 {

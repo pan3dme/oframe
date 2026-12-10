@@ -7,12 +7,13 @@
 """
 
 import datetime
+import json as _json
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QColor, QTextCursor
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
-    QPlainTextEdit, QLineEdit, QCheckBox, QFrame, QGraphicsDropShadowEffect
+    QPlainTextEdit, QLineEdit, QCheckBox, QFrame, QGraphicsDropShadowEffect, QDialog
 )
 
 from crowui import theme
@@ -89,6 +90,7 @@ class SerialPage(QWidget):
         self._serial = None
         self._reader = None
         self._rx_buf = bytearray()
+        self._lorasw_val = 0       # 快捷指令「开关LORA」下一次发送值
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 8)
@@ -183,6 +185,15 @@ class SerialPage(QWidget):
         self.append_cr_check.setChecked(True)
         sv.addWidget(self.append_cr_check)
 
+        self.quick_btn = QPushButton('⚡ 快捷指令')
+        self.quick_btn.setMinimumWidth(96)
+        self.quick_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.quick_btn.setStyleSheet(
+            'QPushButton{background:#f0f7ff;color:#1989fa;border:1px solid #b3d9ff;'
+            'border-radius:7px;font-size:12px;font-weight:bold;padding:6px 10px;min-height:34px;}'
+            'QPushButton:pressed{background:#d6eaff;}')
+        sv.addWidget(self.quick_btn)
+
         self.send_btn = QPushButton('发送')
         self.send_btn.setMinimumWidth(80)
         sv.addWidget(self.send_btn)
@@ -192,6 +203,7 @@ class SerialPage(QWidget):
         self.refresh_btn.clicked.connect(self.refresh_ports)
         self.connect_btn.clicked.connect(self.toggle_connect)
         self.clear_btn.clicked.connect(self.clear_output)
+        self.quick_btn.clicked.connect(self._open_quick_panel)
         self.send_btn.clicked.connect(self.send_text)
         self.send_input.returnPressed.connect(self.send_text)
 
@@ -323,6 +335,41 @@ class SerialPage(QWidget):
         self._log_line('[错误] 串口读取失败：%s' % msg)
         if self.connected:
             self.disconnect_port()
+
+    def _open_quick_panel(self):
+        """快捷指令小面板：重启中继 / 开关LORA，点击后只填入发送输入框，不自动发送。"""
+        dlg = QDialog(self)
+        dlg.setWindowTitle('快捷指令')
+        dlg.setFixedSize(260, 150)
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(18, 16, 18, 16)
+        v.setSpacing(10)
+
+        def add_item(text, handler):
+            b = QPushButton(text)
+            b.setFixedHeight(40)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setStyleSheet(
+                'QPushButton{background:#f5f5f5;color:#333333;border:1px solid #e0e0e0;'
+                'border-radius:6px;font-size:13px;}'
+                'QPushButton:hover{background:#e3f2fd;color:#1989fa;border-color:#1989fa;}'
+                'QPushButton:pressed{background:#d6eaff;}')
+            b.clicked.connect(handler)
+            v.addWidget(b)
+
+        add_item('🔄 重启中继', lambda: (self._quick_send('relayreboot', 1), dlg.accept()))
+        add_item('🔘 开关LORA', lambda: (self._quick_send_lora(), dlg.accept()))
+        dlg.exec()
+
+    def _quick_send_lora(self):
+        val = self._lorasw_val
+        self._lorasw_val = 1 if val == 0 else 0
+        self._quick_send('lorasw', val)
+
+    def _quick_send(self, cmd, value):
+        text = _json.dumps({'cmd': cmd, 'value': value, 'time': 0}, ensure_ascii=False)
+        self.send_input.setText(text)
+        self.send_input.setFocus()
 
     def send_text(self):
         text = self.send_input.text()

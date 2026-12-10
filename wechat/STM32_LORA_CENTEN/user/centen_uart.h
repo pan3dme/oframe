@@ -7,4 +7,6 @@ extern volatile uint32_t centenDtuLastRxTick;
 extern volatile uint8_t centenDtuRxRecover;
 extern volatile uint32_t centenDtuErrorEvents;
 void centen_dtu_receive_start(UART_HandleTypeDef *uart);
+void debug_uart_receive_start(UART_HandleTypeDef *uart);
+void service_debug_uart_input(void);
 #endif
