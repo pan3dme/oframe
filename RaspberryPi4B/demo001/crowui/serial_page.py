@@ -29,6 +29,10 @@ except Exception:          # 未装 pyserial 时页面仍可打开，只给出�
 
 BAUDRATES = [115200, 9600, 19200, 38400, 57600, 230400, 460800, 921600]
 
+# 断线/打开失败后：每秒重试一次，共 10 次（约 10 秒）
+RECONNECT_TIMES = 10
+RECONNECT_INTERVAL_MS = 1000
+
 # 中继名格式：1~15 位字母/数字/-/_（CENTEN centen_device_name_valid）
 _RELAY_NAME = r'[A-Za-z0-9_-]{1,15}'
 _RELAY_NAME_PATTERNS = (
@@ -361,19 +365,20 @@ class SerialPage(QWidget):
             self._close_serial()
             self._set_ui_disconnected()
 
-    # ---------------- 断线重连：接下来 3 秒重试 3 次 ----------------
+    # ---------------- 断线重连：接下来 10 秒重试 10 次 ----------------
     def _start_retry(self, reason):
         if not self._last_port:
             return
-        self._retry_left = 3
+        self._retry_left = RECONNECT_TIMES
         self._retry_done = 0
         self.status_label.setStyleSheet(
             'color:#F0A020;font-weight:bold;border:none;background:transparent;')
         self.status_label.setText('重连中')
         self.connect_btn.setText('取消重连')
-        self._log_line('[系统] %s，接下来 3 秒重试 3 次：%s @ %d'
-                       % (reason, self._last_port, self._last_baud))
-        self._retry_timer.start(1000)
+        self._log_line('[系统] %s，接下来 %d 秒重试 %d 次：%s @ %d'
+                       % (reason, RECONNECT_TIMES, RECONNECT_TIMES,
+                          self._last_port, self._last_baud))
+        self._retry_timer.start(RECONNECT_INTERVAL_MS)
 
     def _stop_retry(self):
         self._retry_timer.stop()
@@ -385,15 +390,16 @@ class SerialPage(QWidget):
             return
         self._retry_left -= 1
         self._retry_done += 1
-        self._log_line('[系统] 重连 %d/3：%s' % (self._retry_done, self._last_port))
+        self._log_line('[系统] 重连 %d/%d：%s'
+                       % (self._retry_done, RECONNECT_TIMES, self._last_port))
         if self._open_serial(self._last_port, self._last_baud):
             self._stop_retry()
         elif self._retry_left > 0:
-            self._retry_timer.start(1000)
+            self._retry_timer.start(RECONNECT_INTERVAL_MS)
         else:
             self._stop_retry()
             self._set_ui_disconnected()
-            self._log_line('[系统] 重连 3 次均失败，已停止')
+            self._log_line('[系统] 重连 %d 次均失败，已停止' % RECONNECT_TIMES)
 
     # ------------------------------------------------------------------
     def _scan_relay_name(self, chunk):
