@@ -2606,7 +2606,6 @@ int main(void) {
 
     /* USER CODE BEGIN 3 */
 
-    /* [调试] 每秒打印一�?STM32 实时时间 */
 
 
     /* 对时上报触发（事件驱动）：拿到 nettime 后，首条 PING 到达（DTU 已

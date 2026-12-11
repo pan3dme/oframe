@@ -1,5 +1,5 @@
 {
- "saved_at": "2026-12-08 17:54:37",
+ "saved_at": "2026-12-12 00:29:06",
  "relays": [
   "v3-105",
   "v3-106",
@@ -52,7 +52,7 @@
   },
   {
    "deviceId": "v3-10",
-   "rename": "满电",
+   "rename": "小灰黑羊",
    "lorastr": "",
    "link_cowsheep_id": "",
    "picurl": "https://cowsheep-resource.oss-cn-shanghai.aliyuncs.com/device/v3-10_1796519637048.jpg",
@@ -124,7 +124,7 @@
   },
   {
    "deviceId": "v3-11",
-   "rename": "满电",
+   "rename": "乌母羊",
    "lorastr": "",
    "link_cowsheep_id": "",
    "picurl": "https://cowsheep-resource.oss-cn-shanghai.aliyuncs.com/device/v3-11_1796641333936.jpg",

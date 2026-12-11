@@ -10,6 +10,8 @@ import datetime
 import json as _json
 import re as _re
 
+import sys
+
 from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QTextCursor
 from PyQt6.QtWidgets import (
@@ -249,9 +251,13 @@ class SerialPage(QWidget):
 
         self.refresh_ports()
         if serial is None:
+            if sys.platform.startswith('win'):
+                install_cmd = '.venv\\Scripts\\python.exe -m pip install pyserial'
+            else:
+                install_cmd = '.venv/bin/pip install pyserial'
             self.output.setPlainText(
-                '[系统] 未安装 pyserial。请在 Pi 执行：\n'
-                '  .venv/bin/pip install pyserial\n'
+                '[系统] 未安装 pyserial。请在本机项目目录执行：\n'
+                '  ' + install_cmd + '\n'
                 '然后重启程序。')
             self.connect_btn.setEnabled(False)
 
