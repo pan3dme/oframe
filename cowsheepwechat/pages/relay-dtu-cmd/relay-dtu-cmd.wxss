@@ -250,6 +250,35 @@ page {
   padding: 0 48rpx 36rpx;
 }
 
+/* action 指令弹框 */
+.action-input-row {
+  display: flex;
+  align-items: center;
+  padding: 24rpx 0;
+  border-bottom: 1rpx solid #f0f0f0;
+}
+.action-input-label {
+  font-size: 28rpx;
+  color: #333;
+  width: 100rpx;
+}
+.action-input {
+  flex: 1;
+  font-size: 30rpx;
+  color: #1989fa;
+  padding: 12rpx 20rpx;
+  background: #f0f7ff;
+  border: 2rpx solid #b3d9ff;
+  border-radius: 10rpx;
+}
+.action-hint {
+  font-size: 22rpx;
+  color: #999;
+  padding-top: 20rpx;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
 .time-picker-row {
   display: flex;
   align-items: center;

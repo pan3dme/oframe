@@ -19,10 +19,9 @@ Page({
     quickSelected: 0,  // 当前选中快捷按钮
     readinfoIndex: 0,  // 获取信息循环取值索引（"0"→"1"→"2"→"0" 循环）
 
-    // 工作时间弹框
-    showWorkTimeModal: false,
-    workStartTime: '00:00',
-    workEndTime: '23:59',
+    // action 快捷指令弹框（value 由用户输入，指令体 {"cmd":"action","value":...,"time":...}）
+    showActionModal: false,
+    actionValue: '1',
 
     // Debug开关状态
     debugValue: 0,
@@ -145,9 +144,9 @@ Page({
 
   // ========== 快捷按钮 ==========
 
-  // ========== 工作时间快捷按钮 ==========
-  onQuickWorkTime() {
-    this.setData({ showWorkTimeModal: true, quickSelected: 14 })
+  // ========== action 快捷按钮（弹出输入框，value 自定义） ==========
+  onQuickAction() {
+    this.setData({ showActionModal: true, quickSelected: 14 })
   },
   onQuickTxPower() {
     this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
@@ -336,47 +335,29 @@ Page({
     })
   },
 
-  onWorkStartChange(e) {
-    this.setData({ workStartTime: e.detail.value })
+  onActionValueInput(e) {
+    this.setData({ actionValue: e.detail.value })
   },
 
-  onWorkEndChange(e) {
-    this.setData({ workEndTime: e.detail.value })
-  },
-
-  onWorkTimeConfirm() {
-    const start = this.data.workStartTime  // HH:mm
-    const end = this.data.workEndTime      // HH:mm
-
-    // 转成分钟数进行比较
-    const [sh, sm] = start.split(':').map(Number)
-    const [eh, em] = end.split(':').map(Number)
-    const startMin = sh * 60 + sm
-    const endMin = eh * 60 + em
-
-    // 验证：开始时间必须小于结束时间
-    if (startMin >= endMin) {
-      wx.showToast({ title: '开始时间必须小于结束时间', icon: 'none' })
+  onActionConfirm() {
+    const raw = this.data.actionValue
+    if (raw === '' || raw === undefined || raw === null) {
+      wx.showToast({ title: '请输入 action 的 value', icon: 'none' })
       return
     }
-
-    // 验证：时间窗口不能小于5小时（300分钟）
-    if (endMin - startMin < 300) {
-      wx.showToast({ title: '工作时间窗口不能小于5小时', icon: 'none' })
-      return
-    }
-
-    // 格式: HH:mm-HH:mm
-    const value = start + '-' + end
+    // 纯数字转 Number，否则保留字符串
+    const value = /^-?\d+(\.\d+)?$/.test(String(raw).trim()) ? Number(raw) : raw
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'worktime', value: value, time: Number(this.data.cmdTime) || 0 }),
-      showWorkTimeModal: false
+      cmdText: JSON.stringify({ cmd: 'action', value, time: Number(this.data.cmdTime) || 0 }),
+      showActionModal: false
     })
   },
 
-  onWorkTimeCancel() {
-    this.setData({ showWorkTimeModal: false })
+  onActionCancel() {
+    this.setData({ showActionModal: false })
   },
+
+  noop() {},
 
   // ========== 发送指令 ==========
   onSend() {

@@ -25,7 +25,7 @@
     <!-- 快捷按钮 -->
     <view class="quick-label">快捷指令</view>
     <view class="quick-row">
-      <button class="quick-btn {{quickSelected === 14 ? 'quick-active' : ''}}" bindtap="onQuickWorkTime">🕐 工作时间</button>
+      <button class="quick-btn {{quickSelected === 14 ? 'quick-active' : ''}}" bindtap="onQuickAction">🎬 action</button>
       <button class="quick-btn {{quickSelected === 21 ? 'quick-active' : ''}}" bindtap="onQuickReadInfo">ℹ️ 获取信息</button>
       <button class="quick-btn {{quickSelected === 16 ? 'quick-active' : ''}}" bindtap="onQuickTxPower">📡 发射功率</button>
       <button class="quick-btn {{quickSelected === 17 ? 'quick-active' : ''}}" bindtap="onQuickLoraSw">🔘 开关LORA({{loraSwValue}})</button>
@@ -37,28 +37,20 @@
     </view>
   </view>
 
-  <!-- 工作时间弹框 -->
-  <view class="modal-overlay" wx:if="{{showWorkTimeModal}}" bindtap="onWorkTimeCancel">
+  <!-- action 指令弹框 -->
+  <view class="modal-overlay" wx:if="{{showActionModal}}" bindtap="onActionCancel">
     <view class="modal-container" catchtap="noop">
-      <view class="modal-title">设置工作时间</view>
+      <view class="modal-title">🎬 action 指令</view>
       <view class="modal-body">
-        <view class="time-picker-row">
-          <text class="time-picker-label">开始时间</text>
-          <picker mode="time" value="{{workStartTime}}" bindchange="onWorkStartChange">
-            <view class="time-picker-value">{{workStartTime}}</view>
-          </picker>
+        <view class="action-input-row">
+          <text class="action-input-label">value</text>
+          <input class="action-input" value="{{actionValue}}" bindinput="onActionValueInput" placeholder="输入 value（数字或文本）" />
         </view>
-        <view class="time-picker-divider">~</view>
-        <view class="time-picker-row">
-          <text class="time-picker-label">结束时间</text>
-          <picker mode="time" value="{{workEndTime}}" bindchange="onWorkEndChange">
-            <view class="time-picker-value">{{workEndTime}}</view>
-          </picker>
-        </view>
+        <view class="action-hint">将生成：{"cmd":"action","value":value,"time":time参数}</view>
       </view>
       <view class="modal-footer">
-        <button class="modal-btn modal-btn-cancel" bindtap="onWorkTimeCancel">取消</button>
-        <button class="modal-btn modal-btn-confirm" bindtap="onWorkTimeConfirm">确定</button>
+        <button class="modal-btn modal-btn-cancel" bindtap="onActionCancel">取消</button>
+        <button class="modal-btn modal-btn-confirm" bindtap="onActionConfirm">确定</button>
       </view>
     </view>
   </view>

@@ -76,7 +76,7 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER "V1.4"                // 演示版本�?
+#define DEMO_VER "V1.5"                // 演示版本�?
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节�?
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
@@ -1987,6 +1987,14 @@ static void parseDtuCommand(char *buf) {
       dtuHardwareReset();
     } else {
       printf("[DTU] dbg=%d\r\n", debugVal);
+    }
+  } else if (strcmp(cmd, "action") == 0) {
+    /* action|restdtu: 远程手动重启 DTU（与 debug|2 同一硬件复位动作） */
+    if (strcmp(val, "restdtu") == 0) {
+      printf("[DTU] action restdtu\r\n");
+      dtuHardwareReset();
+    } else {
+      printf("[DTU] action ? %s\r\n", val);
     }
   } else if (strcmp(cmd, "A") == 0) {
     if (!centen_config_valid(val)) {

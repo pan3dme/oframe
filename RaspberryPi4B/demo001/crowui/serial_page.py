@@ -10,7 +10,7 @@ import datetime
 import json as _json
 import re as _re
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QTextCursor
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QComboBox,
@@ -107,6 +107,13 @@ class SerialPage(QWidget):
         self._relay_name = None
         self._lorasw_val = 0       # 快捷指令「开关LORA」下一次发送值
         self._debug_val = 0        # 快捷指令「开关Debug」下一次发送值
+        self._last_port = None     # 上次连接的端口/波特率，供断线重连用
+        self._last_baud = None
+        self._retry_left = 0
+        self._retry_done = 0
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setSingleShot(True)
+        self._retry_timer.timeout.connect(self._retry_tick)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 8)
@@ -272,7 +279,7 @@ class SerialPage(QWidget):
 
     # ------------------------------------------------------------------
     def toggle_connect(self):
-        if self.connected:
+        if self._retry_timer.isActive() or self.connected:
             self.disconnect_port()
         else:
             self.connect_port()
@@ -286,12 +293,19 @@ class SerialPage(QWidget):
             self._log_line('[错误] 没有可用串口，先把 USB 转串口插上再点刷新')
             return
         baud = int(self.baud_combo.currentData())
+        self._last_port = port
+        self._last_baud = baud
+        if self._open_serial(port, baud):
+            self._stop_retry()
+        else:
+            self._start_retry('连接失败')
+
+    def _open_serial(self, port, baud):
         try:
             self._serial = serial.Serial(port=port, baudrate=baud, timeout=0.2)
         except Exception as exc:
             self._log_line('[错误] 打开 %s 失败：%s' % (port, exc))
-            return
-
+            return False
         self._rx_buf = bytearray()
         self._name_scan_buf = bytearray()
         self._reset_relay_name()
@@ -299,7 +313,6 @@ class SerialPage(QWidget):
         self._reader.data.connect(self._on_data)
         self._reader.error.connect(self._on_reader_error)
         self._reader.start()
-
         self.connect_btn.setText('断开')
         self.port_combo.setEnabled(False)
         self.baud_combo.setEnabled(False)
@@ -308,8 +321,9 @@ class SerialPage(QWidget):
         self.status_label.setToolTip('已连接 %s @ %d' % (port, baud))
         self.status_label.setText('已连接 %s' % port.rsplit('/', 1)[-1])
         self._log_line('[系统] 已连接 %s @ %d' % (port, baud))
+        return True
 
-    def disconnect_port(self):
+    def _close_serial(self):
         if self._reader is not None:
             self._reader.stop()
             self._reader.wait(1200)
@@ -324,6 +338,8 @@ class SerialPage(QWidget):
             self._flush_buf()
         self._name_scan_buf = bytearray()
         self._reset_relay_name()
+
+    def _set_ui_disconnected(self):
         self.connect_btn.setText('连接')
         self.port_combo.setEnabled(True)
         self.baud_combo.setEnabled(True)
@@ -331,11 +347,53 @@ class SerialPage(QWidget):
             f'color:{theme.TEXT_SECONDARY};border:none;background:transparent;')
         self.status_label.setToolTip('')
         self.status_label.setText('未连接')
-        self._log_line('[系统] 已断开')
+
+    def disconnect_port(self):
+        cancelled = self._retry_timer.isActive()
+        self._stop_retry()
+        self._close_serial()
+        self._set_ui_disconnected()
+        self._log_line('[系统] 已取消重连' if cancelled else '[系统] 已断开')
 
     def cleanup(self):
+        self._stop_retry()
+        if self._serial is not None or self._reader is not None:
+            self._close_serial()
+            self._set_ui_disconnected()
+
+    # ---------------- 断线重连：接下来 3 秒重试 3 次 ----------------
+    def _start_retry(self, reason):
+        if not self._last_port:
+            return
+        self._retry_left = 3
+        self._retry_done = 0
+        self.status_label.setStyleSheet(
+            'color:#F0A020;font-weight:bold;border:none;background:transparent;')
+        self.status_label.setText('重连中')
+        self.connect_btn.setText('取消重连')
+        self._log_line('[系统] %s，接下来 3 秒重试 3 次：%s @ %d'
+                       % (reason, self._last_port, self._last_baud))
+        self._retry_timer.start(1000)
+
+    def _stop_retry(self):
+        self._retry_timer.stop()
+        self._retry_left = 0
+
+    def _retry_tick(self):
         if self.connected:
-            self.disconnect_port()
+            self._stop_retry()
+            return
+        self._retry_left -= 1
+        self._retry_done += 1
+        self._log_line('[系统] 重连 %d/3：%s' % (self._retry_done, self._last_port))
+        if self._open_serial(self._last_port, self._last_baud):
+            self._stop_retry()
+        elif self._retry_left > 0:
+            self._retry_timer.start(1000)
+        else:
+            self._stop_retry()
+            self._set_ui_disconnected()
+            self._log_line('[系统] 重连 3 次均失败，已停止')
 
     # ------------------------------------------------------------------
     def _scan_relay_name(self, chunk):
@@ -383,8 +441,9 @@ class SerialPage(QWidget):
 
     def _on_reader_error(self, msg):
         self._log_line('[错误] 串口读取失败：%s' % msg)
-        if self.connected:
-            self.disconnect_port()
+        if self._reader is not None or self._serial is not None:
+            self._close_serial()
+            self._start_retry('串口中断')
 
     def _open_quick_panel(self):
         """九宫格快捷指令：点击后只填入发送输入框，不自动发送。"""
