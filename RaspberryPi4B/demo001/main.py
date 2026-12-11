@@ -18,6 +18,7 @@ from config import settings
 from crowui import theme
 from crowui.leftpages.analysis_page import AnalysisPage
 from crowui.leftpanel import LeftPanel
+from crowui.lora_page import LoRaPage
 from crowui.null_scene import NullScene
 from crowui.serial_page import SerialPage
 from crowui.wx_api import WxApi
@@ -63,6 +64,9 @@ class MainWindow(QMainWindow):
         # USB 串口页：显示单片机输出，可发送文本
         self.serial_page = SerialPage()
         self.tabs.addTab(self.serial_page, "串口")
+        # LoRa 页：PAN3029 只接收，显示收到的 LoRa 帧
+        self.lora_page = LoRaPage(notify=notify)
+        self.tabs.addTab(self.lora_page, "LoRa")
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.tabs.setCurrentIndex(1)  # 默认进设备中心（登录页）
 
@@ -80,6 +84,10 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         try:
             self.serial_page.cleanup()
+        except Exception:
+            pass
+        try:
+            self.lora_page.cleanup()
         except Exception:
             pass
         super().closeEvent(event)

@@ -15,6 +15,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# 树莓派 PAN3029 LoRa SPI 接收页需要；PC 开发时无需安装。
+spi = [
+    "spidev>=3.6",
+]
 # 唤醒词语音面板依赖；PC 与树莓派 64 位（aarch64）均可用 onnxruntime。
 voice = [
     "vosk>=0.3",
