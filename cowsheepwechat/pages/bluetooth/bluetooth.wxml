@@ -30,11 +30,9 @@
         <view class="cmd-close" bindtap="closeCmdModal">✕</view>
         <view class="cmd-title">{{cmdMode === 'synctime' ? '同步时间' : '发送指令'}}</view>
 
-        <!-- 选择设备 -->
+        <!-- 目标设备：固定为当前蓝牙连接设备，无需选择 -->
         <view class="cmd-label">目标设备</view>
-        <picker mode="selector" range="{{cmdDeviceList}}" value="{{cmdDeviceIndex}}" bindchange="onCmdDeviceChange">
-          <view class="cmd-picker">{{cmdDeviceList[cmdDeviceIndex] || '请选择设备'}}</view>
-        </picker>
+        <view class="cmd-picker">{{connectedDeviceName || '未连接设备'}}</view>
 
         <!-- 指令输入（同步时间模式隐藏） -->
         <block wx:if="{{cmdMode !== 'synctime'}}">
@@ -43,9 +41,9 @@
           <!-- 快捷指令 -->
           <view class="cmd-quick-label">快捷指令</view>
           <view class="cmd-quick-row">
-            <button class="cmd-quick-btn {{cmdQuickSelected === 5 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickReportGps">📍 上报GPS</button>
-            <button class="cmd-quick-btn {{cmdQuickSelected === 7 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickReport30Min">⏱️ 30分钟上报</button>
-            <button class="cmd-quick-btn {{cmdQuickSelected === 10 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickTrack">🛰️ 持续跟踪</button>
+            <button class="cmd-quick-btn {{cmdQuickSelected === 21 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickReadInfo">ℹ️ 获取信息</button>
+            <button class="cmd-quick-btn {{cmdQuickSelected === 18 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickRelayReboot">🔄 重启中继</button>
+            <button class="cmd-quick-btn {{cmdQuickSelected === 25 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickRelayName">📝 修改设备名</button>
           </view>
         </block>
         <view class="cmd-synctime-hint" wx:else>

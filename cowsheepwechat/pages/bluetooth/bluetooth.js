@@ -26,15 +26,12 @@ Page({
     // 发送指令弹窗
     showCmdModal: false,
     cmdMode: '',
-    cmdDeviceRawList: [],      // 设备原始名称列表（发送时使用）
-    cmdDeviceList: [],         // 显示用设备列表（带 RENAME 后缀）
-    cmdDeviceIndex: 0,
     cmdText: '',
     cmdQuickSelected: 0  // 当前选中的快捷按钮（value值），0=未选中
   },
 
   _scanTimer: null,       // 扫描超时定时器
-  _lastCmdRaw: null,      // 上次指令设备列表引用（用于重置选中项）
+  _readinfoIndex: 0,      // 「获取信息」快捷的 value 循环计数（0→1→2）
 
   _deviceRenameMap: {},   // deviceId -> 云端别名（用于记录列表显示 设备(别名)）
 
@@ -84,12 +81,6 @@ Page({
 
   // 全局状态变更回调（订阅触发）
   _onBleUpdate() {
-    const s = bleManager.getState()
-    // 指令设备列表变化时重置选中项
-    if (s.cmdDeviceRawList !== this._lastCmdRaw) {
-      this._lastCmdRaw = s.cmdDeviceRawList
-      if (this.data.showCmdModal) this.setData({ cmdDeviceIndex: 0 })
-    }
     this._syncFromManager()
   },
 
@@ -126,8 +117,6 @@ Page({
       connectedDeviceName: s.connectedDeviceName,
       isSyncing: s.isSyncing,
       writeDeviceInfo: s.writeDeviceInfo,
-      cmdDeviceRawList: s.cmdDeviceRawList,
-      cmdDeviceList: s.cmdDeviceList,
       recordList,
       filteredList,
       terminalLines,
@@ -360,7 +349,8 @@ Page({
     this._onDeviceFound = function (res) {
       res.devices.forEach(function (device) {
         const deviceName = device.localName || device.name
-        if (deviceName && deviceName.includes('牛羊GPS')) {
+        // 只显示目标设备：名称以 V/v 开头（如 V0-100），或含「牛羊GPS」
+        if (deviceName && (/^[Vv]/.test(deviceName) || deviceName.includes('牛羊GPS'))) {
           const devices = that.data.devices
           if (!devices.some(d => d.deviceId === device.deviceId)) {
             devices.push({
@@ -456,32 +446,13 @@ Page({
     this._openCmdModalWithPreset('', 'custom')
   },
 
-  // 打开指令弹窗，以缓存中所有设备作为设备列表
+  // 打开指令弹窗（目标设备固定为当前蓝牙连接设备，无需选择）
   _openCmdModalWithPreset(presetText, mode) {
-    const that = this
-    dataCache.getDeviceList((cacheData) => {
-      const recordList = (cacheData && cacheData.recordList) ? cacheData.recordList : []
-      // 从缓存中提取所有设备 ID（去重）
-      const idSet = new Set()
-      recordList.forEach(r => {
-        if (r.deviceId && r.deviceId !== '-') idSet.add(r.deviceId)
-      })
-      let rawList = Array.from(idSet)
-      // 兜底：缓存为空时用当前连接设备
-      if (rawList.length === 0) {
-        rawList = [this.data.connectedDeviceName || '未知设备']
-      }
-      bleManager.resolveDeviceDisplayNames(rawList, (displayList) => {
-        that.setData({
-          showCmdModal: true,
-          cmdDeviceRawList: rawList,
-          cmdDeviceList: displayList,
-          cmdDeviceIndex: 0,
-          cmdText: presetText || '',
-          cmdMode: mode || 'custom'
-        })
-      })
-    }, false)
+    this.setData({
+      showCmdModal: true,
+      cmdText: presetText || '',
+      cmdMode: mode || 'custom'
+    })
   },
 
   // 同步时间 — 只选设备，确定时以即时时间为准
@@ -503,21 +474,24 @@ Page({
     this.setData({ showCmdModal: false })
   },
 
-  // 快捷填充：上报GPS
-  onQuickReportGps() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'setfreq', value: 5, tm: 0 }), cmdQuickSelected: 5 })
+  // 快捷填充：获取信息（每点一次循环 value "0" → "1" → "2"，再回 "0"）
+  onQuickReadInfo() {
+    const CYCLE = ['0', '1', '2']
+    const idx = this._readinfoIndex % CYCLE.length
+    const val = CYCLE[idx]
+    this.setData({
+      cmdText: JSON.stringify({ cmd: 'readinfo', value: val, time: 0 }),
+      cmdQuickSelected: 21
+    })
+    this._readinfoIndex = idx + 1
   },
-  // 快捷填充：30分钟上报
-  onQuickReport30Min() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'setfreq', value: 6, tm: 30 }), cmdQuickSelected: 7 })
+  // 快捷填充：重启中继
+  onQuickRelayReboot() {
+    this.setData({ cmdText: JSON.stringify({ cmd: 'relayreboot', value: 1, time: 0 }), cmdQuickSelected: 18 })
   },
-  // 快捷填充：持续跟踪
-  onQuickTrack() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'setfreq', value: 5, tm: 10 }), cmdQuickSelected: 10 })
-  },
-
-  onCmdDeviceChange(e) {
-    this.setData({ cmdDeviceIndex: e.detail.value })
+  // 快捷填充：修改设备名（value 格式 "目标设备名=新设备名"，如 v0-0=v0-0，用户改成实际名字后发送）
+  onQuickRelayName() {
+    this.setData({ cmdText: JSON.stringify({ cmd: 'realyname', value: 'v0-0=v0-0', time: 0 }), cmdQuickSelected: 25 })
   },
 
   onCmdInput(e) {
@@ -525,8 +499,14 @@ Page({
   },
 
   onCmdSend() {
-    const deviceId = this.data.cmdDeviceRawList[this.data.cmdDeviceIndex]
+    // 目标设备固定为当前蓝牙连接设备
+    const deviceId = this.data.connectedDeviceName
     let cmdText = this.data.cmdText.trim()
+
+    if (!deviceId) {
+      wx.showToast({ title: '未连接蓝牙设备', icon: 'none' })
+      return
+    }
 
     // 同步时间模式：以点击确定时的即时时间为准
     if (this.data.cmdMode === 'synctime') {

@@ -110,8 +110,8 @@ void setup() {
     centen_init(&Serial2);
     centen_radio_init();
 
-    gBleName = String("牛羊GPS") + String(centen_device_name()) + "-" +
-               String(centen_freq_hz() / 1000000UL);
+    /* BLE advertised name is exactly the device name. */
+    gBleName = String(centen_device_name());
     centen_set_ble_sink(ble_serial_sink);
     init_ble();
 
