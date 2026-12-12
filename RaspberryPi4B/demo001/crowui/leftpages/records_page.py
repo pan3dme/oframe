@@ -6,6 +6,7 @@
 import calendar
 import colorsys
 import re
+import sys
 import time
 from datetime import datetime
 
@@ -13,7 +14,8 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushBut
                              QComboBox, QScrollArea)
 from PyQt6.QtGui import (QPainter, QPen, QColor, QPainterPath, QBrush,
                          QLinearGradient)
-from PyQt6.QtCore import Qt, QRectF, QPointF, pyqtSignal, QEvent, QTimer
+from PyQt6.QtCore import Qt, QRectF, QPointF, QPoint, pyqtSignal, QEvent, QTimer
+from PyQt6.QtGui import QGuiApplication
 
 from crowui import theme, wx_codec
 from crowui.wx_api import WxApi
@@ -151,6 +153,19 @@ class RecordsPage(QWidget):
         self.active = 'all'
         self._setup_ui()
 
+        self._use_raw_touch = False
+        self._raw_reader = None
+        if sys.platform.startswith('linux'):
+            try:
+                from crowui.rpi_touch import shared_touch_reader
+                reader = shared_touch_reader()
+                if reader is not None:
+                    reader.raw_touch.connect(self._on_raw_touch)
+                    self._raw_reader = reader
+                    self._use_raw_touch = True
+            except Exception:
+                pass
+
     def _setup_ui(self):
         self.setStyleSheet('background: #f5f5f5;')
         # 页面左右/上下 12px 边距（对标 .recv-header/.msg-panel 的 margin: 24rpx）
@@ -211,7 +226,20 @@ class RecordsPage(QWidget):
         self._scroll = scroll
 
         # ---- 下拉刷新（对标 refresher-enabled threshold 60）+ 滚到底自动翻页 ----
-        self._pull = {'active': False, 'start_y': 0, 'dy': 0, 'suppress_click': False}
+        self._pull = {
+            'active': False, 'start_y': 0, 'last_y': 0, 'start_v': 0,
+            'dy': 0, 'source': None, 'scrolling': False,
+            'vy': 0.0, 'last_t': 0, 'suppress_click': False,
+            'click_guard_until': 0.0, '_last_ev': None,
+        }
+        self._inertia_vy = 0.0
+        self._inertia_timer = QTimer(self)
+        self._inertia_timer.setInterval(16)
+        self._inertia_timer.timeout.connect(self._tick_inertia)
+        self._bounce = 0.0
+        self._bounce_timer = QTimer(self)
+        self._bounce_timer.setInterval(16)
+        self._bounce_timer.timeout.connect(self._tick_bounce)
         self._refreshing = False
         self._spinner_chars = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
         self._spinner_idx = 0
@@ -240,80 +268,202 @@ class RecordsPage(QWidget):
     _PULL_THRESHOLD = 60
 
     def eventFilter(self, obj, ev):
+        if self._use_raw_touch:
+            return super().eventFilter(obj, ev)
         t = ev.type()
+        # 同一事件会经过卡片/面板/viewport 三个过滤器，只处理一次
+        if t in (QEvent.Type.MouseMove, QEvent.Type.TouchUpdate):
+            if self._pull.get('_last_ev') == id(ev):
+                return False
+            self._pull['_last_ev'] = id(ev)
         if t == QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
-            self._pull['active'] = self._scroll.verticalScrollBar().value() == 0 \
-                and not self._refreshing
-            self._pull['start_y'] = ev.globalPosition().toPoint().y()
-            self._pull['dy'] = 0
-            self._pull['suppress_click'] = False
-        elif t == QEvent.Type.MouseMove and self._pull['active']:
-            dy = ev.globalPosition().toPoint().y() - self._pull['start_y']
-            self._pull['dy'] = max(0, dy)
-            self._update_pull_overlay()
-        elif t == QEvent.Type.MouseButtonRelease and self._pull['active']:
-            self._pull['active'] = False
-            dy = self._pull['dy']
-            self._pull['dy'] = 0
-            self._pull['suppress_click'] = dy > 10   # 拖拽过的释放不当作卡片点击
-            if dy >= self._PULL_THRESHOLD and self.api.logged_in:
-                self._show_refreshing()
-                self._load(self.active, 1)   # 刷新当前筛选：回到第 1 页替换
-            else:
-                self._hide_pull_overlay()
-        elif t == QEvent.Type.TouchBegin:
+            self._begin_drag(ev.globalPosition().toPoint().y(), 'mouse')
+            return False
+        if t == QEvent.Type.MouseMove and self._pull.get('source') == 'mouse':
+            if not (ev.buttons() & Qt.MouseButton.LeftButton):
+                self._end_drag(False)
+                return False
+            return self._move_drag(ev.globalPosition().toPoint().y())
+        if t == QEvent.Type.MouseButtonRelease and self._pull.get('source') == 'mouse':
+            self._end_drag(False)
+            return False
+        if t == QEvent.Type.TouchBegin:
             p = touch_pos(ev)
             if p is None:
                 return super().eventFilter(obj, ev)
-            bar = self._scroll.verticalScrollBar()
-            self._pull['active'] = bar.value() == 0 and not self._refreshing
-            self._pull['start_y'] = p.y()
-            self._pull['start_v'] = bar.value()
-            self._pull['dy'] = 0
-            self._pull['touch_scrolling'] = False
-            self._pull['suppress_click'] = False
+            self._begin_drag(p.y(), 'touch')
             ev.accept()
             return False
-        elif t == QEvent.Type.TouchUpdate:
+        if t == QEvent.Type.TouchUpdate:
+            if self._pull.get('source') != 'touch':
+                return False
             p = touch_pos(ev)
             if p is None:
                 return False
-            dy = p.y() - self._pull['start_y']
-            if self._pull.get('active') and dy > 0:
-                self._pull['dy'] = dy
-                self._update_pull_overlay()
-                return True
-            if abs(dy) >= 6 or self._pull.get('touch_scrolling'):
-                self._pull['touch_scrolling'] = True
-                self._pull['active'] = False
-                self._scroll.verticalScrollBar().setValue(
-                    int(self._pull.get('start_v', 0) - dy))
-                return True
-            return False
-        elif t == QEvent.Type.TouchEnd:
-            if self._pull.get('touch_scrolling'):
-                self._pull['touch_scrolling'] = False
-                self._pull['active'] = False
-                self._pull['dy'] = 0
-                self._pull['suppress_click'] = True
-                return True
-            if self._pull.get('active'):
-                self._pull['active'] = False
-                dy = self._pull['dy']
-                self._pull['dy'] = 0
-                self._pull['suppress_click'] = dy > 10
-                if dy >= self._PULL_THRESHOLD and self.api.logged_in:
-                    self._show_refreshing()
-                    self._load(self.active, 1)
-                else:
-                    self._hide_pull_overlay()
-                return True
+            ev.accept()
+            return self._move_drag(p.y())
+        if t == QEvent.Type.TouchEnd:
+            if self._pull.get('source') != 'touch':
+                return False
+            ev.accept()
+            return self._end_drag(True)
         return super().eventFilter(obj, ev)
+
+    # ---------- Pi 原始触摸（/dev/input） ----------
+
+    def _raw_point_y(self, x, y):
+        reader = self._raw_reader
+        if reader is None or not self._scroll.isVisible():
+            return None
+        try:
+            screen = QGuiApplication.primaryScreen().geometry()
+            origin = self._scroll.mapToGlobal(QPoint(0, 0))
+            gx = x / float(reader.max_x or 1) * screen.width()
+            gy = y / float(reader.max_y or 1) * screen.height()
+            lx, ly = gx - origin.x(), gy - origin.y()
+            if lx < 0 or lx > self._scroll.width() or ly < 0 or ly > self._scroll.height():
+                return None
+            return ly
+        except Exception:
+            return None
+
+    def _on_raw_touch(self, phase, pts):
+        if not self._use_raw_touch:
+            return
+        if phase == 'end':
+            if self._pull.get('source') == 'raw':
+                self._end_drag(True)
+            return
+        if not pts or len(pts) > 1:
+            return
+        x, y = pts[0]
+        local_y = self._raw_point_y(x, y)
+        if local_y is None:
+            return
+        if phase == 'begin':
+            self._begin_drag(local_y, 'raw')
+        elif phase == 'update' and self._pull.get('source') == 'raw':
+            self._move_drag(local_y)
+
+    # ---------- 统一手势：下拉刷新 / 拖动滚动 / 惯性 ----------
+
+    def _begin_drag(self, y, source):
+        self._stop_inertia()
+        self._bounce_timer.stop()
+        self._set_bounce(0.0)
+        bar = self._scroll.verticalScrollBar()
+        st = self._pull
+        st['source'] = source
+        st['active'] = bar.value() == 0 and not self._refreshing
+        st['start_y'] = y
+        st['last_y'] = y
+        st['last_t'] = time.monotonic()
+        st['start_v'] = bar.value()
+        st['start_max'] = bar.maximum()
+        st['dy'] = 0
+        st['vy'] = 0.0
+        st['scrolling'] = False
+        if time.monotonic() >= st.get('click_guard_until', 0.0):
+            st['suppress_click'] = False
+
+    def _move_drag(self, y):
+        st = self._pull
+        now = time.monotonic()
+        dt = max(1.0, (now - st['last_t']) * 1000.0)
+        dy_total = y - st['start_y']
+        step = y - st['last_y']
+        st['vy'] = st['vy'] * 0.7 + (step / dt) * 0.3
+        st['last_y'] = y
+        st['last_t'] = now
+        if st['active'] and dy_total > 0 and not st['scrolling']:
+            st['dy'] = dy_total
+            self._update_pull_overlay()
+            return True
+        if abs(dy_total) >= 6 or st['scrolling']:
+            st['scrolling'] = True
+            st['active'] = False
+            st['suppress_click'] = True
+            st['click_guard_until'] = time.monotonic() + 1.0
+            if st['dy']:
+                st['dy'] = 0
+                self._hide_pull_overlay()
+            bar = self._scroll.verticalScrollBar()
+            want = st['start_v'] - dy_total
+            bar.setValue(int(want))
+            if want > st.get('start_max', bar.maximum()) \
+                    and bar.value() >= st.get('start_max', bar.maximum()) - 1:
+                self._set_bounce(min(48.0, (want - st['start_max']) * 0.4))
+            else:
+                self._set_bounce(0.0)
+            return True
+        return False
+
+    def _end_drag(self, consume):
+        st = self._pull
+        st['source'] = None
+        st['active'] = False
+        if st['scrolling']:
+            st['scrolling'] = False
+            st['dy'] = 0
+            st['suppress_click'] = True
+            st['click_guard_until'] = time.monotonic() + 0.5
+            self._start_inertia(st['vy'])
+            if abs(self._bounce) > 0.5:
+                self._bounce_timer.start()
+            return True if consume else False
+        dy = st['dy']
+        st['dy'] = 0
+        if time.monotonic() >= st.get('click_guard_until', 0.0):
+            st['suppress_click'] = dy > 10
+        if dy >= self._PULL_THRESHOLD and self.api.logged_in:
+            self._show_refreshing()
+            self._load(self.active, 1)
+        else:
+            self._hide_pull_overlay()
+        return False
+
+    def _stop_inertia(self):
+        if self._inertia_timer.isActive():
+            self._inertia_timer.stop()
+
+    def _start_inertia(self, vy):
+        if abs(vy) < 0.05:
+            return
+        self._inertia_vy = max(-3.0, min(3.0, vy))
+        self._inertia_timer.start()
+
+    def _tick_inertia(self):
+        bar = self._scroll.verticalScrollBar()
+        old = bar.value()
+        bar.setValue(int(old - self._inertia_vy * 16))
+        self._inertia_vy *= 0.92
+        if bar.value() == old and self._inertia_vy < -0.05 \
+                and bar.value() >= bar.maximum() - 1:
+            self._set_bounce(18.0)
+            self._bounce_timer.start()
+        if abs(self._inertia_vy) < 0.004 or bar.value() == old:
+            self._inertia_timer.stop()
+
+    def _apply_shift(self, top_extra=0, bottom_extra=0):
+        self.list_layout.setContentsMargins(0, int(top_extra), 0, int(bottom_extra))
+
+    def _set_bounce(self, value):
+        self._bounce = float(value)
+        if self._refreshing or self._pull.get('dy', 0):
+            return
+        self._apply_shift(bottom_extra=self._bounce)
+
+    def _tick_bounce(self):
+        self._bounce *= 0.72
+        if abs(self._bounce) < 0.5:
+            self._bounce = 0.0
+            self._bounce_timer.stop()
+        self._set_bounce(self._bounce)
 
     def _update_pull_overlay(self):
         """拖拽中：指示器跟随 + 内容随手指下移"""
-        dy = self._pull['dy']
-        self.list_layout.setContentsMargins(0, min(dy, 80) // 2, 0, 0)
+        dy = int(self._pull['dy'])
+        self._apply_shift(top_extra=min(dy, 80) // 2)
         if dy < 8:
             self._pull_overlay.hide()
             return
@@ -332,7 +482,8 @@ class RecordsPage(QWidget):
         self._pull['dy'] = 0
         self._spinner_idx = 0
         self._spinner_timer.start()
-        self.list_layout.setContentsMargins(0, 40, 0, 0)
+        self._bounce = 0.0
+        self._apply_shift(top_extra=40)
         self._pull_overlay.setText(f'{self._spinner_chars[0]} 刷新中...')
         self._pull_overlay.adjustSize()
         self._pull_overlay.move((self._scroll.width() - self._pull_overlay.width()) // 2, 10)
@@ -347,7 +498,8 @@ class RecordsPage(QWidget):
         self._refreshing = False
         self._spinner_timer.stop()
         self._pull_overlay.hide()
-        self.list_layout.setContentsMargins(0, 0, 0, 0)   # 内容回弹复位
+        self._bounce = 0.0
+        self._apply_shift()   # 内容回弹复位
 
     def _on_scroll_near_bottom(self, value):
         """距底 80px 内自动加载下一页（对标 onScrollToLower）"""
@@ -581,6 +733,7 @@ class RecordsPage(QWidget):
             if rec['tappable']:
                 rec['lat'], rec['lng'] = self._extract_coord(rec['lorastr'])
             card = _RecordCard(rec)
+            card.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
             card.installEventFilter(self)   # 卡片上捕获下拉拖拽
             card.clicked.connect(self._on_card_click)
             self.list_layout.addWidget(card)
@@ -629,9 +782,12 @@ class RecordsPage(QWidget):
         return lat, lng
 
     def _on_card_click(self, rec):
-        # 拖拽刷新的释放不当作点击（与下拉刷新互斥）
-        if self._pull.get('suppress_click'):
+        # 拖拽/滑动后的释放不当作点击（含触摸补发的鼠标松手）
+        guarded = (self._pull.get('suppress_click')
+                   or time.monotonic() < self._pull.get('click_guard_until', 0.0))
+        if guarded:
             self._pull['suppress_click'] = False
+            self._pull['click_guard_until'] = 0.0
             return
         if rec['lat'] is None:
             self.notify('该记录无有效坐标')

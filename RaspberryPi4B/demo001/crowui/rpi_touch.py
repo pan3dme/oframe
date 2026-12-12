@@ -8,6 +8,7 @@ Qt/Wayland 有时只把单指触摸合成鼠标事件，双指捏合完全不送
 import glob
 import os
 import threading
+import time
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -66,34 +67,71 @@ class RpiTouchReader(QObject):
     def stop(self):
         self._running = False
 
+    @staticmethod
+    def _dbg(msg):
+        if os.getenv('PI_RAW_TOUCH_DEBUG') != '1':
+            return
+        try:
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            path = os.path.join(root, 'res', 'local_cache', 'raw_touch.log')
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'a', encoding='utf-8') as fh:
+                fh.write('%s %s\n' % (time.strftime('%H:%M:%S'), msg))
+        except Exception:
+            pass
+
     def _run(self):
         slots = {}
         slot = 0
         prev = []
+        single = None
+        touch_down = False
+        self._dbg('READER_START max=%sx%s' % (self.max_x, self.max_y))
+        ticks = 0
         try:
             for event in self._dev.read_loop():
+                ticks += 1
+                if ticks % 500 == 0:
+                    self._dbg('ALIVE ticks=%d' % ticks)
                 if not self._running:
                     break
                 code = event.code
-                if code == ecodes.ABS_MT_SLOT:
-                    slot = event.value
+                # ABS_X=0 与 SYN_REPORT=0 同值，必须按 event.type 区分
+                if event.type == ecodes.EV_ABS:
+                    if code == ecodes.ABS_MT_SLOT:
+                        slot = event.value
+                        continue
+                    if code == ecodes.ABS_MT_TRACKING_ID:
+                        if event.value == -1:
+                            slots.pop(slot, None)
+                        else:
+                            slots.setdefault(slot, {'x': 0, 'y': 0})
+                        continue
+                    if code == ecodes.ABS_MT_POSITION_X:
+                        slots.setdefault(slot, {'x': 0, 'y': 0})['x'] = event.value
+                        continue
+                    if code == ecodes.ABS_MT_POSITION_Y:
+                        slots.setdefault(slot, {'x': 0, 'y': 0})['y'] = event.value
+                        continue
+                    if code == ecodes.ABS_X:
+                        if single is None:
+                            single = {'x': 0, 'y': 0}
+                        single['x'] = event.value
+                        continue
+                    if code == ecodes.ABS_Y:
+                        if single is None:
+                            single = {'x': 0, 'y': 0}
+                        single['y'] = event.value
+                        continue
+                if event.type == ecodes.EV_KEY and code == ecodes.BTN_TOUCH:
+                    touch_down = bool(event.value)
                     continue
-                if code == ecodes.ABS_MT_TRACKING_ID:
-                    if event.value == -1:
-                        slots.pop(slot, None)
-                    else:
-                        slots.setdefault(slot, {'x': 0, 'y': 0})
-                    continue
-                if code == ecodes.ABS_MT_POSITION_X:
-                    slots.setdefault(slot, {'x': 0, 'y': 0})['x'] = event.value
-                    continue
-                if code == ecodes.ABS_MT_POSITION_Y:
-                    slots.setdefault(slot, {'x': 0, 'y': 0})['y'] = event.value
-                    continue
-                if code != ecodes.SYN_REPORT:
+                if not (event.type == ecodes.EV_SYN and code == ecodes.SYN_REPORT):
                     continue
 
                 pts = [(v['x'], v['y']) for v in slots.values()]
+                if not pts and single is not None and touch_down:
+                    pts = [(single['x'], single['y'])]
                 if prev and not pts:
                     phase = 'end'
                 elif pts and not prev:
@@ -103,6 +141,24 @@ class RpiTouchReader(QObject):
                 else:
                     continue
                 prev = pts
+                self._dbg('%s %s' % (phase, pts))
                 self.raw_touch.emit(phase, pts)
-        except Exception:
-            pass
+        except Exception as exc:
+            import traceback
+            self._dbg('READER_ERROR %s %s' % (exc, traceback.format_exc()))
+
+
+_shared_reader = None
+
+
+def shared_touch_reader():
+    """进程内共用的触摸读取器；返回 None 表示没有可用触摸屏。"""
+    global _shared_reader
+    if evdev is None:
+        return None
+    if _shared_reader is None:
+        reader = RpiTouchReader()
+        if not reader.start():
+            return None
+        _shared_reader = reader
+    return _shared_reader
