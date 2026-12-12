@@ -97,11 +97,24 @@ Page({
         ? (typeof item.text === 'string' ? item.text : JSON.stringify(item.text))
         : (typeof item === 'string' ? item : JSON.stringify(item))
       const ts = (item && item.ts) ? item.ts : Date.now()
-      return { _key: text + '_' + i, ts, text }
+      // key 必须稳定（不能含下标，否则新数据插入后所有 key 变化导致整表重建）
+      return { _key: ts + '_' + text, ts, text }
     })
 
     // 列表模式：结构化解析每条（最新在前），默认显示全部
     const recordList = rows.map((row, i) => this._parseRecord(row, i))
+
+    // 标记本次新到达的项（与上次渲染的 key 对比），用于入场动画；
+    // 首次加载 / 切换数据源时不播放动画，避免整屏一起动。
+    const prevKeys = this._seenKeys
+    const firstLoad = !prevKeys
+    const nextKeys = new Set()
+    recordList.forEach(r => {
+      nextKeys.add(r._key)
+      r.isNew = !firstLoad && !prevKeys.has(r._key)
+    })
+    this._seenKeys = nextKeys
+
     const filteredList = recordList
 
     // 终端模式：原始文本，最早在上、最新在下，并自动滚到最后一行
@@ -307,6 +320,8 @@ Page({
   // 切换「只显示 [LORA RX]」：数据源在 receivedList / loraRxList 间切换
   onToggleLoraRx() {
     const next = !this.data.loraRxOnly
+    // 切换数据源：重置已见 key，避免整屏一起播放入场动画
+    this._seenKeys = null
     this.setData({ loraRxOnly: next }, () => {
       this._syncFromManager()
     })

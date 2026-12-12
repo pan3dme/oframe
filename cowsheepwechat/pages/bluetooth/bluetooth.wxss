@@ -353,6 +353,33 @@ page {
 }
 .rec-item:last-child { border-bottom: none; }
 
+/* 新数据入场：自顶部滑入 + 淡入 + 高度展开，让下方条目平滑下移 */
+@keyframes recItemIn {
+  0% {
+    opacity: 0;
+    max-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    transform: translateY(-24rpx);
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 1;
+    max-height: 600rpx;
+    padding-top: 20rpx;
+    padding-bottom: 20rpx;
+    transform: translateY(0);
+  }
+}
+.rec-item-new {
+  overflow: hidden;
+  animation: recItemIn 0.36s ease-out;
+  will-change: max-height, opacity, transform;
+}
+
 /* 第一行：时间 | 设备名(别名) */
 .rec-head {
   display: flex;

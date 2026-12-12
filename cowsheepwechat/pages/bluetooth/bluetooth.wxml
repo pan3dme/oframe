@@ -90,7 +90,7 @@
     <!-- 模式一：逐条列表（最新在上） -->
     <scroll-view wx:if="{{displayMode === 'list'}}" class="recv-scroll" scroll-y>
       <view class="recv-list-wrap">
-        <view class="rec-item" wx:for="{{filteredList}}" wx:key="_key" style="background-color:{{item.bgColor}}">
+        <view class="rec-item {{item.isNew ? 'rec-item-new' : ''}}" wx:for="{{filteredList}}" wx:key="_key" style="background-color:{{item.bgColor}}">
           <view class="rec-head">
             <text class="rec-time">{{item.timeText}}</text>
             <text class="rec-pipe">|</text>
