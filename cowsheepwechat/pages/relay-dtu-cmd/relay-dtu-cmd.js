@@ -27,6 +27,8 @@ Page({
     debugValue: 0,
     // Lora开关状态
     loraSwValue: 0,
+    // LoRa 频段：433↔915 切换（点击发当前值，再翻转）
+    loraHzValue: 433,
 
     // ===== 配置下发弹框 =====
     // 中继为太阳能供电，无GPS定位/主周期概念，弹窗含：上报周期 + 开机时间 + 接收时间
@@ -150,6 +152,15 @@ Page({
   },
   onQuickTxPower() {
     this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
+  },
+  // LoRa 频段：433↔915 切换（点击发当前值，再翻转到另一个，按钮显示下一次将发送的值）
+  onQuickLoraHz() {
+    const val = this.data.loraHzValue
+    this.setData({
+      cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: Number(this.data.cmdTime) || 0 }),
+      quickSelected: 28,
+      loraHzValue: val === 433 ? 915 : 433
+    })
   },
   onQuickLoraSw() {
     const newVal = this.data.loraSwValue === 0 ? 1 : 0

@@ -12,14 +12,15 @@
  *   - 对时（4|ts|relay）+ 晶振偏差采样/收敛/EMA 补偿
  *   - GPS 自动时段上报、提前搜星、连续跟踪（upgps|N）、卫星授时兜底
  *   - 下发指令: realyname / upgps / sendmode / debug / devicecount / readinfo /
- *     rxstat / txpower / C / A / relayreboot / searchtime
+ *     rxstat / txpower / C / A / relayreboot / searchtime / lorahz
  *   - readinfo 1~9 全部子项（DRIFT/RSSI/COORD/UID/SRCH/txrx/errstat/INFO/config）
  *   - 配置/中心坐标/复位原因/发送超时 回帧；指令确认帧
  *   - 深睡省电（ESP32 deep sleep，RTC 内存保持状态）
  *   - 链路沉默 2 小时自恢复重启
  *   - 电池电量 ADC（Heltec 分压）+ 低电禁 GPS（通信不受限）
  *
- * 硬件（Heltec WiFi LoRa 32 V3 / V4，SX1262 @915MHz SF11 BW125 CR4/8）:
+ * 硬件（Heltec WiFi LoRa 32 V3 / V4，SX1262 默认915MHz，lorahz 可切 400~960MHz，
+ *      SF11 BW125 CR4/8）:
  *   GPS  : UART2 9600（V3 RX17/TX18，V4 RX39/TX38），电源 VGNSS_CTRL=34(低开)，
  *          天线供电 GPS_ANT_EN=42(高开)
  *   VBAT : 控制 37，采样 1（Heltec 5.2 倍分压）
@@ -61,6 +62,7 @@
 
 #define DEFAULT_DEVICE_NAME "v0-0"
 #define DEFAULT_CONFIG_STR  "1,0M,3t,6"
+#define DEFAULT_FREQ_HZ     915000000UL   /* lorahz 指令可改，value 单位 MHz */
 #define BATTERY_VAL         99
 
 /* GPS / 电池 */
@@ -111,6 +113,7 @@ static uint8_t centerValid  = 0;
 static uint8_t sendModeVal   = 0;
 static uint8_t debugEnabled  = 1;
 static uint8_t currentTxPower = 10;      /* STM32 DEFAULT_PWR */
+static uint32_t currentFreqHz = DEFAULT_FREQ_HZ;
 static uint8_t deviceCount    = 30;
 static uint8_t cachedBatteryPercent = BATTERY_VAL;
 
@@ -472,6 +475,7 @@ static void loadNvsAll(void) {
       centerValid = 1;
     }
   }
+  currentFreqHz  = prefs.getUInt("freq", DEFAULT_FREQ_HZ);
   currentTxPower = (uint8_t)prefs.getUInt("txpwr", currentTxPower);
   deviceCount    = (uint8_t)prefs.getUInt("devcnt", deviceCount);
   sendModeVal    = (uint8_t)prefs.getUInt("sendmode", sendModeVal);
@@ -479,6 +483,8 @@ static void loadNvsAll(void) {
   gpsSearchMaxMs = prefs.getUInt("search", gpsSearchMaxMs);
   prefs.end();
 
+  if (currentFreqHz < 400000000UL || currentFreqHz > 960000000UL)
+    currentFreqHz = DEFAULT_FREQ_HZ;
   if (currentTxPower < 1 || currentTxPower > 22) currentTxPower = 10;
   if (deviceCount < 1 || deviceCount > 60) deviceCount = 30;
   if (gpsSearchMaxMs < (uint32_t)GPS_SEARCH_MIN_MIN * 60000UL ||
@@ -612,7 +618,7 @@ static void loraInit(void) {
   radioEvents.RxError   = OnRxError;
 
   Radio.Init(&radioEvents);
-  Radio.SetChannel(915000000);
+  Radio.SetChannel(currentFreqHz);
   /* 私有同步字 0x1424，与 esp32_centen_433 的 SetPublicNetwork(false) 一致 */
   Radio.SetPublicNetwork(false);
   /* SF11 / BW125 / CR4-8 / 前导码8 / 硬件CRC关（软件CRC） */
@@ -621,7 +627,8 @@ static void loraInit(void) {
   Radio.Sleep();
 
   loraInitialized = 1;
-  Serial.printf("[LoRa] 915M SF11 BW125 CR4-8 功率=%u\r\n", currentTxPower);
+  Serial.printf("[LoRa] %luM SF11 BW125 CR4-8 功率=%u\r\n",
+                (unsigned long)(currentFreqHz / 1000000UL), currentTxPower);
 }
 
 static void loraSleep(void) {
@@ -937,12 +944,14 @@ static void sendReadInfoMessage(void) {
 #endif
   } else {
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|915HZ|%ddbm|%s|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|%lu|",
              MSG_TYPE_READINFO, deviceName, (unsigned)deviceCount,
+             (unsigned long)(currentFreqHz / 1000000UL),
              (int)currentTxPower, DEMO_VER, (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|915HZ|%ddbm|%s|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|",
              MSG_TYPE_READINFO, deviceName, (unsigned)deviceCount,
+             (unsigned long)(currentFreqHz / 1000000UL),
              (int)currentTxPower, DEMO_VER);
 #endif
   }
@@ -1897,6 +1906,22 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
               printTimeWindows("[指令] 新时段: ");
             } else {
               Serial.printf("[CMD] A 周期越界(%lu)，1~60\r\n", (unsigned long)newMin);
+            }
+          }
+        }
+        else if (strcmp(fields[2], "lorahz") == 0 && field_count >= 4) {
+          if (cmdIsForMe(fields)) {
+            long mhz = atol(fields[3]);
+            if (mhz < 400 || mhz > 960) {
+              Serial.printf("[CMD] lorahz 越界(%ld)，400~960 MHz\r\n", mhz);
+            } else {
+              currentFreqHz = (uint32_t)mhz * 1000000UL;
+              saveUInt("freq", currentFreqHz);
+              Serial.printf("[CMD] LORA频率=%luMHz，重启\r\n", (unsigned long)mhz);
+              delay(100);
+              Serial.flush();
+              syncStateToRtc();
+              ESP.restart();
             }
           }
         }

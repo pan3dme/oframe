@@ -189,6 +189,7 @@ static int dtuCsqRssi = 0;           // DTU CSQ 信号强度�?
 static uint8_t dtuNetTimeFailCount = 0;  // DTU 网络时间连续失败计数器（达到 3 次复�?DTU�?
 static uint32_t rtcSendCount = 0;    // 对时上报计数�?
 static uint8_t localTxPower = DEFAULT_PWR; /* Persisted with the complete settings snapshot. */
+static uint32_t currentFreqHz = DEFAULT_FREQ; /* lorahz: saved separately, applied on RF wake */
 static int batteryValue = 85;    /* 电量(%): 每次对时上报前 ADC 实测刷新，初值 85 */
 static char configStr[32] = "30,0M,0M"; // 默认配置: 30分钟上报周期,开机时间0M,接收时间0M（可通过DTU修改）�?
 static char centerStr[32] = "";      // 农场中心坐标 "lat,lng"（空=未设置）
@@ -225,6 +226,12 @@ static uint32_t dtuLastSendTick = 0; // 上次发送时间戳（用�?100ms 间
 #define POWER_REC_OFF   320u
 #define POWER_MAGIC     0x52574F50u /* "POWR" */
 #define POWER_COMMIT    0x52573031u /* "POW1" */
+
+/* lorahz frequency record: 16 bytes at +336 in the config page. Kept separate
+ * from the V2 settings record so existing snapshots stay valid after upgrade. */
+#define FREQ_REC_OFF    336u
+#define FREQ_MAGIC      0x51524546u /* "FREQ" */
+#define FREQ_COMMIT     0x51524531u /* "FRE1" */
 
 typedef struct {
   uint32_t magic;    /* NAME_MAGIC */
@@ -408,7 +415,7 @@ PUTCHAR_PROTOTYPE {
  */
 static void printf_logo(void) {
   printf("CENTEN %s %luMHz\r\n", DEMO_VER,
-         (unsigned long)(DEFAULT_FREQ / 1000000u));
+         (unsigned long)(currentFreqHz / 1000000u));
 }
 
 /**
@@ -688,11 +695,12 @@ static uint8_t lora_rf_wake(void) {
     if (rf_init() == RF_OK) break;
   }
   if (retry == 3 || rf_set_default_para() != RF_OK ||
+      rf_set_freq(currentFreqHz) != RF_OK ||
       rf_set_tx_power(localTxPower) != RF_OK || centen_radio_spi_failed()) goto failed;
   rf_set_recv_flag(RADIO_FLAG_IDLE);
   rf_set_transmit_flag(RADIO_FLAG_IDLE);
   radioIrqPending = 0;
-  if (!radioEnterRx() || rf_read_freq() != DEFAULT_FREQ ||
+  if (!radioEnterRx() || rf_read_freq() != currentFreqHz ||
       rf_get_mode() != RF_MODE_RX || centen_radio_spi_failed()) goto failed;
   loraSwOn = radioProbeGood = 1;
   radioProbeTick = HAL_GetTick();
@@ -1375,6 +1383,13 @@ static int power_record_valid_at(uint32_t addr) {
       p[2] == ~p[1] && p[1] >= 1u && p[1] <= 23u;
 }
 
+static uint32_t freq_record_read(uint32_t address) {
+  const uint32_t *p = (const uint32_t *)(address + FREQ_REC_OFF);
+  if (p[0] == FREQ_MAGIC && p[3] == FREQ_COMMIT && p[2] == ~p[1] &&
+      p[1] >= 405000000u && p[1] <= 1080000000u) return p[1];
+  return 0;
+}
+
 static uint8_t flash_program_hwords(uint32_t addr, const uint8_t *bytes,
                                     uint32_t len) {
   uint32_t off;
@@ -1389,15 +1404,17 @@ static uint8_t flash_program_hwords(uint32_t addr, const uint8_t *bytes,
 static uint8_t flash_save_all(void) {
   CentenSettingsRecord record;
   FLASH_EraseInitTypeDef eraseInit = {0};
-  uint32_t pageError, address;
+  uint32_t pageError, address, oldFreq;
   const CentenSettingsRecord *old = (const CentenSettingsRecord *)configActiveAddr;
   uint8_t ok = 1;
+  oldFreq = configActiveAddr ? freq_record_read(configActiveAddr) : 0;
   centen_settings_prepare(&record, configStr, centerStr, deviceName,
                           localTxPower, configSequence + 1u);
   if (!centen_settings_valid(&record)) return 0;
   if (configActiveAddr && centen_settings_valid(old) &&
       strcmp(old->config, configStr) == 0 && strcmp(old->center, centerStr) == 0 &&
-      strcmp(old->name, deviceName) == 0 && old->power == localTxPower) return 1;
+      strcmp(old->name, deviceName) == 0 && old->power == localTxPower &&
+      oldFreq == currentFreqHz) return 1;
   address = configActiveAddr == CONFIG_PAGE_A ? CONFIG_PAGE_B : CONFIG_PAGE_A;
   eraseInit.TypeErase = FLASH_TYPEERASE_PAGES;
   eraseInit.PageAddress = address;
@@ -1408,7 +1425,16 @@ static uint8_t flash_save_all(void) {
                                  offsetof(CentenSettingsRecord, commit))) ok = 0;
   if (ok && memcmp((const void *)address, &record,
                    offsetof(CentenSettingsRecord, commit)) != 0) ok = 0;
-  /* This is the only commit. It covers config, center, name AND power. */
+  {
+    uint32_t freqRec[4];
+    freqRec[0] = FREQ_MAGIC;
+    freqRec[1] = currentFreqHz;
+    freqRec[2] = ~currentFreqHz;
+    freqRec[3] = FREQ_COMMIT;
+    if (ok && !flash_program_hwords(address + FREQ_REC_OFF,
+                                    (const uint8_t *)freqRec, sizeof(freqRec))) ok = 0;
+  }
+  /* Settings commit is written last; the frequency record has its own commit. */
   if (ok && HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD,
       address + offsetof(CentenSettingsRecord, commit), CENTEN_CONFIG_COMMIT) != HAL_OK) ok = 0;
   HAL_FLASH_Lock();
@@ -1483,10 +1509,16 @@ static void loadConfigFromFlash(void) {
       }
     }
   }
+  {
+    uint32_t savedFreq = configActiveAddr ? freq_record_read(configActiveAddr) : 0;
+    if (!savedFreq) savedFreq = freq_record_read(CONFIG_PAGE_A);
+    if (!savedFreq) savedFreq = freq_record_read(CONFIG_PAGE_B);
+    if (savedFreq) currentFreqHz = savedFreq;
+  }
   syncRelayCenter();
   loraSwOn = 1;
-  printf("[FLASH] cfg=%s center=%s sequence=%lu\r\n", configStr, centerStr,
-         (unsigned long)configSequence);
+  printf("[FLASH] cfg=%s center=%s sequence=%lu freq=%lu\r\n", configStr, centerStr,
+         (unsigned long)configSequence, (unsigned long)currentFreqHz);
   printConfigWindows();
 }
 
@@ -2088,7 +2120,7 @@ static void parseDtuCommand(char *buf) {
      * 只做一件事：改中继自己的发射功率。不缓存自己（避免死缓存占槽），
      * 不重�?CSQ/nettime（旧逻辑遗留）；功率不落盘，重启恢复默认 */
     uint32_t p;
-    if (!centen_parse_uint(val, 1, DEFAULT_FREQ < 565000000u ? 23u : 22u, &p)) return;
+    if (!centen_parse_uint(val, 1, currentFreqHz < 565000000u ? 23u : 22u, &p)) return;
     localTxPower = (uint8_t)p;
     radioPowerDirty = 1;
     if (loraSwOn && !radioTxActive &&
@@ -2098,6 +2130,20 @@ static void parseDtuCommand(char *buf) {
     if (!flash_save_all())
       printf("[DTU] save fail\r\n");
     return;
+  } else if (strcmp(cmd, "lorahz") == 0) {
+    /* value = frequency in MHz (405-960). Save first, then reboot so
+     * lora_rf_wake() re-locks the PAN3029 PLL on the new channel.
+     * Other devices are already relayed by the deviceId check above. */
+    uint32_t mhz;
+    if (!centen_parse_uint(val, 405, 960, &mhz)) {
+      printf("[DTU] lorahz bad %s\r\n", val);
+      return;
+    }
+    currentFreqHz = mhz * 1000000u;
+    if (!flash_save_all()) printf("[DTU] save fail\r\n");
+    printf("[DTU] lorahz %luMHz reboot\r\n", (unsigned long)mhz);
+    HAL_Delay(500);
+    recoveryReboot(CENTEN_FAULT_CMD);
   } else if (strcmp(cmd, "realyname") == 0) {
     /* realyname 更换设备名字 */
     /* value 格式: "v3-10=v3-11"  �? 目标设备=v3-10, 新名�?v3-11 */
@@ -2131,7 +2177,7 @@ static void parseDtuCommand(char *buf) {
       (unsigned long)radioTxTimeouts, (unsigned long)(radioRxRejected + radioJobsDropped));
     snprintf(infoStr, sizeof(infoStr), "%d|%s|INFO|%dT|%luHZ|%ddbm|%s|%lu|",
              MSG_TYPE_READINFO, deviceName, 0,
-             (unsigned long)(DEFAULT_FREQ / 1000000u),
+             (unsigned long)(currentFreqHz / 1000000u),
              (int)localTxPower, DEMO_VER, (unsigned long)rtcSendCount);
     sendToDtu(infoStr, dtuCsqRssi, 0);
     snprintf(infoStr, sizeof(infoStr), "%d|%s|ICCID|%s|", MSG_TYPE_READINFO,
@@ -2571,7 +2617,6 @@ int main(void) {
   /* USER CODE BEGIN 2 */
 
   // 打印启动信息
-  printf_logo();
   printf("[BOOT] flags=%08lX reason=%u streak=%lu backoff=%lums\r\n",
          (unsigned long)bootResetFlags, recoveryBootReason,
          (unsigned long)wdgStreak, (unsigned long)bootBackoffMs);
@@ -2582,6 +2627,7 @@ int main(void) {
   /* �?Flash 加载配置 */
   loadConfigFromFlash();
   loadNameFromFlash();   /* override default if a bindDeviceId was saved */
+  printf_logo();         /* now prints the persisted frequency */
   centen_debug_set_cmd_handler(processDebugCommandFrame); /* Pi USB-TTL commands */
 
   /* RTC 备份域启动（休眠调度 + 跨复位时间恢复）；曾同步过则软件时钟立即
@@ -2759,7 +2805,7 @@ int main(void) {
         uint32_t freq = rf_read_freq();
         uint8_t mode = rf_get_mode();
         rfChkTick = HAL_GetTick();
-        if (freq == DEFAULT_FREQ && mode == RF_MODE_RX && !centen_radio_spi_failed()) {
+        if (freq == currentFreqHz && mode == RF_MODE_RX && !centen_radio_spi_failed()) {
           rfChkFails = 0;
           radioProbeGood = 1;
           radioProbeTick = HAL_GetTick();
@@ -2767,7 +2813,7 @@ int main(void) {
           radioProbeGood = 0;
           rfChkFails++;
           printf("[RFCHK] fail %u: read=%lu expect=%lu\r\n",
-                 (unsigned)rfChkFails, (unsigned long)freq, (unsigned long)DEFAULT_FREQ);
+                 (unsigned)rfChkFails, (unsigned long)freq, (unsigned long)currentFreqHz);
           if (rfChkFails >= RF_CHK_FAIL_LIMIT) {
             char chkStr[56];
             /* 射频芯片异常：上报 8 类型数据给 DTU，携带回读频率值供服务器分析 */

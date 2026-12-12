@@ -34,6 +34,7 @@ Page({
   searchtimeValue: 1, // 搜星时间：下一次点击将发送的 value（1→2→…→10，到顶回1）
     relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
     debugValue: 0,     // debug：下一次点击将发送的 value（0↔1 切换）
+    loraHzValue: 433,  // LoRa 频段：433↔915 切换（点击发当前值，再翻转）
 
     // 发送日志
     sendLog: [],
@@ -220,6 +221,15 @@ Page({
 
   onQuickTxPower() {
     this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
+  },
+  // LoRa 频段：433↔915 切换（点击发当前值，再翻转到另一个，按钮显示下一次将发送的值）
+  onQuickLoraHz() {
+    const val = this.data.loraHzValue
+    this.setData({
+      cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: Number(this.data.cmdTime) || 0 }),
+      quickSelected: 28,
+      loraHzValue: val === 433 ? 915 : 433
+    })
   },
   // 搜星时间：每点一次 value +1（1→2→3→…→10），到 10 再点回 1；按钮上显示"下一次点击将发送的值"
   onQuickSearchTime() {

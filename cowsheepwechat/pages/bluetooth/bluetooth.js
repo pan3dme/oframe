@@ -27,7 +27,8 @@ Page({
     showCmdModal: false,
     cmdMode: '',
     cmdText: '',
-    cmdQuickSelected: 0  // 当前选中的快捷按钮（value值），0=未选中
+    cmdQuickSelected: 0,  // 当前选中的快捷按钮（value值），0=未选中
+    loraHzValue: 433      // LoRa 频段：433↔915 切换
   },
 
   _scanTimer: null,       // 扫描超时定时器
@@ -507,6 +508,15 @@ Page({
   // 快捷填充：修改设备名（value 格式 "目标设备名=新设备名"，如 v0-0=v0-0，用户改成实际名字后发送）
   onQuickRelayName() {
     this.setData({ cmdText: JSON.stringify({ cmd: 'realyname', value: 'v0-0=v0-0', time: 0 }), cmdQuickSelected: 25 })
+  },
+  // 快捷填充：LoRa 频段 433↔915 切换（点击发当前值，再翻转；按钮显示下一次将发送的值）
+  onQuickLoraHz() {
+    const val = this.data.loraHzValue
+    this.setData({
+      cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: 0 }),
+      cmdQuickSelected: 28,
+      loraHzValue: val === 433 ? 915 : 433
+    })
   },
 
   onCmdInput(e) {

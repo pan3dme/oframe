@@ -42,6 +42,7 @@ static char gName[16] = "v0-100";
 static char gConfig[32] = "30,0M,0M";
 static char gCenter[32] = "";
 static uint8_t gPower = DEFAULT_POWER;
+static uint32_t gFreqHz = DEFAULT_FREQ_HZ;
 static uint8_t gLoraSw = 1;
 static uint8_t gPrevLoraWin = 1;
 static uint8_t gPrevDtuWin = 1;
@@ -496,7 +497,7 @@ static bool in_lora_window(void) { return in_window(config_code(gConfig, 2)); }
 /* ------------------------------- settings ------------------------------ */
 
 static uint8_t max_tx_power(void) {
-    return (DEFAULT_FREQ_HZ < 565000000u) ? 23u : 22u;
+    return (gFreqHz < 565000000u) ? 23u : 22u;
 }
 
 static void save_reboot_reason(uint8_t reason) {
@@ -525,6 +526,7 @@ void centen_save_settings(void) {
     prefs.putString("cfg", gConfig);
     prefs.putString("center", gCenter);
     prefs.putUChar("power", gPower);
+    prefs.putUInt("freq", gFreqHz);
     prefs.end();
     ++gSeq;
 }
@@ -534,6 +536,7 @@ static void load_settings(void) {
     String n = prefs.getString("name", gName);
     String c = prefs.getString("cfg", gConfig);
     String ctr = prefs.getString("center", "");
+    gFreqHz = prefs.getUInt("freq", DEFAULT_FREQ_HZ);
     gPower = prefs.getUChar("power", DEFAULT_POWER);
     gSeq = prefs.getUInt("seq", 0);
     gRebootReason = prefs.getUChar("rstreason", 0);
@@ -544,6 +547,7 @@ static void load_settings(void) {
     ctr.toCharArray(gCenter, sizeof(gCenter));
     if (!device_name_valid(gName)) strcpy(gName, "v0-100");
     if (!config_valid(gConfig) || !config_windows_valid(gConfig)) strcpy(gConfig, "30,0M,0M");
+    if (gFreqHz < 400000000UL || gFreqHz > 960000000UL) gFreqHz = DEFAULT_FREQ_HZ;
     if (gPower < 1 || gPower > max_tx_power()) gPower = DEFAULT_POWER;
     sync_relay_center();
     gBootReportPending = (gRebootReason != 0);
@@ -552,7 +556,9 @@ static void load_settings(void) {
 }
 
 void centen_print_settings(void) {
-    centen_debug_printf("[CFG] name=%s cfg=%s center=%s p=%u\r\n", gName, gConfig, gCenter, gPower);
+    centen_debug_printf("[CFG] name=%s cfg=%s center=%s p=%u f=%luMHz\r\n",
+                        gName, gConfig, gCenter, gPower,
+                        (unsigned long)(gFreqHz / 1000000UL));
 }
 
 /* ---------------------------- time / reports --------------------------- */
@@ -564,7 +570,7 @@ uint32_t centen_now_sec(void) {
 
 bool centen_time_valid(void) { return gTimeValid; }
 const char *centen_device_name(void) { return gName; }
-uint32_t centen_freq_hz(void) { return DEFAULT_FREQ_HZ; }
+uint32_t centen_freq_hz(void) { return gFreqHz; }
 uint8_t centen_tx_power(void) { return gPower; }
 bool centen_lora_enabled(void) { return gLoraSw != 0; }
 uint32_t centen_report_interval_ms(void) { return (uint32_t)config_period(gConfig) * 60000UL; }
@@ -1014,7 +1020,7 @@ static void send_time_sync_to_dtu(void) {
 static void send_readinfo(void) {
     char s[96];
     snprintf(s, sizeof(s), "%d|%s|INFO|0T|%luHZ|%udbm|V1.4|%lu|",
-             CENTEN_MSG_READINFO, gName, (unsigned long)(DEFAULT_FREQ_HZ / 1000000UL),
+             CENTEN_MSG_READINFO, gName, (unsigned long)(gFreqHz / 1000000UL),
              (unsigned int)gPower, (unsigned long)gSendCount);
     send_frame_to_dtu(s);
     snprintf(s, sizeof(s), "%d|%s|ICCID|%s|", CENTEN_MSG_READINFO, gName, gIccid);
@@ -1136,6 +1142,19 @@ static void execute_command(CentenCommand *cmd) {
             gPowerDirty = 1;
             centen_save_settings();
             centen_debug_printf("[CMD] txp %u\r\n", (unsigned int)p);
+        }
+    } else if (strcmp(c, "lorahz") == 0) {
+        uint32_t mhz = 0;
+        if (parse_uint(v, 400, 960, &mhz)) {
+            gFreqHz = mhz * 1000000UL;
+            centen_save_settings();
+            centen_debug_printf("[CMD] lorahz %luMHz, reboot\r\n", (unsigned long)mhz);
+            save_reboot_reason(CENTEN_RST_REASON_RELAY);
+            Serial.flush();
+            delay(300);
+            esp_restart();
+        } else {
+            centen_debug_printf("[CMD] lorahz bad %s (400-960MHz)\r\n", v);
         }
     } else if (strcmp(c, "readinfo") == 0) {
         send_readinfo();
@@ -1374,7 +1393,8 @@ void centen_init(HardwareSerial *dtu) {
     wdtCfg.trigger_panic = true;
     esp_task_wdt_init(&wdtCfg);
     esp_task_wdt_add(NULL);
-    centen_debug_printf("[BOOT] %s cfg=%s p=%u\r\n", gName, gConfig, gPower);
+    centen_debug_printf("[BOOT] %s cfg=%s p=%u f=%luMHz\r\n",
+                        gName, gConfig, gPower, (unsigned long)(gFreqHz / 1000000UL));
 }
 
 void centen_loop(void) {

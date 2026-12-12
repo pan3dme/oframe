@@ -2,7 +2,8 @@
  * esp32_centen - ESP32-S3 / SX1262 version of STM32_LORA_CENTEN
  *
  * Board: Heltec WiFi LoRa 32 (V4)
- * LoRa:  SX1262, 915MHz / SF11 / BW125 / CR4-8 / HW-CRC OFF + SW CRC16
+ * LoRa:  SX1262, 915MHz default (lorahz cmd: 400-960MHz) / SF11 / BW125 /
+ *        CR4-8 / HW-CRC OFF + SW CRC16
  * DTU:   Serial2, 115200, RX=39, TX=38, CENTEN_DTU_ENABLE=1 (queries
  *        config,get,nettime for the clock that feeds "4|ts|name")
  * Debug: USB Serial, 115200; accepts JSON commands just like CENTEN USART1

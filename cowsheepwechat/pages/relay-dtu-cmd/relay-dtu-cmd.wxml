@@ -28,6 +28,7 @@
       <button class="quick-btn {{quickSelected === 14 ? 'quick-active' : ''}}" bindtap="onQuickAction">🎬 action</button>
       <button class="quick-btn {{quickSelected === 21 ? 'quick-active' : ''}}" bindtap="onQuickReadInfo">ℹ️ 获取信息</button>
       <button class="quick-btn {{quickSelected === 16 ? 'quick-active' : ''}}" bindtap="onQuickTxPower">📡 发射功率</button>
+      <button class="quick-btn {{quickSelected === 28 ? 'quick-active' : ''}}" bindtap="onQuickLoraHz">📻 LORA HZ({{loraHzValue}})</button>
       <button class="quick-btn {{quickSelected === 17 ? 'quick-active' : ''}}" bindtap="onQuickLoraSw">🔘 开关LORA({{loraSwValue}})</button>
       <button class="quick-btn {{quickSelected === 18 ? 'quick-active' : ''}}" bindtap="onQuickRelayReboot">🔄 重启中继</button>
       <button class="quick-btn {{quickSelected === 19 ? 'quick-active' : ''}}" bindtap="onQuickConfig">⚙️ 配置下发</button>
