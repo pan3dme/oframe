@@ -737,6 +737,17 @@ static void txCountNext(void)
  * @param  msg: ??'\0' 结尾的帧字符串（连同结束符一起发送）
  * @note   原本 5 处上行帧各自复制同一段三行发送样板，统一收敛于此
  */
+static uint16_t loraCrc16(const uint8_t *data, uint16_t len)
+{
+  uint16_t crc = 0xFFFFu;
+  for (uint16_t i = 0; i < len; ++i) {
+    crc ^= (uint16_t)data[i] << 8;
+    for (uint8_t b = 0; b < 8u; ++b)
+      crc = (crc & 0x8000u) ? (uint16_t)((crc << 1) ^ 0x1021u) : (uint16_t)(crc << 1);
+  }
+  return crc;
+}
+
 static void loraTx(const char *msg, uint8_t withRx)
 {
   char frame[TX_LEN];
@@ -761,16 +772,23 @@ static void loraTx(const char *msg, uint8_t withRx)
     }
   }
 
-  /* Keep the existing on-air cap, including the trailing NUL. */
+  /* HW CRC off; on air = <text><NUL><crc_lo><crc_hi>.
+   * CRC16 covers <text><NUL>. Cap keeps total (len+3) <= LORA_TX_MAX. */
+  uint8_t txbuf[LORA_TX_MAX + 4u];
   uint32_t len = strlen(out);
   uint32_t tx_time = 1000u, start;
+  uint16_t crc;
   uint8_t txFail = 0u;
-  if (len > LORA_TX_MAX - 1u)
-    len = LORA_TX_MAX - 1u;
+  if (len > LORA_TX_MAX - 3u)
+    len = LORA_TX_MAX - 3u;
+  memcpy(txbuf, out, len + 1u);
+  crc = loraCrc16(txbuf, (uint16_t)(len + 1u));
+  txbuf[len + 1u] = (uint8_t)(crc & 0xFFu);
+  txbuf[len + 2u] = (uint8_t)(crc >> 8);
   Safety_Begin(STAGE_TX, 8000u);
   rf_set_transmit_flag(RADIO_FLAG_IDLE);
   start = HAL_GetTick();
-  if (rf_single_tx_data((uint8_t *)out, len + 1u, &tx_time) != RF_OK)
+  if (rf_single_tx_data(txbuf, (uint8_t)(len + 3u), &tx_time) != RF_OK)
     Safety_Reset(RESET_TX);
   while (rf_get_transmit_flag() == RADIO_FLAG_IDLE) {
     if ((uint32_t)(HAL_GetTick() - start) >= TX_DONE_WAIT_MS) {
@@ -814,7 +832,7 @@ static void loraTx(const char *msg, uint8_t withRx)
   rf_set_transmit_flag(RADIO_FLAG_IDLE);
   Safety_Begin(withRx ? STAGE_RX : STAGE_MAIN, withRx ? RX_STAGE_LIMIT_MS : 15000u);
   printf("[TX%s] %luB: %s\r\n", txFail ? " FAIL" : "",
-         (unsigned long)(len + 1u), out);
+         (unsigned long)(len + 3u), out);
 }
 
 /**
@@ -3031,6 +3049,26 @@ static void openRxWindow5000(void)
     for (uint8_t i = 0; i < local_size; i++)
       local_buf[i] = RxDoneParams.Payload[i];
     __enable_irq();
+
+    /* SW CRC16: on air <text><NUL><crc_lo><crc_hi>. Drop on mismatch so a
+     * corrupted command is never acted on. */
+    if (local_size >= 4u) {
+      uint16_t want = loraCrc16(local_buf, (uint16_t)(local_size - 2u));
+      uint16_t got = (uint16_t)local_buf[local_size - 2u] |
+                     ((uint16_t)local_buf[local_size - 1u] << 8);
+      if (want != got) {
+        rxCrcErrCount++;
+        if (!windowPrintOff) printf("[RX] SW CRC error, drop\r\n");
+        Safety_Begin(STAGE_MAIN, 15000u);
+        return;
+      }
+      local_size -= 2u; /* strip CRC, keep <text><NUL> */
+    } else {
+      rxCrcErrCount++;
+      if (!windowPrintOff) printf("[RX] SW CRC error (short), drop\r\n");
+      Safety_Begin(STAGE_MAIN, 15000u);
+      return;
+    }
 
     if (local_size < RX_LEN)
       local_buf[local_size] = '\0';

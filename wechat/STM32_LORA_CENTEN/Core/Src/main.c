@@ -21,6 +21,7 @@
 #include "pan3029_port.h" // PAN3029 硬件端口适配层头文件
 #include "pan3029_rf.h"   // PAN3029 LoRa 射频驱动头文�?
 #include "radio.h"        // LoRa 射频参数配置 (DEFAULT_FREQ/DEFAULT_SF �?
+#include "crc.h"          // CRC16-CCITT (SW frame check)
 #include "stdio.h"        // 标准输入输出库，用于 printf 调试输出
 #include "stdlib.h"       // 标准库函数，提供 atoi() 等工具函�?
 #include "string.h"       // 字符串处理库，提�?memcpy/strncmp/memset 等函�?
@@ -425,12 +426,19 @@ static int radioEnterRx(void) {
 
 static int startLoraTx(const uint8_t *data, int len, int pendingSlot) {
   uint32_t txTime = 0;
+  uint8_t frame[CENTEN_LORA_TX_MAX + 4u];
+  uint16_t crc;
   if (!loraSwOn || radioTxActive || len <= 0)
     return 0;
-  if (len > CENTEN_LORA_TX_MAX)
-    len = CENTEN_LORA_TX_MAX; /* cap: keep one frame at 36 bytes on air */
+  if (len > CENTEN_LORA_TX_MAX - 3)
+    len = CENTEN_LORA_TX_MAX - 3; /* cap: text+NUL+CRC <= 36 bytes on air */
+  memcpy(frame, data, (size_t)len);
+  frame[len] = 0u;
+  crc = crc16(frame, (uint16_t)(len + 1));
+  frame[len + 1] = (uint8_t)(crc & 0xFFu);
+  frame[len + 2] = (uint8_t)(crc >> 8);
   rf_set_transmit_flag(RADIO_FLAG_IDLE);
-  if (rf_single_tx_data((uint8_t *)data, (uint8_t)len, &txTime) != RF_OK ||
+  if (rf_single_tx_data(frame, (uint8_t)(len + 3), &txTime) != RF_OK ||
       centen_radio_spi_failed()) {
     scheduleRadioRecovery();
     return 0;
@@ -551,7 +559,24 @@ static void OnSlave(void) {
   if (!loraSwOn || radioTxActive) return;
   if (rf_get_recv_flag() == RADIO_FLAG_RXDONE) {
     rf_set_recv_flag(RADIO_FLAG_IDLE);
-    int textSize = centen_text_payload_size(RxDoneParams.Payload, RxDoneParams.Size, RX_LEN);
+    /* SW CRC16: on air <text><NUL><crc_lo><crc_hi>. Verify then strip so a
+     * corrupted frame is never relayed. */
+    if (RxDoneParams.Size < 4u) {
+      radioRxRejected++;
+      radioEnterRx();
+      return;
+    }
+    {
+      uint16_t crcWant = crc16(RxDoneParams.Payload, (uint16_t)(RxDoneParams.Size - 2u));
+      uint16_t crcGot = (uint16_t)RxDoneParams.Payload[RxDoneParams.Size - 2u] |
+                        ((uint16_t)RxDoneParams.Payload[RxDoneParams.Size - 1u] << 8);
+      if (crcWant != crcGot) {
+        radioRxRejected++;
+        radioEnterRx();
+        return;
+      }
+    }
+    int textSize = centen_text_payload_size(RxDoneParams.Payload, (size_t)(RxDoneParams.Size - 2u), RX_LEN);
     if (textSize <= 0) {
       radioRxRejected++;
       radioEnterRx();

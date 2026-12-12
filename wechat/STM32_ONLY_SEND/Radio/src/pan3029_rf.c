@@ -23,8 +23,8 @@
     RF_BUS_RETURN(RF_FAIL); } while (0)
 
 
-#define USE_MODEM_CHIRPlOT
-// #define USE_MODEM_LORA
+// #define USE_MODEM_CHIRPlOT
+#define USE_MODEM_LORA
 
 /*
  * flag that indicate if a new packet is received.
@@ -2583,7 +2583,7 @@ RF_Err_t rf_set_default_para(void)
 #if defined( USE_MODEM_LORA )		
 	set_test_mode1_reg();//LoRa模式
 #endif
-	RF_ASSERT(rf_set_crc(CRC_ON));//开启CRC	
+	RF_ASSERT(rf_set_crc(CRC_OFF));//开启CRC	
  
     RF_ASSERT(rf_set_freq(DEFAULT_FREQ));
     RF_ASSERT(rf_set_code_rate(DEFAULT_CR));

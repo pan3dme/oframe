@@ -25,4 +25,5 @@ ly-020-software/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\user\centen_support.h ..\user\centen_uart.h \
   ..\user\centen_recovery.h ..\Common\inc\common_test.h \
   ..\Common\RadioF103\inc\pan3029_port.h \
-  ..\Common\RadioF103\inc\pan3029_rf.h ..\Common\RadioF103\inc\radio.h
+  ..\Common\RadioF103\inc\pan3029_rf.h ..\Common\RadioF103\inc\radio.h \
+  ..\Common\RadioF103\inc\crc.h
