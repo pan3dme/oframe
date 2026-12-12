@@ -45,7 +45,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER     "V2.17"
+#define DEMO_VER     "V2.18"
 #define GPS_MIN_BATTERY_PCT 30u /* below this: GPS off; LoRa remains available */
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
@@ -2557,32 +2557,13 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
 
   switch (msg_type) {
     case MSG_TYPE_SYN_TIME:
-      /* 4|timestamp|NN|中结??—??验证码算法与 CENTEN 中继端完全一致：
-       *   NN = timestamp 各位数字之和的个??十位（数位和 % 100?? 位）
-       *   ?? 1794048626 ??数位??47 ??"47"
-       * 子设备用收到??timestamp 重算比对，不匹配视为干扰??损坏帧，
-       * 直接丢弃本次对时（时间、锚点、晶振偏差全都不动） */
-      if (field_count >= 3) {
+      /* 4|timestamp|relayName  (verify-code field removed; SW CRC16 already
+       * guarantees integrity, so no digit-sum check is needed) */
+      if (field_count >= 2) {
         uint32_t recvTs = (uint32_t)atoi(fields[1]);
-        uint32_t recvCode = (uint32_t)atoi(fields[2]);
-        uint32_t digitSum = 0u, t = recvTs;
-        uint32_t wantCode;
-        uint32_t nowTick = rtc_read_counter();  /* RTC 秒（STOP 期间连续??*/
+        uint32_t nowTick = rtc_read_counter();
 
-        while (t) { digitSum += t % 10u; t /= 10u; }
-        wantCode = digitSum % 100u;
-
-        /* 验证码不匹配 ??拒绝本次对时 */
-        if (recvCode != wantCode) {
-          printf("[SYNC] 代号错误(%02lu/%02lu)，拒绝\r\n",
-                 (unsigned long)recvCode, (unsigned long)wantCode);
-          break;
-        }
-
-        /* 无效对时防护：年份必须在 1970~2032 之间，否则视为无效对时信息，
-         * 不同步本机时间（已对时保持原样，未对时继续等有效值）??
-         * 覆盖场景：atoi 解析失败(=0??970 之前按无效算不上,??0 明显????
-         * 下发错误值、时间戳字段损坏??*/
+        /* Invalid time guard: accept only year 1970..2032 */
         if (recvTs == 0 || timestampYear(recvTs) > 2032u) {
           printf("[SYNC] 时间戳=%lu 年份越界，忽略\r\n",
                  (unsigned long)recvTs);
@@ -2596,7 +2577,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
          * ????????????????? timeSynced ??"??ζ??"·??????ê??
          * ????????????????м???????в??????????????????*/
         {
-          const char *rid = (field_count >= 4) ? fields[3] : "";
+          const char *rid = (field_count >= 3) ? fields[2] : "";
           if (lastSyncRelaySeen && strcmp(rid, lastSyncRelay) != 0) {
             printf("[Sync] 中继%s->%s，重新锚定\r\n",
                    lastSyncRelay[0] ? lastSyncRelay : "?",

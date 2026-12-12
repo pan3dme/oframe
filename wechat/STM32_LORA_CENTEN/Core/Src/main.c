@@ -77,7 +77,7 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER "V1.5"                // 演示版本�?
+#define DEMO_VER "V1.6"                // 演示版本�?
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节�?
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
@@ -538,10 +538,9 @@ static void serviceRadio(void) {
     len = centen_command_frame(txData, sizeof(txData), loraJobs[selected].deviceId, "upgps", "0");
     if (len > 0) startLoraTx((uint8_t *)txData, len, -1);
   } else if (dtuTimeValid) {
-    uint32_t ts = getCurrentTimestamp(), sum = 0, t = ts;
-    while (t) { sum += t % 10u; t /= 10u; }
-    len = snprintf(txData, sizeof(txData), "%d|%lu|%02lu|%s", MSG_TYPE_SYN_TIME,
-        (unsigned long)ts, (unsigned long)(sum % 100u), deviceName);
+    uint32_t ts = getCurrentTimestamp();
+    len = snprintf(txData, sizeof(txData), "%d|%lu|%s", MSG_TYPE_SYN_TIME,
+        (unsigned long)ts, deviceName);
     if (len > 0 && len < (int)sizeof(txData)) startLoraTx((uint8_t *)txData, len, -1);
   }
   loraJobs[selected].used = 0;
