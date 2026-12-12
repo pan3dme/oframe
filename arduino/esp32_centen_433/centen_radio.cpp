@@ -57,7 +57,7 @@ void centen_radio_init(void) {
     apply_config(gLastPower);
     Radio.Rx(0);
     gRadioReady = true;
-    centen_debug_printf("[LoRa] SX1262 %luHz SF11 BW125 CR4/8 CRC_OFF power=%u\r\n",
+    centen_debug_printf("[LoRa] SX1262 %luHz SF11 BW125 CR4/8 SW-CRC16 power=%u\r\n",
                         (unsigned long)centen_freq_hz(), gLastPower);
 }
 

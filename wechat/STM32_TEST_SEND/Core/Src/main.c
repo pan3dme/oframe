@@ -615,12 +615,35 @@ static void txCountNext(void)
  * @param  msg: �?'\0' 结尾的帧字符串（连同结束符一起发送）
  * @note   原本 5 处上行帧各自复制同一段三行发送样板，统一收敛于此
  */
+/* CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflect/xorout.
+ * Must match centen_crc16() in ESP32 centen_core.cpp. */
+static uint16_t loraCrc16(const uint8_t *data, uint16_t len)
+{
+  uint16_t crc = 0xFFFFu;
+  for (uint16_t i = 0; i < len; ++i) {
+    crc ^= (uint16_t)data[i] << 8;
+    for (uint8_t b = 0; b < 8u; ++b)
+      crc = (crc & 0x8000u) ? (uint16_t)((crc << 1) ^ 0x1021u) : (uint16_t)(crc << 1);
+  }
+  return crc;
+}
+
+/* HW CRC off; append SW CRC16 (2 bytes, low first) after the trailing NUL.
+ * Frame = <msg><NUL><crc_lo><crc_hi>; CRC covers <msg><NUL>. */
 static void loraTx(const char *msg)
 {
   uint32_t tx_time = 1000u, start = HAL_GetTick();
+  uint8_t txbuf[TX_LEN + 8u];
+  size_t msglen = strlen(msg);
+  uint16_t crc;
+  if (msglen + 3u > sizeof(txbuf)) msglen = sizeof(txbuf) - 3u;
+  memcpy(txbuf, msg, msglen + 1u);
+  crc = loraCrc16(txbuf, (uint16_t)(msglen + 1u));
+  txbuf[msglen + 1u] = (uint8_t)(crc & 0xFFu);
+  txbuf[msglen + 2u] = (uint8_t)(crc >> 8);
   Safety_Begin(STAGE_TX, 6000u);
   rf_set_transmit_flag(RADIO_FLAG_IDLE);
-  if (rf_single_tx_data((uint8_t *)msg, strlen(msg) + 1u, &tx_time) != RF_OK)
+  if (rf_single_tx_data(txbuf, (uint8_t)(msglen + 3u), &tx_time) != RF_OK)
     Safety_Reset(RESET_TX);
   while (rf_get_transmit_flag() == RADIO_FLAG_IDLE) {
     if ((uint32_t)(HAL_GetTick() - start) >= 5000u) Safety_Reset(RESET_TX);

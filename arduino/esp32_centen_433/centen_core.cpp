@@ -17,6 +17,19 @@
 #define DTU_BOOT_GRACE_MS    120000UL
 #define BOOT_GRACE_MS        60000UL
 
+/* CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflect/xorout.
+ * Must match loraCrc16() in STM32_TEST_SEND main.c. */
+static uint16_t centen_crc16(const uint8_t *data, uint16_t len) {
+    uint16_t crc = 0xFFFFu;
+    for (uint16_t i = 0; i < len; ++i) {
+        crc ^= (uint16_t)data[i] << 8;
+        for (uint8_t b = 0; b < 8u; ++b)
+            crc = (crc & 0x8000u) ? (uint16_t)((crc << 1) ^ 0x1021u)
+                                  : (uint16_t)(crc << 1);
+    }
+    return crc;
+}
+
 static HardwareSerial *gDtu = NULL;
 static Preferences prefs;
 static void (*gSerialBleSink)(const char *) = NULL;
@@ -847,6 +860,18 @@ static void rebuild_frame(char seg[][96], int count, char *out, size_t size) {
 
 void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr) {
     if (!size || size >= CENTEN_LORA_RX_MAX) return;
+    /* Software CRC16 (trailing 2 bytes, low first). Drop frame on mismatch. */
+    if (size < 4u) return;
+    {
+        uint16_t want = centen_crc16(payload, (uint16_t)(size - 2u));
+        uint16_t got = (uint16_t)payload[size - 2u] | ((uint16_t)payload[size - 1u] << 8);
+        if (want != got) {
+            centen_debug_printf("[RF] crc drop n=%u want=%04X got=%04X\r\n",
+                                (unsigned)size, (unsigned)want, (unsigned)got);
+            return;
+        }
+        size -= 2u; /* strip CRC; remainder is <msg><NUL> */
+    }
     char frame[CENTEN_LORA_RX_MAX];
     memcpy(frame, payload, size);
     frame[size] = 0;

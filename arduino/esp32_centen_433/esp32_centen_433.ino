@@ -2,7 +2,7 @@
  * esp32_centen - ESP32-S3 / SX1262 version of STM32_LORA_CENTEN
  *
  * Board: Heltec WiFi LoRa 32 (V4)
- * LoRa:  SX1262, 433MHz / SF11 / BW125 / CR4-8 / CRC_OFF
+ * LoRa:  SX1262, 433MHz / SF11 / BW125 / CR4-8 / CRC_ON
  * DTU:   Serial2, 115200, RX=39, TX=38
  * Debug: USB Serial, 115200; accepts JSON commands just like CENTEN USART1
  * BLE:   FFE0/FFE1, writes feed the command parser, serial logs are notified
