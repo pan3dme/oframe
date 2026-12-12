@@ -39,9 +39,9 @@ static RadioEvents_t gEvents;
 static void apply_config(uint8_t power) {
     Radio.SetChannel(centen_freq_hz());
     Radio.SetPublicNetwork(false);
-    Radio.SetRxConfig(MODEM_LORA, CENTEN_BW_125_INDEX, LORA_SF11, LORA_CR_4_5,
+    Radio.SetRxConfig(MODEM_LORA, CENTEN_BW_125_INDEX, LORA_SF11, LORA_CR_4_8,
                       0, 8, 0, 0, 0, false, 0, 0, false, false);
-    Radio.SetTxConfig(MODEM_LORA, power, 0, CENTEN_BW_125_INDEX, LORA_SF11, LORA_CR_4_5,
+    Radio.SetTxConfig(MODEM_LORA, power, 0, CENTEN_BW_125_INDEX, LORA_SF11, LORA_CR_4_8,
                       8, false, false, 0, 0, false, 1000);
 }
 
@@ -57,7 +57,7 @@ void centen_radio_init(void) {
     apply_config(gLastPower);
     Radio.Rx(0);
     gRadioReady = true;
-    centen_debug_printf("[LoRa] SX1262 %luHz SF11 power=%u\r\n",
+    centen_debug_printf("[LoRa] SX1262 %luHz SF11 BW125 CR4/8 CRC_OFF power=%u\r\n",
                         (unsigned long)centen_freq_hz(), gLastPower);
 }
 
