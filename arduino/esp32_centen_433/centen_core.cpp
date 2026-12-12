@@ -1109,11 +1109,34 @@ static void execute_command(CentenCommand *cmd) {
             else centen_debug_printf("[CMD] debug %lu\r\n", (unsigned long)d);
         }
     } else if (strcmp(c, "realyname") == 0) {
+        /* value: "<targetDevId>=<newName>". If the target is the relay's own
+         * name, rename ourselves (gName) instead of queueing a useless
+         * downlink addressed to ourselves. */
         char *eq = strchr(v, '=');
         if (eq && eq != v && eq[1]) {
             *eq = 0;
-            centen_debug_printf("[CMD] rn %s=%s\r\n", v, eq + 1);
-            cache_pending(v, "realyname", eq + 1, cmd->timeMin);
+            const char *target = v;
+            const char *newName = eq + 1;
+            centen_debug_printf("[CMD] rn %s=%s\r\n", target, newName);
+            if (strcmp(target, gName) == 0) {
+                if (strcmp(newName, gName) == 0) {
+                    centen_debug_printf("[CMD] rn unchanged\r\n");
+                } else if (!device_name_valid(newName)) {
+                    centen_debug_printf("[CMD] rn bad name\r\n");
+                } else {
+                    strncpy(gName, newName, sizeof(gName) - 1);
+                    gName[sizeof(gName) - 1] = 0;
+                    centen_save_settings();
+                    centen_debug_printf("[CMD] relay renamed -> %s, reboot\r\n", gName);
+                    /* BLE advertised name is fixed at init(); restart so it
+                     * comes back up advertising the new device name. */
+                    Serial.flush();
+                    delay(300);
+                    esp_restart();
+                }
+            } else {
+                cache_pending(target, "realyname", newName, cmd->timeMin);
+            }
         } else {
             centen_debug_printf("[CMD] realyname bad\r\n");
         }
