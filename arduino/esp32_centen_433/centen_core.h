@@ -33,11 +33,13 @@
 #define CENTEN_RX_ONLY_TEST 0
 #endif
 
-/* Set to 0 when no DTU module is attached: skips boot/periodic DTU queries
+/* DTU module fitted by default: enables boot/periodic DTU queries
  * (config,get,csq/nettime/iccid/imsi) and the DTU/PING reboot watchdogs.
- * All DTU logic stays compiled in; set to 1 when a DTU chip is fitted. */
+ * Keep this in the header: a #define in the .ino only affects that
+ * translation unit, centen_core.cpp would still see 0 and never ask for
+ * the network time. Set to 0 when no DTU is attached. */
 #ifndef CENTEN_DTU_ENABLE
-#define CENTEN_DTU_ENABLE 0
+#define CENTEN_DTU_ENABLE 1
 #endif
 
 typedef struct {

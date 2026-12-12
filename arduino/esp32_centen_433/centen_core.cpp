@@ -9,7 +9,7 @@
 #include <time.h>
 
 #define TIME_DICT "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-#define DEFAULT_FREQ_HZ 433000000UL
+#define DEFAULT_FREQ_HZ 915000000UL
 #define DEFAULT_POWER   22u
 #define DTU_FIRST_QUERY_MS   3000UL
 #define DTU_QUERY_GAP_MS     300UL
@@ -53,7 +53,7 @@ static uint8_t gPowerDirty = 0;
 static int32_t gCenterLatI = 0, gCenterLngI = 0;
 static bool gCenterValid = false;
 
-static bool gTimeValid = false;
+static bool gTimeValid = false;   /* real timestamp from DTU/app */
 static uint32_t gNetTime = 0;
 static uint32_t gNetTick = 0;
 static uint32_t gCsqTick = 0;
@@ -765,16 +765,7 @@ static void send_lora_now(const char *text, int pendingSlot = -1) {
     if (!gLoraSw) return;
     gRadioTxPendingSlot = pendingSlot;
     gRadioTxGeneration = (pendingSlot >= 0) ? gPending[pendingSlot].gen : 0;
-    {
-        char hex[3 * 20 + 1];
-        size_t hp = 0;
-        for (size_t i = 0; i < (n + 3u) && i < 20u; ++i) {
-            int w = snprintf(hex + hp, sizeof(hex) - hp, "%02X ", (unsigned)frame[i]);
-            if (w <= 0) break;
-            hp += (size_t)w;
-        }
-        centen_debug_printf("[TX] %uB %s hex=%s\r\n", (unsigned)(n + 3u), text, hex);
-    }
+    centen_debug_printf("[TX] %s\r\n", text);
     centenRadioSend(frame, (uint16_t)(n + 3u));
     gRadioTxActive = 1;
     gRadioTxTick = millis();
@@ -810,11 +801,11 @@ static void service_replies(void) {
                  (unsigned long)ts, gName);
         send_lora_now(out);
     } else {
-        /* No network clock yet: nothing sensible can be handed down. */
+        /* Relay clock never synchronised: refuse to hand down a bogus "4". */
         static uint32_t lastWarn = 0;
         if (now - lastWarn > 5000UL) {
             lastWarn = now;
-            centen_debug_printf("[SYN] no net time, skip 4|ts|%s\r\n", j->dev);
+            centen_debug_printf("[SYN] relay time invalid, skip 4|ts|%s\r\n", j->dev);
         }
     }
     j->used = false;
@@ -823,7 +814,10 @@ static void service_replies(void) {
 static void split_pipe(const char *s, char seg[][96], int *count, int max) {
     int n = 0;
     const char *p = s;
-    while (*p && n < max) {
+    /* do/while, not while: a trailing '|' yields a final empty field, so
+     * rebuilding the frame keeps it ("2|dev|0|99|1|" must not become
+     * "2|dev|0|99|1" when reported to the DTU). */
+    do {
         const char *q = strchr(p, '|');
         size_t len = q ? (size_t)(q - p) : strlen(p);
         if (len >= 96) len = 95;
@@ -832,7 +826,7 @@ static void split_pipe(const char *s, char seg[][96], int *count, int max) {
         ++n;
         if (!q) break;
         p = q + 1;
-    }
+    } while (n < max);
     *count = n;
 }
 
@@ -866,8 +860,11 @@ static void replace_time_segment(char seg[][96], int count) {
         snprintf(seg[2], 96, "%lu", (unsigned long)field);
         return;
     }
-    if (!gTimeValid) return;
-    uint32_t days = centen_now_sec() / 86400UL;
+    /* Turning "seconds of today" into an absolute timestamp needs a valid
+     * relay clock; without one the raw field is forwarded as-is. */
+    uint32_t nowSec = centen_now_sec();
+    if (!nowSec) return;
+    uint32_t days = nowSec / 86400UL;
     uint32_t year = 1970, month = 1, day = 1;
     while (true) {
         uint32_t leap = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ? 1u : 0u;
@@ -953,9 +950,21 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
         send_to_dtu(rebuilt, (int)rssi, (int)snr);
     }
     if (type == CENTEN_MSG_GPS || type == CENTEN_MSG_TIME) {
+        uint32_t now = millis();
         uint8_t kind = find_pending(seg[1]) ? 1u :
-                       ((gGpstmActive && millis() - gGpstmTick < gGpstmMin * 60000UL) ? 2u : 0u);
-        if (kind || gTimeValid) schedule_reply(seg[1], kind);
+                       ((gGpstmActive && now - gGpstmTick < gGpstmMin * 60000UL) ? 2u : 0u);
+        if (kind || gTimeValid) {
+            schedule_reply(seg[1], kind);
+        } else {
+            /* No pending command, no gpstm window and no valid relay clock:
+             * the STM32 relay stays silent here too, but say why instead of
+             * looking like the uplink was ignored. */
+            static uint32_t lastWarn = 0;
+            if (now - lastWarn > 5000UL) {
+                lastWarn = now;
+                centen_debug_printf("[SYN] relay time invalid, skip 4|ts|%s\r\n", seg[1]);
+            }
+        }
     }
 }
 

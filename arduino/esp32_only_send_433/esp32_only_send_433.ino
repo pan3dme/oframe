@@ -19,7 +19,7 @@
  *   - 链路沉默 2 小时自恢复重启
  *   - 电池电量 ADC（Heltec 分压）+ 低电禁 GPS（通信不受限）
  *
- * 硬件（Heltec WiFi LoRa 32 V3 / V4，SX1262 @433MHz SF11 BW125 CR4/8）:
+ * 硬件（Heltec WiFi LoRa 32 V3 / V4，SX1262 @915MHz SF11 BW125 CR4/8）:
  *   GPS  : UART2 9600（V3 RX17/TX18，V4 RX39/TX38），电源 VGNSS_CTRL=34(低开)，
  *          天线供电 GPS_ANT_EN=42(高开)
  *   VBAT : 控制 37，采样 1（Heltec 5.2 倍分压）
@@ -584,7 +584,7 @@ static RadioEvents_t radioEvents;
 
 /* SX126x coderate 编码：1=4/5, 2=4/6, 3=4/7, 4=4/8。
  * esp32_centen_433 用 LORA_CR_4_8(=4)，本机必须同为 4，
- * 之前写 3 是 4/7，和 433 中继 CodingRate 不一致，会导致收到的
+ * 之前写 3 是 4/7，和中继 CodingRate 不一致，会导致收到的
  * 帧头长度/CRC 解析错位（表现为 SW CRC error）。 */
 #define LORA_CODING_RATE 4u
 
@@ -612,7 +612,7 @@ static void loraInit(void) {
   radioEvents.RxError   = OnRxError;
 
   Radio.Init(&radioEvents);
-  Radio.SetChannel(433000000);
+  Radio.SetChannel(915000000);
   /* 私有同步字 0x1424，与 esp32_centen_433 的 SetPublicNetwork(false) 一致 */
   Radio.SetPublicNetwork(false);
   /* SF11 / BW125 / CR4-8 / 前导码8 / 硬件CRC关（软件CRC） */
@@ -621,7 +621,7 @@ static void loraInit(void) {
   Radio.Sleep();
 
   loraInitialized = 1;
-  Serial.printf("[LoRa] 433M SF11 BW125 CR4-8 功率=%u\r\n", currentTxPower);
+  Serial.printf("[LoRa] 915M SF11 BW125 CR4-8 功率=%u\r\n", currentTxPower);
 }
 
 static void loraSleep(void) {
@@ -937,11 +937,11 @@ static void sendReadInfoMessage(void) {
 #endif
   } else {
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|433HZ|%ddbm|%s|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|915HZ|%ddbm|%s|%lu|",
              MSG_TYPE_READINFO, deviceName, (unsigned)deviceCount,
              (int)currentTxPower, DEMO_VER, (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|433HZ|%ddbm|%s|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|915HZ|%ddbm|%s|",
              MSG_TYPE_READINFO, deviceName, (unsigned)deviceCount,
              (int)currentTxPower, DEMO_VER);
 #endif
