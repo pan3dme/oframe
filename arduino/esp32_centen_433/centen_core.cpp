@@ -9,13 +9,15 @@
 #include <time.h>
 
 #define TIME_DICT "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-#define DEFAULT_FREQ_HZ 915000000UL
+#define DEFAULT_FREQ_HZ 433000000UL
 #define DEFAULT_POWER   22u
 #define DTU_FIRST_QUERY_MS   3000UL
 #define DTU_QUERY_GAP_MS     300UL
 #define DTU_SEND_GAP_MS      2000UL
 #define DTU_BOOT_GRACE_MS    120000UL
 #define BOOT_GRACE_MS        60000UL
+/* No valid LoRa frame for 10 min while the radio is on -> report + re-arm RX. */
+#define LORA_SILENT_REPORT_MS 600000UL
 
 /* CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflect/xorout.
  * Must match loraCrc16() in STM32_TEST_SEND main.c. */
@@ -116,6 +118,8 @@ static uint32_t gRadioTxGeneration = 0;
 
 static uint32_t gLastSecCheck = 0;
 static uint32_t gLastHealthy = 0;
+/* LoRa silent watchdog baseline, refreshed on every valid uplink. */
+static uint32_t gLastLoraRxTick = 0;
 
 /* ----------------------------- utilities ----------------------------- */
 
@@ -628,7 +632,10 @@ static void service_dtu_queries(void) {
     uint32_t now = millis();
     if (!CENTEN_DTU_ENABLE || !gDtu) return;
     if (gQueryPending && now - gQueryTick >= 5000UL) {
-        uint8_t netFail = (gQueryStage == 2 && !gTimeValid && !gBleQueryPause);
+        /* Reboot only when the DTU proved alive (sent PING). A cloud-only
+         * pass-through DTU that never answers "config,get,nettime" would
+         * otherwise put the relay into a ~40s reboot loop. */
+        uint8_t netFail = (gQueryStage == 2 && !gTimeValid && !gBleQueryPause && gPingGot);
         gQueryPending = 0;
         gQueryTick = now;
         if (netFail && ++gNetTimeFailCount >= 5) {
@@ -794,7 +801,7 @@ static void service_replies(void) {
         snprintf(out, sizeof(out), "%d|%s|%s|%s", CENTEN_MSG_COM,
                  gPending[slot].dev, gPending[slot].cmd, gPending[slot].val);
         send_lora_now(out, slot);
-    } else if (j->kind == 2 && gGpstmActive && now - gGpstmTick < gGpstmMin * 60000UL) {
+    } else if (gGpstmActive && now - gGpstmTick < gGpstmMin * 60000UL) {
         snprintf(out, sizeof(out), "%d|%s|upgps|0", CENTEN_MSG_COM, j->dev);
         send_lora_now(out);
     } else if (gTimeValid) {
@@ -802,6 +809,13 @@ static void service_replies(void) {
         snprintf(out, sizeof(out), "%d|%lu|%s", CENTEN_MSG_SYN_TIME,
                  (unsigned long)ts, gName);
         send_lora_now(out);
+    } else {
+        /* No network clock yet: nothing sensible can be handed down. */
+        static uint32_t lastWarn = 0;
+        if (now - lastWarn > 5000UL) {
+            lastWarn = now;
+            centen_debug_printf("[SYN] no net time, skip 4|ts|%s\r\n", j->dev);
+        }
     }
     j->used = false;
 }
@@ -921,12 +935,16 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     int count = 0;
     split_pipe(frame, seg, &count, 12);
     if (count < 2) return;
-    int type = atoi(seg[0]);
-    if (type == CENTEN_MSG_COM) return; /* downlink, never report */
+    /* Same gate as STM32_LORA_CENTEN OnSlave(): "<1..9>|<dev>|..." only,
+     * and the device id must be non-empty and fit the job slot. */
+    if (frame[0] < '1' || frame[0] > '9' || frame[1] != '|') return;
+    if (!seg[1][0] || strlen(seg[1]) >= sizeof(gJobs[0].dev)) return;
+    int type = frame[0] - '0';
     if (type == CENTEN_MSG_GPS || type == CENTEN_MSG_UP_GPS) restore_rel_coord(seg, count);
     if (type == CENTEN_MSG_TIME) replace_time_segment(seg, count);
     char rebuilt[CENTEN_LORA_RX_MAX];
     rebuild_frame(seg, count, rebuilt, sizeof(rebuilt));
+    gLastLoraRxTick = millis(); /* silent-watchdog baseline (STM32 loraLastRxTick) */
     centen_debug_printf("[LORA RX] %s rssi=%d snr=%d\r\n", rebuilt, (int)rssi, (int)snr);
 
     if (type == CENTEN_MSG_GPS || type == CENTEN_MSG_TIME ||
@@ -1030,8 +1048,9 @@ static void service_ping_watchdog(void) {
     uint32_t now = millis();
     if (!CENTEN_DTU_ENABLE) return; /* no DTU -> no PING->reboot watchdog */
     if (now - gPingGraceStart < 180000UL) return;
-    if ((!gPingGot && now - gPingGraceStart > gPingWinMs) ||
-        (gPingGot && now - gLastPingTick > gPingWinMs)) {
+    /* Only judge a DTU that has already sent PING at least once; a module in
+     * cloud pass-through mode never sends PING and must not be rebooted. */
+    if (gPingGot && now - gLastPingTick > gPingWinMs) {
         soft_reset_dtu(CENTEN_RST_REASON_PING);
     }
 }
@@ -1301,6 +1320,25 @@ static void service_windows(void) {
         centenRadioWake();
     }
     gPrevDtuWin = dtu;
+    /* LoRa silent watchdog (STM32 parity): radio on but no valid uplink for
+     * 10 min -> report 8|dev|DTUSILENT|Ns| and re-arm RX so a wedged
+     * receiver recovers without a reboot. */
+    if (lora && gLoraSw) {
+        if (gLastLoraRxTick == 0u) {
+            gLastLoraRxTick = now;
+        } else if (now - gLastLoraRxTick >= LORA_SILENT_REPORT_MS) {
+            char silentStr[48];
+            snprintf(silentStr, sizeof(silentStr), "8|%s|DTUSILENT|%lus|",
+                     gName, (unsigned long)((now - gLastLoraRxTick) / 1000u));
+            send_to_dtu(silentStr, 0, 0);
+            centen_debug_printf("[DTU SILENT] %lus no lora frame, re-arm rx\r\n",
+                                (unsigned long)((now - gLastLoraRxTick) / 1000u));
+            centenRadioWake();
+            gLastLoraRxTick = now;
+        }
+    } else {
+        gLastLoraRxTick = now; /* window closed / radio off: do not accumulate */
+    }
     if (!gRadioTxActive) gLastHealthy = now;
 
 #if CENTEN_ENABLE_DEEP_SLEEP

@@ -2,9 +2,9 @@
  * esp32_centen - ESP32-S3 / SX1262 version of STM32_LORA_CENTEN
  *
  * Board: Heltec WiFi LoRa 32 (V4)
- * LoRa:  SX1262, 915MHz / SF11 / BW125 / CR4-8 / HW-CRC OFF + SW CRC16
- * DTU:   Serial2, 115200, RX=39, TX=38 (no DTU fitted: CENTEN_DTU_ENABLE=0
- *        in centen_core.h skips boot queries and DTU/PING reboot watchdogs)
+ * LoRa:  SX1262, 433MHz / SF11 / BW125 / CR4-8 / HW-CRC OFF + SW CRC16
+ * DTU:   Serial2, 115200, RX=39, TX=38, CENTEN_DTU_ENABLE=1 (queries
+ *        config,get,nettime for the clock that feeds "4|ts|name")
  * Debug: USB Serial, 115200; accepts JSON commands just like CENTEN USART1
  * BLE:   FFE0/FFE1, writes feed the command parser, serial logs are notified
  */
@@ -15,6 +15,12 @@
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
+
+/* DTU (Serial2) is fitted: enable the boot/periodic queries
+ * (config,get,csq / nettime / iccid / imsi). Without this the relay never
+ * learns the network time, gTimeValid stays false and it silently drops the
+ * "4|ts|name" reply after every "2|dev|..." uplink. */
+#define CENTEN_DTU_ENABLE 1
 
 #include "centen_core.h"
 #include "centen_radio.h"
