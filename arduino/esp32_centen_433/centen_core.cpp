@@ -77,7 +77,7 @@ static uint32_t gSyncReportDue = 0;
 #define CENTEN_RST_REASON_PING      3u
 #define CENTEN_RST_REASON_RELAY     6u
 
-static CentenFramer gDtuFrame, gDbgFrame;
+static CentenFramer gDtuFrame, gDbgFrame, gBleFrame;
 static uint32_t gDtuLastByte = 0;
 
 static char gDtuQueue[CENTEN_DTU_QUEUE][CENTEN_DTU_MSG_MAX];
@@ -224,6 +224,19 @@ static bool centen_datetime_utc(int y, int mo, int d, int h, int mi, int s, uint
     if (secs > 0xffffffffULL) return false;
     *out = (uint32_t)secs;
     return true;
+}
+
+/* Parse an app/BLE stamp like "2026/12/12 15:18:14" (or '-' separators).
+ * The wall-clock is interpreted with the same base as the DTU nettime path
+ * (centen_datetime_utc), i.e. the relay timestamp that SYN_TIME carries. */
+static bool parse_datetime_string(const char *s, uint32_t *out) {
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, sec = 0;
+    if (!s || !*s || !out) return false;
+    if (sscanf(s, "%d/%d/%d %d:%d:%d", &y, &mo, &d, &h, &mi, &sec) == 6)
+        return centen_datetime_utc(y, mo, d, h, mi, sec, out);
+    if (sscanf(s, "%d-%d-%d %d:%d:%d", &y, &mo, &d, &h, &mi, &sec) == 6)
+        return centen_datetime_utc(y, mo, d, h, mi, sec, out);
+    return false;
 }
 
 static bool parse_coordinate(const char **cursor, double *value) {
@@ -491,6 +504,10 @@ static void save_reboot_reason(uint8_t reason) {
 /* ESP32 board has no DTU reset pin; keep STM32-equivalent reason/report chain
  * by restarting the module and reporting the reason after nettime recovers. */
 static void soft_reset_dtu(uint8_t reason) {
+    if (!CENTEN_DTU_ENABLE) { /* never reboot just because no DTU is present */
+        centen_debug_printf("[DTU] off, skip reset reason=%u\r\n", (unsigned int)reason);
+        return;
+    }
     save_reboot_reason(reason);
     centen_debug_printf("[DTU] RST reason=%u\r\n", (unsigned int)reason);
     Serial.flush();
@@ -561,7 +578,7 @@ static void apply_nettime(uint32_t ts) {
 /* ------------------------------- DTU out ------------------------------- */
 
 static void queue_dtu(const char *text) {
-    if (!gDtu || !in_dtu_window()) return;
+    if (!CENTEN_DTU_ENABLE || !gDtu || !in_dtu_window()) return;
     size_t len = strlen(text);
     if (!len || len >= CENTEN_DTU_MSG_MAX) return;
     uint8_t next = (uint8_t)((gDtuQueueTail + 1) % CENTEN_DTU_QUEUE);
@@ -587,7 +604,7 @@ static void send_to_dtu(const char *lora, int rssi, int snr) {
 }
 
 static void service_dtu_queue(void) {
-    if (!gDtu || gDtuQueueHead == gDtuQueueTail) return;
+    if (!CENTEN_DTU_ENABLE || !gDtu || gDtuQueueHead == gDtuQueueTail) return;
     if (millis() - gDtuLastSend < DTU_SEND_GAP_MS) return;
     if (gQueryPending && millis() - gQueryTick < 800UL) return;
     gDtu->write(gDtuQueue[gDtuQueueHead]);
@@ -598,7 +615,7 @@ static void service_dtu_queue(void) {
 }
 
 static void dtu_query(const char *cmd, uint8_t stage) {
-    if (!gDtu) return;
+    if (!CENTEN_DTU_ENABLE || !gDtu) return;
     gDtu->print(cmd);
     gDtu->print("\r\n");
     gQueryStage = stage;
@@ -609,7 +626,7 @@ static void dtu_query(const char *cmd, uint8_t stage) {
 
 static void service_dtu_queries(void) {
     uint32_t now = millis();
-    if (!gDtu) return;
+    if (!CENTEN_DTU_ENABLE || !gDtu) return;
     if (gQueryPending && now - gQueryTick >= 5000UL) {
         uint8_t netFail = (gQueryStage == 2 && !gTimeValid && !gBleQueryPause);
         gQueryPending = 0;
@@ -731,15 +748,18 @@ static void send_lora_now(const char *text, int pendingSlot = -1) {
     return;
 #endif
     size_t n = strlen(text);
-    if (n > CENTEN_LORA_TX_MAX) n = CENTEN_LORA_TX_MAX;
-    char buf[CENTEN_LORA_TX_MAX + 1];
-    memcpy(buf, text, n);
-    buf[n] = 0;
+    if (n > CENTEN_LORA_TX_MAX - 3u) n = CENTEN_LORA_TX_MAX - 3u; /* text+NUL+CRC <= 36 */
+    uint8_t frame[CENTEN_LORA_TX_MAX + 4u];
+    memcpy(frame, text, n);
+    frame[n] = 0u;                                         /* <text><NUL> */
+    uint16_t crc = centen_crc16(frame, (uint16_t)(n + 1u));
+    frame[n + 1u] = (uint8_t)(crc & 0xFFu);                /* CRC low first */
+    frame[n + 2u] = (uint8_t)(crc >> 8);                   /* CRC high */
     if (!gLoraSw) return;
     gRadioTxPendingSlot = pendingSlot;
     gRadioTxGeneration = (pendingSlot >= 0) ? gPending[pendingSlot].gen : 0;
-    centen_debug_printf("[TX] %s\r\n", buf);
-    centenRadioSend(buf);
+    centen_debug_printf("[TX] %s\r\n", text);
+    centenRadioSend(frame, (uint16_t)(n + 3u));
     gRadioTxActive = 1;
     gRadioTxTick = millis();
 }
@@ -769,10 +789,9 @@ static void service_replies(void) {
         snprintf(out, sizeof(out), "%d|%s|upgps|0", CENTEN_MSG_COM, j->dev);
         send_lora_now(out);
     } else if (gTimeValid) {
-        uint32_t ts = centen_now_sec(), sum = 0, v = ts;
-        while (v) { sum += v % 10u; v /= 10u; }
-        snprintf(out, sizeof(out), "%d|%lu|%02lu|%s", CENTEN_MSG_SYN_TIME,
-                 (unsigned long)ts, (unsigned long)(sum % 100u), gName);
+        uint32_t ts = centen_now_sec();
+        snprintf(out, sizeof(out), "%d|%lu|%s", CENTEN_MSG_SYN_TIME,
+                 (unsigned long)ts, gName);
         send_lora_now(out);
     }
     j->used = false;
@@ -1000,6 +1019,7 @@ static void service_sync_report(void) {
 
 static void service_ping_watchdog(void) {
     uint32_t now = millis();
+    if (!CENTEN_DTU_ENABLE) return; /* no DTU -> no PING->reboot watchdog */
     if (now - gPingGraceStart < 180000UL) return;
     if ((!gPingGot && now - gPingGraceStart > gPingWinMs) ||
         (gPingGot && now - gLastPingTick > gPingWinMs)) {
@@ -1104,6 +1124,24 @@ static void execute_command(CentenCommand *cmd) {
 
 static void process_command_frame(char *buf) {
     CentenCommand cmd;
+
+    /* App/BLE time stamp JSON: {"syncing":..,"time":"2026/12/12 15:18:14"}
+     * A "time" holding a full datetime (contains ':') is a clock source, not a
+     * command; apply it so gTimeValid turns on and the relay hands SYN_TIME
+     * (4|ts|name) down to the MCU on its next uplink. */
+    {
+        char dt[32];
+        if (json_get_string(buf, "time", dt, sizeof(dt)) == 1 && strchr(dt, ':')) {
+            uint32_t ts = 0;
+            if (parse_datetime_string(dt, &ts)) {
+                apply_nettime(ts);
+                centen_debug_printf("[TIME] sync from app %s -> %lu\r\n",
+                                    dt, (unsigned long)ts);
+                return;
+            }
+        }
+    }
+
     if (!parse_command(buf, &cmd)) {
         centen_debug_printf("[CMD] bad cmd\r\n");
         return;
@@ -1196,6 +1234,15 @@ void centen_feed_debug(uint8_t b) {
     if (frame_feed(&gDbgFrame, b)) {
         centen_debug_printf("[DBG RX] %s\r\n", gDbgFrame.data);
         process_command_frame(gDbgFrame.data);
+    }
+}
+
+/* BLE (FFE0/FFE1) writes: same command/time parser as USB debug, but a
+ * dedicated framer buffer so BLE and serial frames never interleave. */
+void centen_feed_ble(uint8_t b) {
+    if (frame_feed(&gBleFrame, b)) {
+        centen_debug_printf("[BLE RX] %s\r\n", gBleFrame.data);
+        process_command_frame(gBleFrame.data);
     }
 }
 

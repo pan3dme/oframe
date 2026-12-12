@@ -66,10 +66,10 @@ void centen_radio_loop(void) {
     Radio.IrqProcess();
 }
 
-void centenRadioSend(const char *text) {
+void centenRadioSend(const uint8_t *data, uint16_t len) {
     if (!gRadioReady) centen_radio_init();
     if (!centen_lora_enabled()) return;
-    Radio.Send((uint8_t *)text, strlen(text));
+    Radio.Send((uint8_t *)data, len);
 }
 
 void centenRadioWake(void) {

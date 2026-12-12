@@ -18,7 +18,9 @@ const state = {
   cacheQueue: [],
   uploading: false,
   uploadedCount: 0,
-  receivedList: [],          // 最近200条原始消息（最新在前）
+  receivedList: [],          // 最近200条原始消息（最新在前，供接收列表/终端显示）
+  loraRxList: [],            // 最近200条 [LORA RX] 业务数据行（最新在前，供其它用途）
+  loraRxQueue: [],           // [LORA RX] 纯文本队列（与 loraRxList 同步，便于上传/处理）
   cmdDeviceRawList: [],      // 指令弹窗设备原始列表
   cmdDeviceList: []          // 指令弹窗显示列表（含 RENAME）
 }
@@ -39,6 +41,8 @@ function getState() {
     uploading: state.uploading,
     uploadedCount: state.uploadedCount,
     receivedList: state.receivedList,
+    loraRxList: state.loraRxList,
+    loraRxCount: state.loraRxQueue.length,
     cmdDeviceRawList: state.cmdDeviceRawList,
     cmdDeviceList: state.cmdDeviceList
   }
@@ -268,7 +272,7 @@ function disconnect(onDone) {
       state.uploading = false
       state.uploadedCount = 0
       state.isCenterUploading = false
-      // cacheQueue/cacheCount 保留，不随断开清空
+      // cacheQueue / loraRxList / loraRxQueue 保留，不随断开清空（供其它用途）
       emit()
       if (onDone) onDone()
     },
@@ -281,6 +285,27 @@ function disconnect(onDone) {
 function prependReceived(msg) {
   state.receivedList = [{ text: msg, ts: Date.now() }].concat(state.receivedList)
   if (state.receivedList.length > 200) state.receivedList = state.receivedList.slice(0, 200)
+}
+
+// ========== [LORA RX] 专用缓存（与接收列表独立，供其它用途） ==========
+// 只收集 "[LORA RX] <管道串> rssi=<n> snr=<n>" 这类业务行，
+// 一次 notify 可能含多行，按行拆分后逐行提取。
+function collectLoraRx(msg) {
+  if (!msg) return
+  const lines = String(msg).split(/\r?\n/)
+  const picked = []
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim()
+    if (t && t.indexOf('[LORA RX]') !== -1) {
+      picked.push({ text: t, ts: Date.now() })
+    }
+  }
+  if (!picked.length) return
+  picked.reverse()  // 同批后出现的更新，置顶保持"最新在前"
+  state.loraRxList = picked.concat(state.loraRxList)
+  if (state.loraRxList.length > 200) state.loraRxList = state.loraRxList.slice(0, 200)
+  // 保留一份仅 LORA RX 的纯文本队列，便于后续上传/其它使用
+  state.loraRxQueue = state.loraRxList.map(it => it.text)
 }
 
 // 全局数据接收回调（init 时注册一次，页面销毁后依然生效）
@@ -353,9 +378,10 @@ function handleBleData(res) {
   console.log('═════════════════════════════════')
 
   // 新版 ESP32 通过 BLE notify 直接推送原始文本（业务JSON帧 + 调试日志混在一起）。
-  // 不再做时间修正、不再写缓存队列、不再自动上传：每条原始文本直接进接收列表，
-  // 由蓝牙页在下方逐条展示（最新在前）。其它页面读到的蓝牙缓存始终为空。
+  // 接收列表/终端：每条原始文本都进 receivedList，保持原有显示不变。
   prependReceived(msg)
+  // 另存一份 [LORA RX] 专用缓存，供其它用途（列表/终端显示不受影响）
+  collectLoraRx(msg)
   emit()
 }
 
@@ -651,6 +677,23 @@ function clearCache() {
 // 服务器对时表里查不到，若只看服务器表会误判为"久未上报"。
 // 因此把缓存里对应设备最新一条记录的时间也算作一次"上报时间"。
 // 返回 { deviceId: { ts(毫秒), rawTime, type } }；无可用数据时返回 {}
+// 取 [LORA RX] 缓存（最新在前），返回 [{ text, ts }]
+function getLoraRxList() {
+  return state.loraRxList.slice()
+}
+
+// 取 [LORA RX] 纯文本队列（最新在前）
+function getLoraRxQueue() {
+  return state.loraRxQueue.slice()
+}
+
+// 清空 [LORA RX] 专用缓存（不影响接收列表 receivedList）
+function clearLoraRx() {
+  state.loraRxList = []
+  state.loraRxQueue = []
+  emit()
+}
+
 function getLatestRecordByDevice() {
   // 未 init 时缓存尚未从本地读出，这里补读一次（幂等，不影响全局状态）
   if (!_inited) loadCache()
@@ -786,6 +829,9 @@ module.exports = {
   clearCache,
   getLatestRecordByDevice,
   getCachedRecords,
+  getLoraRxList,
+  getLoraRxQueue,
+  clearLoraRx,
   resolveDeviceDisplayNames,
   textToAb
 }

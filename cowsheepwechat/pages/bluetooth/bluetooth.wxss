@@ -331,29 +331,6 @@ page {
   flex-shrink: 0;
 }
 
-/* 列表筛选栏：全部 / 定位 / 对时（对齐云端记录筛选按钮） */
-.filter-bar {
-  flex-shrink: 0;
-  display: flex;
-  gap: 10rpx;
-  padding: 12rpx 24rpx;
-  border-bottom: 1rpx solid #f0f0f0;
-}
-.filter-btn {
-  font-size: 22rpx;
-  padding: 4rpx 14rpx;
-  border-radius: 20rpx;
-  border: 1rpx solid #ddd;
-  color: #999;
-  background: #fff;
-  white-space: nowrap;
-}
-.filter-on {
-  color: #fff;
-  background: #1989fa;
-  border-color: #1989fa;
-}
-
 .recv-scroll {
   flex: 1;
   min-height: 0;
@@ -419,10 +396,12 @@ page {
   flex-shrink: 0;
   line-height: 1.6;
 }
+/* 与云端记录 / 设备记录类型徽章配色一致 */
 .rt-gps { background: #1976d2; }
 .rt-time { background: #ff9500; }
-.rt-set { background: #607d8b; }
-.rt-info { background: #8e24aa; }
+.rt-batt { background: #4CAF50; }
+.rt-track { background: #8E24AA; }
+.rt-set { background: #607D8B; }
 .rt-other { background: #999; }
 .rec-value {
   flex: 1;
@@ -455,21 +434,40 @@ page {
   display: flex;
   align-items: center;
   margin-left: 16rpx;
-  padding: 4rpx 14rpx;
+  padding: 6rpx 20rpx;
   border: 1rpx solid #d0d0d0;
-  border-radius: 24rpx;
+  border-radius: 28rpx;
   background: #fff;
 }
 .mode-icon {
-  font-size: 22rpx;
+  font-size: 26rpx;
   color: #1989fa;
-  margin-right: 6rpx;
+  margin-right: 8rpx;
   line-height: 1;
 }
 .mode-label {
-  font-size: 22rpx;
+  font-size: 26rpx;
   color: #555;
   line-height: 1.4;
+}
+/* [LORA RX] 过滤按钮：与模式切换按钮同款，选中蓝底 */
+.lora-rx-switch {
+  display: flex;
+  align-items: center;
+  margin-left: 12rpx;
+  padding: 6rpx 18rpx;
+  border: 1rpx solid #d0d0d0;
+  border-radius: 28rpx;
+  background: #fff;
+  font-size: 24rpx;
+  color: #888;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+.lora-rx-switch.lrx-on {
+  color: #fff;
+  background: #1989fa;
+  border-color: #1989fa;
 }
 
 /* ========== 终端模式：白底黑字 ========== */

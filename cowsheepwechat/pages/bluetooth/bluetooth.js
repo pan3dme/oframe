@@ -13,11 +13,11 @@ Page({
     devices: [],
     // 显示模式：'list'=逐条列表（默认，最新在上）；'terminal'=黑底白字终端窗口（最新在下）
     displayMode: 'list',
-    // 列表筛选：''=全部, 'gps'=定位/跟踪, 'time'=对时
-    recordFilter: '',
-    // 列表模式：结构化记录（最新在前）+ 筛选后显示
+    // 列表模式：结构化记录（最新在前），默认显示全部
     recordList: [],
     filteredList: [],
+    // 是否只显示 [LORA RX] 数据（含独立缓存的历史）
+    loraRxOnly: false,
     // 原始文本行（终端模式用，最早在前、最新在后）+ 自动滚动定位
     terminalLines: [],
     terminalScrollTo: '',
@@ -96,8 +96,12 @@ Page({
   // 将全局状态同步到页面 data
   _syncFromManager() {
     const s = bleManager.getState()
-    // receivedList 由 manager 保证最新在前，每项为 { text, ts }
-    const rows = (s.receivedList || []).map((item, i) => {
+    // 当前蓝牙连接设备名（供 [LORA RX] 行显示，避免用管道里的原始发包设备）
+    this._connDeviceName = s.connectedDeviceName || ''
+    // 数据源：默认用全部接收消息 receivedList；
+    // 开启「[LORA RX]」时改用独立缓存 loraRxList（含历史，断开不清空）
+    const srcList = this.data.loraRxOnly ? (s.loraRxList || []) : (s.receivedList || [])
+    const rows = srcList.map((item, i) => {
       const text = (item && item.text !== undefined)
         ? (typeof item.text === 'string' ? item.text : JSON.stringify(item.text))
         : (typeof item === 'string' ? item : JSON.stringify(item))
@@ -105,9 +109,9 @@ Page({
       return { _key: text + '_' + i, ts, text }
     })
 
-    // 列表模式：结构化解析每条（最新在前）
+    // 列表模式：结构化解析每条（最新在前），默认显示全部
     const recordList = rows.map((row, i) => this._parseRecord(row, i))
-    const filteredList = this._applyFilter(recordList)
+    const filteredList = recordList
 
     // 终端模式：原始文本，最早在上、最新在下，并自动滚到最后一行
     const terminalLines = rows.slice().reverse().map((row, i) => ({
@@ -139,25 +143,38 @@ Page({
     const text = row.text || ''
     const ts = row.ts || Date.now()
     let params = null
-    // 提取 { ... } JSON 片段（兼容 [DTU Q TX] 等日志前缀）
-    const braceAt = text.indexOf('{')
-    if (braceAt !== -1) {
-      try {
-        const obj = JSON.parse(text.substring(braceAt))
-        if (obj && obj.params) params = obj.params
-      } catch (e) { /* 非完整JSON */ }
+    let lorainfo = ''
+    let upDateDevice = ''
+    let tm = 0
+    let rssi = ''
+    let snr = ''
+
+    // 主格式：[LORA RX] 2|v3-5|1797033601|0|1 rssi=-78 snr=8
+    const rxAt = text.indexOf('[LORA RX]')
+    if (rxAt !== -1) {
+      let body = text.substring(rxAt + '[LORA RX]'.length).trim()
+      // 尾部 rssi=xx snr=yy 提取并从管道串剥离
+      const m = body.match(/\s*rssi=(-?\d+)\s+snr=(-?\d+)\s*$/i)
+      if (m) {
+        rssi = m[1]
+        snr = m[2]
+        body = body.substring(0, body.length - m[0].length).trim()
+      }
+      lorainfo = body
     } else {
+      // 兼容旧格式：[DTU Q TX] {...} JSON 或纯 JSON
+      // 提取 { ... } JSON 片段（兼容日志前缀）
+      const braceAt = text.indexOf('{')
       try {
-        const obj = JSON.parse(text)
+        const obj = JSON.parse(braceAt !== -1 ? text.substring(braceAt) : text)
         if (obj && obj.params) params = obj.params
       } catch (e) { /* 非JSON */ }
+      lorainfo = params ? (params.lorainfo || params.info || '') : text
+      upDateDevice = params ? (params.upDateDevice || '') : ''
+      tm = params ? params.tm : 0
+      rssi = params && params.rssi !== undefined ? String(params.rssi) : ''
+      snr = params && params.snr !== undefined ? String(params.snr) : ''
     }
-
-    let lorainfo = params ? (params.lorainfo || params.info || '') : text
-    let upDateDevice = params ? (params.upDateDevice || '') : ''
-    let tm = params ? params.tm : 0
-    const rssi = params && params.rssi !== undefined ? String(params.rssi) : ''
-    const snr = params && params.snr !== undefined ? String(params.snr) : ''
 
     if (typeof lorainfo !== 'string') lorainfo = String(lorainfo)
     const seg = lorainfo.split('|')
@@ -165,24 +182,33 @@ Page({
     const deviceId = seg[1] || upDateDevice || ''
     const dataSeg = seg[2] || ''
 
-    // 类型映射：1/5=定位(蓝) 2=对时(橙) 其它=通用
+    // 只有「1-2 位数字」才是合法的管道类型 id（如 1/2/3/5/6/8）。
+    // 非管道消息（[BOOT]/[DTU Q TX] JSON/纯文本等）的 seg[0] 是整行文本，
+    // 不能当标签，否则超长文本会撑爆标签、把右侧数据挤没。
+    const isPipeType = /^\d{1,2}$/.test(typeId)
+
+    // 类型映射：与「云端记录」「设备记录」完全一致
+    //   1=定位(蓝) 2=对时(橙) 3=电量(绿) 5=跟踪(紫) 6=设置(灰蓝) 其它(含8)=原样显示数字(灰)
     let typeLabel = '其它'
     let typeCls = 'rt-other'
-    let filterKey = 'other'
-    if (typeId === '1' || typeId === '5') {
-      typeLabel = typeId === '1' ? '定位' : '跟踪'
-      typeCls = 'rt-gps'
-      filterKey = 'gps'
-    } else if (typeId === '2') {
-      typeLabel = '对时'
-      typeCls = 'rt-time'
-      filterKey = 'time'
-    } else if (typeId === '6') {
-      typeLabel = '设置'
-      typeCls = 'rt-set'
-    } else if (typeId === '8') {
-      typeLabel = '信息'
-      typeCls = 'rt-info'
+    if (isPipeType) {
+      typeLabel = typeId   // 未分类的合法类型（如 8）原样显示数字
+      if (typeId === '1') {
+        typeLabel = '定位'
+        typeCls = 'rt-gps'
+      } else if (typeId === '2') {
+        typeLabel = '对时'
+        typeCls = 'rt-time'
+      } else if (typeId === '3') {
+        typeLabel = '电量'
+        typeCls = 'rt-batt'
+      } else if (typeId === '5') {
+        typeLabel = '跟踪'
+        typeCls = 'rt-track'
+      } else if (typeId === '6') {
+        typeLabel = '设置'
+        typeCls = 'rt-set'
+      }
     }
 
     // 时间：优先用 params.tm（Unix秒），否则用接收时刻
@@ -193,14 +219,15 @@ Page({
       timeText = this._fmtTime(ts, true)
     }
 
-    // 设备显示名：与云端记录一致，显示上传设备 upDateDevice（转发该条数据的 DTU），
-    // 没有则回退 lorainfo 第2段。括号内为云端设备表的 rename 别名。
-    const showDevice = upDateDevice || deviceId || '-'
+    // 设备显示名：优先上传设备 upDateDevice（旧 JSON 帧自带）；
+    // [LORA RX] 原始行没有该字段，回退为当前蓝牙连接的设备（如 V0-100），
+    // 再回退 lorainfo 第2段。括号内为云端设备表的 rename 别名。
+    const connDevice = this._connDeviceName || this.data.connectedDeviceName || ''
+    const showDevice = upDateDevice || connDevice || deviceId || '-'
     const alias = (this._deviceRenameMap && this._deviceRenameMap[showDevice]) || ''
 
     return {
       _key: row._key,
-      filterKey,
       typeLabel,
       typeCls,
       typeId,
@@ -208,28 +235,15 @@ Page({
       device: showDevice,
       alias,
       deviceColor: this._deviceColor(showDevice),
-      loraValue: lorainfo || text,
-      valueColor: filterKey === 'gps' ? '#1565c0' : (filterKey === 'time' ? '#1565c0' : '#333'),
+      // 管道消息显示 lorainfo；非管道消息（日志/JSON/纯文本）显示完整原文
+      loraValue: isPipeType ? (lorainfo || text) : text,
+      // LORA 数值颜色：与云端记录 / 设备记录一致，统一蓝色
+      valueColor: '#1565c0',
       rssi,
       snr,
       // 背景与云端记录一致：按上传设备名生成固定淡色（同设备同色）
       bgColor: this._devicePastel(showDevice)
     }
-  },
-
-  // 按当前筛选条件过滤记录
-  _applyFilter(list) {
-    const f = this.data.recordFilter
-    if (!f) return list
-    return list.filter(r => r.filterKey === f)
-  },
-
-  // 列表筛选按钮：全部 / 定位 / 对时
-  onFilterRecord(e) {
-    const f = e.currentTarget.dataset.filter || ''
-    this.setData({ recordFilter: f }, () => {
-      this.setData({ filteredList: this._applyFilter(this.data.recordList) })
-    })
   },
 
   // 加载云端设备别名表（deviceId -> rename），用于记录列表显示 设备(别名)
@@ -299,6 +313,14 @@ Page({
   // 终端模式：切换是否显示行首时间
   onToggleTermTime() {
     this.setData({ termShowTime: !this.data.termShowTime })
+  },
+
+  // 切换「只显示 [LORA RX]」：数据源在 receivedList / loraRxList 间切换
+  onToggleLoraRx() {
+    const next = !this.data.loraRxOnly
+    this.setData({ loraRxOnly: next }, () => {
+      this._syncFromManager()
+    })
   },
 
   // ========== 扫描与连接 ==========

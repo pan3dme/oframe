@@ -85,16 +85,10 @@
         <text class="mode-icon">{{displayMode === 'list' ? '☰' : '▤'}}</text>
         <text class="mode-label">{{displayMode === 'list' ? '列表' : '终端'}}</text>
       </view>
+      <view class="lora-rx-switch {{loraRxOnly ? 'lrx-on' : ''}}" bindtap="onToggleLoraRx">[LORA RX]</view>
       <view wx:if="{{displayMode === 'terminal'}}" class="term-time-toggle {{termShowTime ? 'tt-on' : ''}}" bindtap="onToggleTermTime">🕐时间</view>
       <text class="recv-count">{{displayMode === 'list' ? filteredList.length : terminalLines.length}} 条</text>
     </view>
-    <!-- 列表模式：全部 / 定位 / 对时 筛选 -->
-    <view class="filter-bar" wx:if="{{displayMode === 'list'}}">
-      <text class="filter-btn {{recordFilter === '' ? 'filter-on' : ''}}" data-filter="" bindtap="onFilterRecord">全部</text>
-      <text class="filter-btn {{recordFilter === 'gps' ? 'filter-on' : ''}}" data-filter="gps" bindtap="onFilterRecord">📍定位</text>
-      <text class="filter-btn {{recordFilter === 'time' ? 'filter-on' : ''}}" data-filter="time" bindtap="onFilterRecord">🕐对时</text>
-    </view>
-
     <!-- 模式一：逐条列表（最新在上） -->
     <scroll-view wx:if="{{displayMode === 'list'}}" class="recv-scroll" scroll-y>
       <view class="recv-list-wrap">

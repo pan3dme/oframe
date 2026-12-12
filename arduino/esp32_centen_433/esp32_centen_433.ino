@@ -2,8 +2,9 @@
  * esp32_centen - ESP32-S3 / SX1262 version of STM32_LORA_CENTEN
  *
  * Board: Heltec WiFi LoRa 32 (V4)
- * LoRa:  SX1262, 433MHz / SF11 / BW125 / CR4-8 / CRC_ON
- * DTU:   Serial2, 115200, RX=39, TX=38
+ * LoRa:  SX1262, 433MHz / SF11 / BW125 / CR4-8 / HW-CRC OFF + SW CRC16
+ * DTU:   Serial2, 115200, RX=39, TX=38 (no DTU fitted: CENTEN_DTU_ENABLE=0
+ *        in centen_core.h skips boot queries and DTU/PING reboot watchdogs)
  * Debug: USB Serial, 115200; accepts JSON commands just like CENTEN USART1
  * BLE:   FFE0/FFE1, writes feed the command parser, serial logs are notified
  */
@@ -62,7 +63,7 @@ class CentenBleCharacteristicCallbacks : public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic *ch) {
         String value = ch->getValue();
         for (size_t i = 0; i < value.length(); ++i)
-            centen_feed_debug((uint8_t)value[i]);
+            centen_feed_ble((uint8_t)value[i]);
     }
 };
 

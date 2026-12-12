@@ -33,6 +33,13 @@
 #define CENTEN_RX_ONLY_TEST 0
 #endif
 
+/* Set to 0 when no DTU module is attached: skips boot/periodic DTU queries
+ * (config,get,csq/nettime/iccid/imsi) and the DTU/PING reboot watchdogs.
+ * All DTU logic stays compiled in; set to 1 when a DTU chip is fitted. */
+#ifndef CENTEN_DTU_ENABLE
+#define CENTEN_DTU_ENABLE 0
+#endif
+
 typedef struct {
     char cmd[32];
     char deviceId[32];
@@ -50,8 +57,9 @@ typedef struct {
 void centen_init(HardwareSerial *dtuSerial);
 void centen_loop(void);
 
-/* Byte feeds from USB debug and DTU UART. */
+/* Byte feeds from USB debug, BLE (FFE1 writes) and DTU UART. */
 void centen_feed_debug(uint8_t byte);
+void centen_feed_ble(uint8_t byte);
 void centen_feed_dtu(uint8_t byte);
 
 /* Called by centen_radio.cpp on SX1262 receive. */
@@ -60,7 +68,7 @@ void centen_on_lora_tx_done(void);
 void centen_on_lora_tx_timeout(void);
 
 /* Implemented by centen_radio.cpp. */
-void centenRadioSend(const char *text);
+void centenRadioSend(const uint8_t *data, uint16_t len);
 void centenRadioWake(void);
 void centenRadioSleep(void);
 void centenRadioSetPower(uint8_t power);
