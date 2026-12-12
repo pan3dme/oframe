@@ -19,7 +19,7 @@
  *   - 链路沉默 2 小时自恢复重启
  *   - 电池电量 ADC（Heltec 分压）+ 低电禁 GPS（通信不受限）
  *
- * 硬件（Heltec WiFi LoRa 32 V3 / V4，SX1262 @433MHz SF11 BW125 CR4/8）:
+ * 硬件（Heltec WiFi LoRa 32 V3 / V4，SX1262 @915MHz SF11 BW125 CR4/8）:
  *   GPS  : UART2 9600（V3 RX17/TX18，V4 RX39/TX38），电源 VGNSS_CTRL=34(低开)，
  *          天线供电 GPS_ANT_EN=42(高开)
  *   VBAT : 控制 37，采样 1（Heltec 5.2 倍分压）
@@ -582,6 +582,24 @@ static void OnRxError(void)   { rxErrorFlag = 1; Radio.Sleep(); }
 
 static RadioEvents_t radioEvents;
 
+/* SX126x coderate 编码：1=4/5, 2=4/6, 3=4/7, 4=4/8。
+ * esp32_centen_433 用 LORA_CR_4_8(=4)，本机必须同为 4，
+ * 之前写 3 是 4/7，和 433 中继 CodingRate 不一致，会导致收到的
+ * 帧头长度/CRC 解析错位（表现为 SW CRC error）。 */
+#define LORA_CODING_RATE 4u
+
+/* 每次进接收前都重设一次：SetTxConfig 会把 packet params 改成
+ * payloadLen=0xFF / 发送态，接收前必须复位成接收态。 */
+static void applyRxConfig(void) {
+  Radio.SetRxConfig(MODEM_LORA, 0, 11, LORA_CODING_RATE, 0, 8, 0, 0, 0,
+                    false, 0, 0, false, false);
+}
+
+static void applyTxConfig(void) {
+  Radio.SetTxConfig(MODEM_LORA, currentTxPower, 0, 0, 11, LORA_CODING_RATE, 8,
+                    false, false, 0, 0, false, 3000);
+}
+
 static void loraInit(void) {
   if (loraInitialized) return;
 
@@ -594,14 +612,16 @@ static void loraInit(void) {
   radioEvents.RxError   = OnRxError;
 
   Radio.Init(&radioEvents);
-  Radio.SetChannel(433000000);
+  Radio.SetChannel(915000000);
+  /* 私有同步字 0x1424，与 esp32_centen_433 的 SetPublicNetwork(false) 一致 */
+  Radio.SetPublicNetwork(false);
   /* SF11 / BW125 / CR4-8 / 前导码8 / 硬件CRC关（软件CRC） */
-  Radio.SetRxConfig(MODEM_LORA, 0, 11, 3, 0, 8, 0, 0, 0, false, 0, 0, false, false);
-  Radio.SetTxConfig(MODEM_LORA, currentTxPower, 0, 0, 11, 3, 8, false, false, 0, 0, false, 3000);
+  applyRxConfig();
+  applyTxConfig();
   Radio.Sleep();
 
   loraInitialized = 1;
-  Serial.printf("[LoRa] 433M SF11 BW125 功率=%u\r\n", currentTxPower);
+  Serial.printf("[LoRa] 915M SF11 BW125 CR4-8 功率=%u\r\n", currentTxPower);
 }
 
 static void loraSleep(void) {
@@ -647,6 +667,7 @@ static void loraTx(const char *msg, uint8_t withRx) {
 
   txDoneFlag = 0;
   Radio.Standby();
+  applyTxConfig();   /* 保证发送前的 packet params 是发送态 */
   Radio.Send(txbuf, (uint8_t)(len + 3u));
 
   uint32_t start = millis();
@@ -695,8 +716,9 @@ static void openRxWindow(void) {
     if (!windowPrintOff)
       Serial.printf("[RX] 开窗(第%lu轮)\r\n", (unsigned long)bootTxRounds);
 
-    /* loraTx 成功后已经起收；这里仅在需要时重新起窗 */
+    /* 起窗前重设接收态配置（上一次发送的 Tx packet params 会残留） */
     if (rxDoneFlag == 0 && rxTimeoutFlag == 0 && rxErrorFlag == 0) {
+      applyRxConfig();
       Radio.Rx(RX_WINDOW_MS - spent);
     }
 
@@ -738,7 +760,21 @@ static void openRxWindow(void) {
                      ((uint16_t)local[size - 1u] << 8);
       if (want != got) {
         rxCrcErrCount++;
-        if (!windowPrintOff) Serial.printf("[RX] SW CRC error, drop\r\n");
+        if (!windowPrintOff) {
+          char hex[3u * 16u + 1u];
+          size_t hp = 0;
+          for (uint8_t i = 0; i < size && i < 16u; i++) {
+            int w = snprintf(hex + hp, sizeof(hex) - hp, "%02X ", local[i]);
+            if (w <= 0) break;
+            hp += (size_t)w;
+          }
+          int nulPos = -1;
+          for (uint8_t i = 0; i < size; i++) {
+            if (local[i] == 0u) { nulPos = (int)i; break; }
+          }
+          Serial.printf("[RX] SW CRC error n=%u want=%04X got=%04X rssi=%d snr=%d nul=%d: %s\r\n",
+                        size, want, got, (int)rssi - 256, (int)snr, nulPos, hex);
+        }
         return;
       }
       size -= 2u;
@@ -901,11 +937,11 @@ static void sendReadInfoMessage(void) {
 #endif
   } else {
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|433HZ|%ddbm|%s|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|915HZ|%ddbm|%s|%lu|",
              MSG_TYPE_READINFO, deviceName, (unsigned)deviceCount,
              (int)currentTxPower, DEMO_VER, (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|433HZ|%ddbm|%s|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|915HZ|%ddbm|%s|",
              MSG_TYPE_READINFO, deviceName, (unsigned)deviceCount,
              (int)currentTxPower, DEMO_VER);
 #endif
@@ -1589,7 +1625,7 @@ static uint8_t cmdIsForMe(char *fields[]) {
 static void applyTxPower(void) {
   if (!loraInitialized) return;
   Radio.Standby();
-  Radio.SetTxConfig(MODEM_LORA, currentTxPower, 0, 0, 11, 3, 8, false, false, 0, 0, false, 3000);
+  applyTxConfig();
 }
 
 static void parse_rx_message(uint8_t *buf, uint8_t len) {

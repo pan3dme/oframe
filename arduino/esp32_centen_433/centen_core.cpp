@@ -9,7 +9,7 @@
 #include <time.h>
 
 #define TIME_DICT "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-#define DEFAULT_FREQ_HZ 433000000UL
+#define DEFAULT_FREQ_HZ 915000000UL
 #define DEFAULT_POWER   22u
 #define DTU_FIRST_QUERY_MS   3000UL
 #define DTU_QUERY_GAP_MS     300UL
@@ -758,7 +758,16 @@ static void send_lora_now(const char *text, int pendingSlot = -1) {
     if (!gLoraSw) return;
     gRadioTxPendingSlot = pendingSlot;
     gRadioTxGeneration = (pendingSlot >= 0) ? gPending[pendingSlot].gen : 0;
-    centen_debug_printf("[TX] %s\r\n", text);
+    {
+        char hex[3 * 20 + 1];
+        size_t hp = 0;
+        for (size_t i = 0; i < (n + 3u) && i < 20u; ++i) {
+            int w = snprintf(hex + hp, sizeof(hex) - hp, "%02X ", (unsigned)frame[i]);
+            if (w <= 0) break;
+            hp += (size_t)w;
+        }
+        centen_debug_printf("[TX] %uB %s hex=%s\r\n", (unsigned)(n + 3u), text, hex);
+    }
     centenRadioSend(frame, (uint16_t)(n + 3u));
     gRadioTxActive = 1;
     gRadioTxTick = millis();
