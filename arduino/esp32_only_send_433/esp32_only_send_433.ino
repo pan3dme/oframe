@@ -2122,6 +2122,15 @@ static void fillBootCause(void) {
   bootRstCause[sizeof(bootRstCause) - 1] = '\0';
 }
 
+/* 省电：确认空闲的 GPIO 设内部下拉，避免悬空输入漏电。
+ * 启动 strap / flash-PSRAM / USB / SX1262 / PA / GPS / UART / 电池等引脚不动。 */
+static void pull_unused_pins_low(void) {
+  static const uint8_t spare[] = {5, 6, 16, 22, 23, 24, 25, 40, 41, 45};
+  for (size_t i = 0; i < sizeof(spare) / sizeof(spare[0]); ++i) {
+    pinMode(spare[i], INPUT_PULLDOWN);
+  }
+}
+
 void setup(void) {
   Serial.begin(115200);
   delay(300);
@@ -2180,6 +2189,7 @@ void setup(void) {
                 (unsigned long)rtcRead(), timeSyncedFlag);
 
   syncStateToRtc();
+  pull_unused_pins_low();
 }
 
 void loop(void) {

@@ -121,6 +121,15 @@ static void service_ble_notify(void) {
     gBleNotifyTick = millis();
 }
 
+/* 省电：确认空闲的 GPIO 设内部下拉，避免悬空输入漏电。
+ * 启动 strap / flash-PSRAM / USB / SX1262 / PA / UART / 电池等引脚不动。 */
+static void pull_unused_pins_low(void) {
+    static const uint8_t spare[] = {5, 6, 16, 22, 23, 24, 25, 40, 41, 45};
+    for (size_t i = 0; i < sizeof(spare) / sizeof(spare[0]); ++i) {
+        pinMode(spare[i], INPUT_PULLDOWN);
+    }
+}
+
 void setup() {
     Serial.begin(115200);
     Serial2.begin(115200, SERIAL_8N1, DTU_RX_PIN, DTU_TX_PIN);
@@ -141,6 +150,7 @@ void setup() {
     gBleName = String(centen_device_name());
     centen_set_ble_sink(ble_serial_sink);
     init_ble();
+    pull_unused_pins_low();
 
     centen_debug_printf("[BOOT] esp32_centen ready name=%s\r\n", centen_device_name());
 }
