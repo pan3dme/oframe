@@ -3,6 +3,7 @@
 // 本页只负责展示与操作入口：收到的每条原始文本逐条显示在下方（最新在上）。
 const bleManager = require('../../utils/ble-manager.js')
 const dataCache = require('../../config/data-cache')
+const timeWindowCodec = require('../../utils/time-window-codec.js')
 
 Page({
   data: {
@@ -18,6 +19,8 @@ Page({
     filteredList: [],
     // 是否只显示 [LORA RX] 数据（含独立缓存的历史）
     loraRxOnly: false,
+    // 显示转换：开启时把对时/设置记录里的时间戳转成明文（与设备记录页一致）
+    showConverted: true,
     // 原始文本行（终端模式用，最早在前、最新在后）+ 自动滚动定位
     terminalLines: [],
     terminalScrollTo: '',
@@ -40,6 +43,8 @@ Page({
   onLoad() {
     // 初始化全局蓝牙管理（幂等，只注册一次数据接收回调）
     bleManager.init()
+    // 读取"显示转换"设置，供列表解析时对时/设置记录时间转明文
+    this._readShowConverted()
     // 加载云端设备别名表（deviceId -> rename），用于列表显示 设备(别名)
     this._loadRenameMap()
     // 显示模式默认列表（每次进入都从列表开始，不恢复上次终端模式）
@@ -63,7 +68,21 @@ Page({
     bleManager.subscribe(this._onBleUpdateBound)
     // 每次进入页面默认回到列表模式
     if (this.data.displayMode !== 'list') this.setData({ displayMode: 'list' })
+    // 读取"显示转换"设置（从设置页返回时同步最新开关），再重建列表应用转换
+    this._readShowConverted()
     this._syncFromManager()
+  },
+
+  // 读取设置页的"显示转换"开关（与设备记录页同款逻辑：默认开启，仅明确关闭时关闭）
+  _readShowConverted() {
+    let showConverted = true
+    try {
+      const conv = wx.getStorageSync('setting_show_converted')
+      if (conv !== '' && conv !== undefined && conv !== null) {
+        showConverted = conv === true || conv === 'true' || conv === 1 || conv === '1'
+      }
+    } catch (e) { /* ignore */ }
+    this.data.showConverted = showConverted
   },
 
   onHide() {
@@ -239,7 +258,8 @@ Page({
       alias,
       deviceColor: this._deviceColor(showDevice),
       // 管道消息显示 lorainfo；非管道消息（日志/JSON/纯文本）显示完整原文
-      loraValue: isPipeType ? (lorainfo || text) : text,
+      // 开启"显示转换"时，对时/设置记录里的时间戳转明文（与设备记录页一致）
+      loraValue: isPipeType ? this._buildDisplayLoraValue((lorainfo || text), typeId) : text,
       // LORA 数值颜色：与云端记录 / 设备记录一致，统一蓝色
       valueColor: '#1565c0',
       rssi,
@@ -305,6 +325,52 @@ Page({
   // Unix 秒时间戳 → YYYY/MM/DD HH:mm:ss（本地）
   _fmtUnixDate(sec) {
     return this._fmtTime(sec * 1000, true)
+  },
+
+  // ===== 显示转换：与设备记录页同款，把管道串里的时间/配置代号转成明文 =====
+  _buildDisplayLoraValue(loraValue, typeId) {
+    if (!this.data.showConverted || !loraValue || loraValue === '-') return loraValue
+    if (typeId === '2') {
+      // 对时记录：第3段是秒级时间戳 → YYYY-MM-DD HH:mm:ss
+      const parts = String(loraValue).split('|')
+      if (parts.length < 3 || !parts[2]) return loraValue
+      const fmt = this._formatTsToDateTime(parts[2])
+      if (!fmt) return loraValue
+      parts[2] = fmt
+      return parts.join('|')
+    }
+    if (typeId === '6') {
+      // 设置记录：第3段 "周期,开机代号,GPS代号[,主周期]" → 明文时间窗口
+      const parts = String(loraValue).split('|')
+      if (parts.length < 3 || !parts[2]) return loraValue
+      const segs = parts[2].split(',')
+      if (segs.length < 3) return loraValue
+      const workTime = timeWindowCodec.formatTimeRange(segs[1])
+      const gpsTime = timeWindowCodec.formatTimeRange(segs[2])
+      const workDisplay = workTime === '-' ? segs[1] : workTime
+      const gpsDisplay = gpsTime === '-' ? segs[2] : gpsTime
+      let mainPeriodPart = ''
+      if (segs.length >= 4 && /^\d{1,2}$/.test(segs[3])) mainPeriodPart = ',' + segs[3]
+      parts[2] = segs[0] + ',' + workDisplay + ' ' + gpsDisplay + mainPeriodPart
+      return parts.join('|')
+    }
+    return loraValue
+  },
+
+  // 秒级时间戳（兼容13位毫秒/带小数秒）→ "YYYY-MM-DD HH:mm:ss"（UTC）；无法转换返回空串
+  _formatTsToDateTime(raw) {
+    if (raw === undefined || raw === null || raw === '') return ''
+    const s = String(raw).trim()
+    let ms = NaN
+    if (/^\d{10}$/.test(s)) ms = parseInt(s, 10) * 1000
+    else if (/^\d{13}$/.test(s)) ms = parseInt(s, 10)
+    else if (/^\d{10}\.\d+$/.test(s)) ms = Math.round(parseFloat(s) * 1000)
+    if (isNaN(ms)) return ''
+    const d = new Date(ms)
+    if (isNaN(d.getTime())) return ''
+    const pad = (n) => String(n).padStart(2, '0')
+    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
+      ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds())
   },
 
   // 切换显示模式：逐条列表 <-> 终端窗口（单按钮，点一下取反）

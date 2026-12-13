@@ -61,6 +61,9 @@ Page({
 
   onLoad() {
     this._readSettings()
+    // 确保蓝牙管理器已初始化：注册全局接收回调并从本地恢复 [LORA RX] 缓存，
+    // 使设备列表页不经过蓝牙页也能拿到最新接收时间来判断状态
+    try { bleManager.init() } catch (e) { console.error('蓝牙管理器初始化失败:', e) }
     this.fetchDeviceList()
   },
 
@@ -191,11 +194,17 @@ Page({
     // 对时表里没有，需要一并作为"最后上报时间"的候选来源（读取失败不影响主流程）
     let bleLatestMap = {}
     try {
-      bleLatestMap = bleManager.getLatestRecordByDevice() || {}
+      // 从 [LORA RX] 专用缓存（真实有数据的持久缓存）取每台设备最新接收时刻
+      bleLatestMap = bleManager.getLoraRxLatestByDevice() || {}
     } catch (e) {
       console.error('读取蓝牙缓存最新记录时间失败:', e)
       bleLatestMap = {}
     }
+    // 缓存里电量兜底也改从 LORA RX 对时记录取（旧的 getCachedRecords 队列恒空）
+    let bleBatteryMap = {}
+    try {
+      bleBatteryMap = bleManager.getLoraRxBatteryByDevice() || {}
+    } catch (e) { bleBatteryMap = {} }
 
     // deviceData 可能为 null（网络失败且无本地缓存兜底时 getDeviceList 回传 null），此处做空值保护
     const deviceList = ((deviceData && deviceData.recordList) || []).map(item => {
@@ -259,16 +268,9 @@ Page({
         if (syncBattery) battery = this._formatBatteryPercent(syncBattery)
       }
       if (!battery) {
-        // 兜底②：蓝牙缓存中最新的"对时记录"（刚通过蓝牙收到、尚未上传服务器）
-        try {
-          const bleRecords = bleManager.getCachedRecords(item.deviceId) || []
-          for (let bi = 0; bi < bleRecords.length; bi++) {
-            const br = bleRecords[bi]
-            if (br.msgType !== '2') continue
-            const bb = this._parseBatteryFromLorastr(br.lorastr)
-            if (bb) { battery = this._formatBatteryPercent(bb); break }
-          }
-        } catch (e) { /* 蓝牙缓存读取失败不影响主流程 */ }
+        // 兜底②：蓝牙 [LORA RX] 缓存中最新的"对时记录"电量（刚通过蓝牙收到、尚未上传服务器）
+        const bleBattery = bleBatteryMap[item.deviceId]
+        if (bleBattery) battery = this._formatBatteryPercent(bleBattery)
       }
       // 一旦本次成功拿到电量，写入"最近一次电量"本地缓存，给后续所有来源都拿不到时兜底用
       // 缓存值是"归一化后"的百分比字符串（如 "99" / "0"），与显示一致；与 _formatBatteryPercent 输出一致即可
@@ -662,6 +664,27 @@ Page({
     const list = this.data.deviceList
     if (!list || !list.length) return
     const now = Date.now()
+
+    // 实时感知新到的蓝牙数据：若 [LORA RX] 缓存里某设备的最新接收时刻变了，
+    // 说明刚收到新上报（服务器对时表还没有），走完整重算链路：更新最后上报时间、
+    // 倒计时、变灰、离线判定、tab 计数、电量——全部联动，无需等下拉刷新。
+    let bleMap = {}
+    let fp = ''
+    try {
+      bleMap = bleManager.getLoraRxLatestByDevice() || {}
+      const keys = Object.keys(bleMap).sort()
+      for (let k = 0; k < keys.length; k++) fp += keys[k] + ':' + bleMap[keys[k]].ts + ';'
+    } catch (e) { bleMap = {} }
+    if (fp !== this._lastBleFingerprint) {
+      const hadPrev = this._lastBleFingerprint !== undefined
+      this._lastBleFingerprint = fp
+      // 首次记录指纹时不重算（首屏已合并过），仅后续真正出现新数据才重算
+      if (hadPrev && this._lastSyncData !== undefined) {
+        this._applyMergedData(this._lastSyncData, false)
+        return
+      }
+    }
+
     const patch = {}
     for (let i = 0; i < list.length; i++) {
       const it = list[i]

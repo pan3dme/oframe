@@ -341,8 +341,12 @@ function collectLoraRx(msg) {
 
 // 全局数据接收回调（init 时注册一次，页面销毁后依然生效）
 function handleBleData(res) {
-  playBleSound()
   const msg = abToText(res.value)
+  // 提示音只在收到 LoRa 业务数据时响（设备发来的 [LORA RX]，兼容字面 [LORA TX]）。
+  // tip 弹框 / getDeviceList 响应 / 调试日志等一律静音。
+  if (msg.indexOf('[LORA RX]') !== -1 || msg.indexOf('[LORA TX]') !== -1) {
+    playBleSound()
+  }
   const rawHex = abToHex(res.value)
   console.log('═════════════════════════════════')
   console.log('[蓝牙] 原始长度:', res.value.byteLength, 'bytes')
@@ -718,6 +722,68 @@ function getLoraRxQueue() {
   return state.loraRxQueue.slice()
 }
 
+// 解析单条 [LORA RX] 行 → { deviceId, type, lorastr, ts, battery }
+//   格式："[LORA RX] 2|v3-5|1797033601|99|1 rssi=-78 snr=8"
+//   ts 用接收时刻（item.ts），第2段是目标设备，第4段对时记录是电量
+function _parseLoraRxLine(item) {
+  if (!item) return null
+  const text = (item && item.text !== undefined)
+    ? item.text
+    : (typeof item === 'string' ? item : '')
+  if (!text || text.indexOf('[LORA RX]') === -1) return null
+  let body = String(text).substring(text.indexOf('[LORA RX]') + '[LORA RX]'.length).trim()
+  // 去尾部 rssi/snr
+  body = body.replace(/\s*rssi=(-?\d+)\s+snr=(-?\d+)\s*$/i, '').trim()
+  const parts = body.split('|')
+  if (parts.length < 2) return null
+  const type = (parts[0] || '').trim()
+  const deviceId = (parts[1] || '').trim()
+  if (!deviceId) return null
+  const ts = (item && item.ts) ? Number(item.ts) : 0
+  let battery = ''
+  if (type === '2' && parts.length >= 4) {
+    const b = parseInt(parts[3], 10)
+    if (!isNaN(b) && b >= 0 && b <= 100) battery = String(b)
+  }
+  return { deviceId, type, lorastr: body, ts, battery }
+}
+
+// 每台设备最新一条 [LORA RX] 记录的时间（供设备列表状态判断用）。
+// 返回 { deviceId: { ts(毫秒), rawTime, type, lorastr } }，与 getLatestRecordByDevice 同形。
+// 未 init 时惰性从本地缓存读出，保证打开小程序不进蓝牙页也有数据。
+function getLoraRxLatestByDevice() {
+  try { if (!state.loraRxList.length) loadLoraRxCache() } catch (e) { /* ignore */ }
+  const map = {}
+  const list = state.loraRxList || []
+  for (let i = 0; i < list.length; i++) {
+    const rec = _parseLoraRxLine(list[i])
+    if (!rec || !rec.ts) continue
+    const prev = map[rec.deviceId]
+    if (!prev || rec.ts > prev.ts) {
+      const d = new Date(rec.ts)
+      const p2 = (n) => String(n).padStart(2, '0')
+      const rawTime = d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate() +
+        ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds())
+      map[rec.deviceId] = { ts: rec.ts, rawTime, type: rec.type, lorastr: rec.lorastr }
+    }
+  }
+  return map
+}
+
+// 每台设备最新一条「对时记录(type=2)」的电量（供设备列表电量兜底用）
+// 返回 { deviceId: '99' }
+function getLoraRxBatteryByDevice() {
+  try { if (!state.loraRxList.length) loadLoraRxCache() } catch (e) { /* ignore */ }
+  const map = {}
+  const list = state.loraRxList || []
+  for (let i = 0; i < list.length; i++) {
+    const rec = _parseLoraRxLine(list[i])
+    if (!rec || !rec.battery) continue
+    if (!map[rec.deviceId]) map[rec.deviceId] = rec.battery
+  }
+  return map
+}
+
 // 清空 [LORA RX] 专用缓存（不影响接收列表 receivedList）
 function clearLoraRx() {
   state.loraRxList = []
@@ -865,6 +931,8 @@ module.exports = {
   getCachedRecords,
   getLoraRxList,
   getLoraRxQueue,
+  getLoraRxLatestByDevice,
+  getLoraRxBatteryByDevice,
   clearLoraRx,
   resolveDeviceDisplayNames,
   textToAb
