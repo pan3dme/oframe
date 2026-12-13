@@ -591,6 +591,20 @@ page {
   color: #000;
 }
 
+/* 蓝牙来源记录角标：蓝色圆点 + 白色蓝牙图标，区别于网络记录 */
+.rec-ble-badge {
+  flex-shrink: 0;
+  width: 30rpx;
+  height: 30rpx;
+  margin-left: 10rpx;
+  border-radius: 50%;
+  background-color: #1989fa;
+  background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZmZmZiIgZD0iTTE3LjcxIDcuNzFMMTIgMmgtMXY3LjU5TDYuNDEgNSA1IDYuNDEgMTAuNTkgMTIgNSAxNy41OSA2LjQxIDE5IDExIDE0LjQxVjIyaDFsNS43MS01LjcxLTQuMy00LjI5IDQuMy00LjI5ek0xMyA1LjgzbDEuODggMS44OEwxMyA5LjU5VjUuODN6bTEuODggMTAuNDZMMTMgMTguMTd2LTMuNzZsMS44OCAxLjg4eiIvPjwvc3ZnPg==");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 22rpx 22rpx;
+}
+
 .rec-val-lora {
   color: #1565c0;
   font-size: 32rpx;

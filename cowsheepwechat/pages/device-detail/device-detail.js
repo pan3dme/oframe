@@ -151,6 +151,11 @@ Page({
     })
     this._swapTime = ''
     if (deviceId) {
+      // 首屏先用蓝牙缓存秒显该设备历史（网络返回后再与网络记录合并去重）
+      const bleCacheList = this._mergeBleRxCache([])
+      if (bleCacheList.length) {
+        this.setData({ recordList: bleCacheList, showRecordTable: true })
+      }
       this.loadDeviceInfo(deviceId)
       this.loadDeviceConfig(deviceId)
       this.loadSwapTime(deviceId)
@@ -581,8 +586,10 @@ Page({
         // 记录返回后 type=8 缓存可能已更新（_parseRecords 内扫描），刷新版本号显示
         this._refreshType8Info(deviceId)
         if (offset > 0) {
-          // 加载更多：追加到列表末尾
-          const merged = this.data.recordList.concat(newRecords)
+          // 加载更多：只维护纯网络记录列表，再与蓝牙缓存合并（蓝牙项不重复累积）。
+          // 分页 offset 只按网络返回条数推进（缓存项不参与分页）。
+          this._netRecordList = (this._netRecordList || []).concat(newRecords)
+          const merged = this._mergeBleRxCache(this._netRecordList)
           this.setData({
             recordList: merged,
             recordOffset: offset + newRecords.length,
@@ -592,14 +599,16 @@ Page({
           })
           this._maybeCheckReportInterval()
         } else {
-          // 首次加载或刷新：替换整个列表
+          // 首次加载或刷新：保存纯网络记录，合并蓝牙缓存后替换整个列表
+          this._netRecordList = newRecords
+          const merged = this._mergeBleRxCache(newRecords)
           this.setData({
-            recordList: newRecords,
+            recordList: merged,
             recordOffset: newRecords.length,
             hasMore: newRecords.length >= this.data.recordLimit,
             isLoadingMore: false,
             isRefreshing: false,
-            showRecordTable: newRecords.length > 0,
+            showRecordTable: merged.length > 0,
             recordServerError: srvErr
           })
         }
@@ -616,6 +625,7 @@ Page({
         }
         // 断网兜底：网络不可用时用本地缓存拼出记录列表
         //   对时表缓存 + 蓝牙缓存(已收到未上传)
+        this._netRecordList = []
         const offlineRecords = this._buildOfflineRecords()
         this.setData({
           recordList: offlineRecords,
@@ -667,14 +677,14 @@ Page({
       })
     })
 
-    // 去重：同时间 + 同 LORA 视为同一条（避免对时表与蓝牙缓存重复展示）
-    const seen = {}
+    // 3) 蓝牙 [LORA RX] 专用缓存（含历史、每条带接收时刻），全部显示带蓝牙图标
+    const bleRxSrc = this._parseBleRxCache()
+    bleRxSrc.forEach(src => srcList.push(src))
+
+    // 不去重：对时表 / 上传队列 / 蓝牙缓存全部显示（与在线合并保持一致，蓝牙项带图标可区分）
     const items = []
     let idx = 0
     srcList.forEach(src => {
-      const dedupKey = (src.rawTime || '') + '|' + (src.lorastr || '')
-      if (seen[dedupKey]) return
-      seen[dedupKey] = true
       items.push(this._buildCacheRecordItem(src, idx++))
     })
 
@@ -738,8 +748,83 @@ Page({
       time_part: time_part || '',
       rawTime,
       bgColor: this._devicePastel(upDateDevice),
-      deviceColor: this._deviceColor(upDateDevice)
+      deviceColor: this._deviceColor(upDateDevice),
+      fromBle: !!src.fromBle
     }
+  },
+
+  // ========== 蓝牙 [LORA RX] 缓存合并进设备记录 ==========
+  // 从 bleManager 的 LORA RX 缓存解析出本设备的记录源项（结构对齐 _parseRecords 的输入）
+  // 每条 [LORA RX] 行格式： "[LORA RX] 8|v3-107|1797033601|... rssi=-51 snr=6"
+  // 第2段是目标设备，用它与当前 deviceId 比对；时间用接收时刻 ts（缓存每条自带）。
+  _parseBleRxCache() {
+    const deviceId = this.data.deviceId
+    if (!deviceId) return []
+    let list = []
+    try { list = bleManager.getLoraRxList() || [] } catch (e) { list = [] }
+    const srcList = []
+    list.forEach((item) => {
+      const text = (item && item.text) ? item.text : (typeof item === 'string' ? item : '')
+      if (!text || text.indexOf('[LORA RX]') === -1) return
+      // 去掉 "[LORA RX]" 前缀与尾部 rssi/snr
+      let body = text.substring(text.indexOf('[LORA RX]') + '[LORA RX]'.length).trim()
+      let rssi = '', snr = ''
+      const m = body.match(/\s*rssi=(-?\d+)\s+snr=(-?\d+)\s*$/i)
+      if (m) {
+        rssi = m[1]; snr = m[2]
+        body = body.substring(0, body.length - m[0].length).trim()
+      }
+      const lorastr = body
+      const parts = lorastr.split('|')
+      if (parts.length < 2) return
+      // 只保留目标设备 = 当前查看设备的记录
+      if (parts[1] !== deviceId) return
+      // 时间：接收时刻 ts 格式化成网络同款 YYYY/M/D HH:mm:ss（排序/显示一致）
+      const ts = (item && item.ts) ? Number(item.ts) : 0
+      const rawTime = ts ? getApp().formatTime(new Date(ts)) : '-'
+      srcList.push({
+        deviceId: deviceId,
+        lorastr: lorastr,
+        rawTime: rawTime,
+        // [LORA RX] 行没有上传设备字段，用当前蓝牙连接设备；没有则用目标设备
+        upDateDevice: (bleManager.getState().connectedDeviceName || deviceId),
+        rssi: rssi,
+        snr: snr,
+        fromBle: true
+      })
+    })
+    return srcList
+  },
+
+  // 把蓝牙缓存记录合并进网络记录列表：不去重 + 类型筛选 + 时间倒序
+  // 蓝牙来源记录带 fromBle 标记，界面上显示「蓝牙」角标以区分网络记录。
+  // netRecords 为网络返回的记录项数组（已经 _parseRecords 处理）
+  _mergeBleRxCache(netRecords) {
+    const net = Array.isArray(netRecords) ? netRecords.slice() : []
+    const bleSrc = this._parseBleRxCache()
+    let idx = 0
+    bleSrc.forEach(src => {
+      // 类型筛选（0=全部）
+      const type = this.data.recordType
+      const msgType = String(src.lorastr || '').split('|')[0]
+      if (type !== 0 && String(msgType) !== String(type)) return
+      const item = this._buildCacheRecordItem(src, idx++)
+      item._key = 'ble_' + idx + '_' + item.rawTime
+      item.fromBle = true
+      net.push(item)
+    })
+    net.sort((a, b) => this._cmpRawTime(a.rawTime, b.rawTime))
+    return net
+  },
+
+  // rawTime 倒序比较（最新在前），无效时间排末尾
+  _cmpRawTime(ra, rb) {
+    const ta = new Date(ra).getTime()
+    const tb = new Date(rb).getTime()
+    if (isNaN(ta) && isNaN(tb)) return 0
+    if (isNaN(ta)) return 1
+    if (isNaN(tb)) return -1
+    return tb - ta
   },
 
   // 下拉刷新：重新拉取当前筛选类型的记录列表（offset=0 替换整个列表），
