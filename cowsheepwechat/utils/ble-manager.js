@@ -3,6 +3,8 @@
 // 生命周期独立于页面：离开蓝牙页后连接保持，数据照常接收/缓存/上报。
 // 页面通过 subscribe/getState 订阅状态，仅负责 UI 展示与操作入口。
 const STORAGE_KEY = 'bt_cache_queue'
+const STORAGE_KEY_LORA_RX = 'bt_lora_rx_cache'   // [LORA RX] 专用缓存（持久化，重启保留）
+const LORA_RX_MAX = 1000                         // [LORA RX] 缓存上限
 const STORAGE_KEY_SOUND = 'setting_ble_sound'
 const STORAGE_KEY_LAST_DEVICE = 'bt_last_device'
 const STORAGE_KEY_AUTO_UPLOAD = 'bt_auto_upload'
@@ -19,7 +21,7 @@ const state = {
   uploading: false,
   uploadedCount: 0,
   receivedList: [],          // 最近200条原始消息（最新在前，供接收列表/终端显示）
-  loraRxList: [],            // 最近200条 [LORA RX] 业务数据行（最新在前，供其它用途）
+  loraRxList: [],            // 最近1000条 [LORA RX] 业务数据行 [{text, ts}]（最新在前，持久化保留）
   loraRxQueue: [],           // [LORA RX] 纯文本队列（与 loraRxList 同步，便于上传/处理）
   cmdDeviceRawList: [],      // 指令弹窗设备原始列表
   cmdDeviceList: []          // 指令弹窗显示列表（含 RENAME）
@@ -81,6 +83,33 @@ function saveCache() {
     wx.setStorageSync(STORAGE_KEY, state.cacheQueue)
   } catch (e) {
     console.error('保存蓝牙缓存失败:', e)
+  }
+}
+
+// ========== [LORA RX] 专用缓存持久化（每条含 text + ts 接收时间） ==========
+function loadLoraRxCache() {
+  try {
+    const saved = wx.getStorageSync(STORAGE_KEY_LORA_RX)
+    if (saved && Array.isArray(saved)) {
+      // 兼容旧格式（纯字符串数组）：统一转成 { text, ts }
+      state.loraRxList = saved.map(it => {
+        if (it && typeof it === 'object' && it.text !== undefined) {
+          return { text: String(it.text), ts: it.ts || Date.now() }
+        }
+        return { text: String(it), ts: Date.now() }
+      }).slice(0, LORA_RX_MAX)
+      state.loraRxQueue = state.loraRxList.map(it => it.text)
+    }
+  } catch (e) {
+    console.error('读取 LORA RX 缓存失败:', e)
+  }
+}
+
+function saveLoraRxCache() {
+  try {
+    wx.setStorageSync(STORAGE_KEY_LORA_RX, state.loraRxList)
+  } catch (e) {
+    console.error('保存 LORA RX 缓存失败:', e)
   }
 }
 
@@ -303,9 +332,11 @@ function collectLoraRx(msg) {
   if (!picked.length) return
   picked.reverse()  // 同批后出现的更新，置顶保持"最新在前"
   state.loraRxList = picked.concat(state.loraRxList)
-  if (state.loraRxList.length > 200) state.loraRxList = state.loraRxList.slice(0, 200)
+  if (state.loraRxList.length > LORA_RX_MAX) state.loraRxList = state.loraRxList.slice(0, LORA_RX_MAX)
   // 保留一份仅 LORA RX 的纯文本队列，便于后续上传/其它使用
   state.loraRxQueue = state.loraRxList.map(it => it.text)
+  // 持久化，App 重启后仍保留历史缓存
+  saveLoraRxCache()
 }
 
 // 全局数据接收回调（init 时注册一次，页面销毁后依然生效）
@@ -691,6 +722,7 @@ function getLoraRxQueue() {
 function clearLoraRx() {
   state.loraRxList = []
   state.loraRxQueue = []
+  saveLoraRxCache()
   emit()
 }
 
@@ -806,6 +838,8 @@ function init() {
   // 新版不再缓存/上传：清掉历史遗留的本地缓存，避免旧数据继续在设备列表/详情页显示
   state.cacheQueue = []
   try { wx.removeStorageSync(STORAGE_KEY) } catch (e) { /* ignore */ }
+  // [LORA RX] 专用缓存独立持久化，恢复历史（不受上面清理影响）
+  loadLoraRxCache()
   state.autoUpload = false
   state.isCenterUploading = false
   // 全局注册数据接收回调：页面销毁后依然生效，连接保持期间持续收数

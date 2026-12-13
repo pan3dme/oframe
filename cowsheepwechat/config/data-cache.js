@@ -317,7 +317,8 @@ function getDeviceSyncAll(callback, forceRefresh) {
       url: API_DEVICE_URL(),
       method: 'POST',
       data: { action: 'getDevicesyncAll', info: { limit: 30, wechatid: _getWechatId() } },
-      timeout: 8000,
+      // 云函数冷启动首次可能较慢，放宽到 15s（其它 fast 接口仍 8s）
+      timeout: 15000,
       success: (res) => {
         const syncMap = _parseDeviceSyncRecords(res.data)
         const cachedData = { syncMap }
