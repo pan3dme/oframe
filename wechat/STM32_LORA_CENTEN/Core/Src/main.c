@@ -546,7 +546,7 @@ static void serviceRadio(void) {
     if (len > 0) startLoraTx((uint8_t *)txData, len, -1);
   } else if (dtuTimeValid) {
     uint32_t ts = getCurrentTimestamp();
-    len = snprintf(txData, sizeof(txData), "%d|%lu|%s", MSG_TYPE_SYN_TIME,
+    len = snprintf(txData, sizeof(txData), "%d|%lu|%s|", MSG_TYPE_SYN_TIME,
         (unsigned long)ts, deviceName);
     if (len > 0 && len < (int)sizeof(txData)) startLoraTx((uint8_t *)txData, len, -1);
   }

@@ -49,6 +49,29 @@ static void ble_serial_sink(const char *text) {
     centen_queue_ble_text(text);
 }
 
+/* BLE 写回调运行在 NimBLE host 任务（栈很小）；命令解析+打印链较深，
+ * 直接在回调里处理会触发 nimble_host 栈溢出。先入队，主循环再处理。 */
+static uint8_t gBleRxQueue[512];
+static volatile uint16_t gBleRxHead = 0;
+static volatile uint16_t gBleRxTail = 0;
+
+static void ble_rx_enqueue(const uint8_t *data, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        uint16_t next = (uint16_t)((gBleRxHead + 1u) % sizeof(gBleRxQueue));
+        if (next == gBleRxTail) break;
+        gBleRxQueue[gBleRxHead] = data[i];
+        gBleRxHead = next;
+    }
+}
+
+static void service_ble_rx(void) {
+    while (gBleRxTail != gBleRxHead) {
+        uint8_t b = gBleRxQueue[gBleRxTail];
+        gBleRxTail = (uint16_t)((gBleRxTail + 1u) % sizeof(gBleRxQueue));
+        centen_feed_ble(b);
+    }
+}
+
 class CentenBleCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer *server) {
         centen_clear_ble_notify();
@@ -67,8 +90,7 @@ class CentenBleCallbacks : public BLEServerCallbacks {
 class CentenBleCharacteristicCallbacks : public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic *ch) {
         String value = ch->getValue();
-        for (size_t i = 0; i < value.length(); ++i)
-            centen_feed_ble((uint8_t)value[i]);
+        ble_rx_enqueue((const uint8_t *)value.c_str(), value.length());
     }
 };
 
@@ -126,6 +148,7 @@ void setup() {
 void loop() {
     centen_radio_loop();
     centen_loop();
+    service_ble_rx();
     service_ble_notify();
     yield();
 }

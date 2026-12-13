@@ -15,6 +15,7 @@ const state = {
   connectedDeviceName: '',
   writeDeviceInfo: null,
   isSyncing: false,
+  syncOnConnectSent: false,   // 本次连接是否已发送过"连接后同步时间"消息（避免重复发）
   isCenterUploading: false,
   autoUpload: false,          // 自动上传开关（持久化，重启后恢复）
   cacheQueue: [],
@@ -218,6 +219,7 @@ function connect(deviceId, deviceName, onSuccess, onFail) {
         success() {
           state.connected = true
           state.connectedDeviceName = deviceName || '已连接设备'
+          state.syncOnConnectSent = false   // 新连接：允许发送一次"连接后同步时间"
           saveLastDevice(deviceId, state.connectedDeviceName)
           setupSession(deviceId)
           // 自动上传开启时：重连后自动恢复上传模式
@@ -282,6 +284,16 @@ function setupCharacteristics(deviceId, serviceId) {
           deviceId, serviceId, characteristicId: writeChar.uuid
         }
         console.log('可写入特征值:', writeChar.uuid)
+        // 连接成功后默认发一条同步时间消息（特征值就绪后才可写，只发一次）
+        if (!state.syncOnConnectSent) {
+          state.syncOnConnectSent = true
+          const syncText = JSON.stringify({ syncing: true, time: getApp().formatTime() })
+          send(syncText, () => {
+            console.log('连接后同步时间已发送:', syncText)
+          }, (err) => {
+            console.warn('连接后同步时间发送失败:', err)
+          })
+        }
       }
       emit()
     },

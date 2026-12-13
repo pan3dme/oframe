@@ -803,7 +803,7 @@ static void service_replies(void) {
         send_lora_now(out);
     } else if (gTimeValid) {
         uint32_t ts = centen_now_sec();
-        snprintf(out, sizeof(out), "%d|%lu|%s", CENTEN_MSG_SYN_TIME,
+        snprintf(out, sizeof(out), "%d|%lu|%s|", CENTEN_MSG_SYN_TIME,
                  (unsigned long)ts, gName);
         send_lora_now(out);
     } else {

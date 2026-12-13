@@ -705,7 +705,7 @@ static void loraTx(const char *msg, uint8_t withRx) {
                   (unsigned long)(len + 3u), out);
 }
 
-/* 接收窗口：single 模式，最多收一帧；CRC 错误可在剩余预算内重开 */
+/* 接收窗口：single 模式，最多收一帧；CRC 错误直接结束 */
 static void openRxWindow(void) {
   if (txFailSkipWindow) {
     txFailSkipWindow = 0;
