@@ -757,7 +757,19 @@ function _parseLoraRxLine(item) {
     const b = parseInt(parts[3], 10)
     if (!isNaN(b) && b >= 0 && b <= 100) battery = String(b)
   }
-  return { deviceId, type, lorastr: body, ts, battery }
+  // 定位记录(type=1)：第3段 "lat,lng" → lat/lng，需通过有效性校验（范围 + 非0,0）
+  let lat = null, lng = null
+  if (type === '1' && parts.length >= 3) {
+    const coord = String(parts[2]).split(/[,，]\s*/)
+    if (coord.length >= 2) {
+      const la = parseFloat(coord[0])
+      const ln = parseFloat(coord[1])
+      if (!isNaN(la) && !isNaN(ln) && la >= -90 && la <= 90 && ln >= -180 && ln <= 180 && !(la === 0 && ln === 0)) {
+        lat = la; lng = ln
+      }
+    }
+  }
+  return { deviceId, type, lorastr: body, ts, battery, lat, lng }
 }
 
 // 每台设备最新一条 [LORA RX] 记录的时间（供设备列表状态判断用）。
@@ -780,6 +792,37 @@ function getLoraRxLatestByDevice() {
     }
   }
   return map
+}
+
+// 所有设备里「最新一条定位正确的」[LORA RX] 记录（type=1 且坐标有效非0,0）。
+// 返回结构与 dataCache.getCachedDeviceGps 对齐：
+//   { deviceId, lorastr, rawTime, upDateDevice, lat, lng, ts } 或 null
+// 供地图中心/当前数据显示最新定位用。
+function getLoraRxLatestValidGps() {
+  try { if (!state.loraRxList.length) loadLoraRxCache() } catch (e) { /* ignore */ }
+  const list = state.loraRxList || []
+  let best = null
+  for (let i = 0; i < list.length; i++) {
+    const rec = _parseLoraRxLine(list[i])
+    if (!rec || rec.type !== '1') continue
+    if (rec.lat === null || rec.lng === null) continue
+    if (!best || rec.ts > best.ts) {
+      const d = new Date(rec.ts)
+      const p2 = (n) => String(n).padStart(2, '0')
+      const rawTime = d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate() +
+        ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds())
+      best = {
+        deviceId: rec.deviceId,
+        lorastr: rec.lorastr,
+        rawTime,
+        upDateDevice: state.connectedDeviceName || rec.deviceId,
+        lat: rec.lat,
+        lng: rec.lng,
+        ts: rec.ts
+      }
+    }
+  }
+  return best
 }
 
 // 每台设备最新一条「对时记录(type=2)」的电量（供设备列表电量兜底用）
@@ -944,6 +987,7 @@ module.exports = {
   getLoraRxList,
   getLoraRxQueue,
   getLoraRxLatestByDevice,
+  getLoraRxLatestValidGps,
   getLoraRxBatteryByDevice,
   clearLoraRx,
   resolveDeviceDisplayNames,

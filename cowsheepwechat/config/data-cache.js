@@ -641,6 +641,44 @@ function getCachedDeviceGps(deviceId) {
   return list.find(r => r && r.deviceId === deviceId) || null
 }
 
+/**
+ * 写入/更新单条 device_gps 缓存（供蓝牙实时定位使用）。
+ * 结构对齐 getCachedDeviceGps 的返回：{ deviceId, lorastr, rawTime, upDateDevice, lat, lng, ts }
+ * 同时写内存与本地存储，保证首页实时定位、设备详情获取定位、地图页 marker 都能立即读到最新点，
+ * 且冷启动/断网不丢。仅在 rec.ts 更新的 ts 才覆盖（避免旧数据回写冲掉较新的网络数据）。
+ * @param {string} deviceId
+ * @param {object} rec
+ * @returns {boolean} 是否成功写入
+ */
+function setCachedDeviceGps(deviceId, rec) {
+  if (!deviceId || !rec || isNaN(rec.lat) || isNaN(rec.lng)) return false
+  let cache = gd().deviceGpsCache
+  if (!cache || typeof cache !== 'object') cache = {}
+  if (!Array.isArray(cache.gpsList)) {
+    const saved = _loadFromStorage(_STORAGE_KEYS.deviceGpsCache)
+    cache.gpsList = (saved && Array.isArray(saved.gpsList)) ? saved.gpsList.slice() : []
+  }
+  const list = cache.gpsList
+  const idx = list.findIndex(r => r && r.deviceId === deviceId)
+  const existing = idx >= 0 ? list[idx] : null
+  const newTs = rec.ts || _parseTimeToTs(rec.rawTime) || 0
+  if (existing && existing.ts && newTs && newTs <= existing.ts) return false
+  const entry = {
+    deviceId,
+    lorastr: rec.lorastr || '',
+    rawTime: rec.rawTime || '',
+    upDateDevice: rec.upDateDevice || '',
+    lat: rec.lat,
+    lng: rec.lng,
+    ts: newTs
+  }
+  if (idx >= 0) list[idx] = entry
+  else list.push(entry)
+  gd().deviceGpsCache = cache
+  _saveToStorage(_STORAGE_KEYS.deviceGpsCache, cache)
+  return true
+}
+
 // ==================== 每台设备最近一次电量缓存 ====================
 // 设备列表"电量"列的兜底来源：只要对时/定位/蓝牙任一来源能拿到电量，就会把该设备最近一次电量持久化到本地，
 // 下次列表页电量所有来源都拿不到时（断网 / 同步表被清理 / 设备只上报定位且 device_gps 缓存被清），
@@ -1313,6 +1351,7 @@ module.exports = {
   getDeviceGpsAll,
   refreshDeviceGpsAll,
   getCachedDeviceGps,
+  setCachedDeviceGps,
   getCachedDeviceLastBattery,
   setCachedDeviceLastBattery,
   cacheType8FromRecords,

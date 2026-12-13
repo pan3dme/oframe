@@ -1,5 +1,6 @@
 // map.js
 const dataCache = require('../../config/data-cache.js')
+const bleManager = require('../../utils/ble-manager.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
 const { wgs84ToGcj02, parseRoadPoints } = require('../../utils/coord-transform.js')
 
@@ -60,6 +61,12 @@ Page({
   },
 
   onShow() {
+    // 订阅全局蓝牙数据：收到定位正确的 [LORA RX] 时更新地图中心/当前数据（避免重复订阅）
+    try { bleManager.init() } catch (e) { /* ignore */ }
+    if (!this._onBleUpdateBound) this._onBleUpdateBound = this._onBleUpdate.bind(this)
+    bleManager.subscribe(this._onBleUpdateBound)
+    // 进入页面立即用已有蓝牙定位刷新一次（从别的页面带数据过来也能显示）
+    this._applyBleLatestGps()
     // 同步自定义 tabBar 选中态（地图为第 4 个 tab，下标 3）
     if (typeof this.getTabBar === 'function' && this.getTabBar()) {
       this.getTabBar().setData({ selected: 3 })
@@ -76,6 +83,58 @@ Page({
   onHide() {
     // 页面隐藏时收回转圈态，避免下次进入残留
     this._setMapTabSpinning(false)
+    if (this._onBleUpdateBound) bleManager.unsubscribe(this._onBleUpdateBound)
+  },
+
+  // 收到蓝牙数据：若有定位正确的 [LORA RX]，刷新地图中心与"当前数据"显示最新那条
+  _onBleUpdate() {
+    this._applyBleLatestGps()
+  },
+
+  // 取蓝牙缓存里最新一条有效定位：写 GPS 缓存（首页实时定位/设备详情立刻可读）、
+  // 把地图中心移到该点、把它作为 marker 显示并展开气泡选中该设备。同一条只处理一次。
+  _applyBleLatestGps() {
+    let latest = null
+    try { latest = bleManager.getLoraRxLatestValidGps() } catch (e) { latest = null }
+    if (!latest || !latest.deviceId) return
+    // 同一条（设备+接收时刻）不重复处理，避免每次 emit 都重绘
+    const fp = latest.deviceId + '@' + latest.ts
+    if (fp === this._lastBleGpsFp) return
+    this._lastBleGpsFp = fp
+
+    // 1) 写设备GPS缓存 → 首页实时定位 / 设备详情获取定位等"当前数据"消费方自动读到最新点
+    dataCache.setCachedDeviceGps(latest.deviceId, latest)
+
+    // 2) 把该点合并进 _deviceGpsList（若已有同设备则替换），用于重绘 marker
+    const list = Array.isArray(this._deviceGpsList) ? this._deviceGpsList.slice() : []
+    const idx = list.findIndex(r => r && r.deviceId === latest.deviceId)
+    if (idx >= 0) list[idx] = latest
+    else list.push(latest)
+    this._deviceGpsList = list
+    const infoMap = this._deviceInfoMap || {}
+    if (!infoMap[latest.deviceId]) {
+      infoMap[latest.deviceId] = { rename: '', visible: true, hasProductKey: false }
+      this._deviceInfoMap = infoMap
+    }
+    this._renderDeviceMarkers(list, infoMap)
+    this._applyAllMarkers()
+
+    // 3) 地图中心移到该点（WGS-84 → GCJ-02，与网络 marker 一致）
+    const gcj = wgs84ToGcj02(latest.lng, latest.lat)
+    try {
+      const mapCtx = wx.createMapContext('cowMap')
+      mapCtx.moveToLocation({ latitude: gcj.lat, longitude: gcj.lng })
+    } catch (e) { /* ignore */ }
+    this.setData({
+      nativeLat: gcj.lat,
+      nativeLng: gcj.lng
+    })
+    this._refreshOverlays(gcj.lat, gcj.lng, this.data.nativeScale)
+
+    // 4) 选中该设备：展开其气泡 + 跨页同步选中态（与 nextMarker/onMarkerTap 一致）
+    const marker = (this._deviceMarkers || []).find(m => m.deviceId === latest.deviceId)
+    if (marker) this.setData({ activeCalloutId: marker.id }, () => this._applyAllMarkers())
+    dataCache.setMapSelectedDevice(latest.deviceId)
   },
 
   // 设置底部"地图"TAB 的转圈加载态
@@ -322,6 +381,9 @@ Page({
         this._renderDeviceMarkers(gpsList, deviceInfoMap)
         this._applyAllMarkers()
         if (gpsList.length > 0) this._startStaleTimer()
+        // 网络 GPS 回包后再叠加一次蓝牙最新定位，避免刚收到的实时点被网络列表覆盖
+        this._lastBleGpsFp = ''
+        this._applyBleLatestGps()
         wx.hideLoading()
         if (onComplete) onComplete()
       }, true)
@@ -1286,5 +1348,6 @@ Page({
       clearInterval(this._staleTimer)
       this._staleTimer = null
     }
+    if (this._onBleUpdateBound) bleManager.unsubscribe(this._onBleUpdateBound)
   }
 })
