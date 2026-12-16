@@ -379,6 +379,23 @@ Page({
     this.setData({ displayMode: mode })
   },
 
+  // 点击接收数据条数：确认后清空所有蓝牙缓存（接收列表 + [LORA RX] 缓存 + 上传队列）
+  onClearCache() {
+    wx.showModal({
+      title: '清理蓝牙缓存',
+      content: '确定清理所有蓝牙缓存吗？接收数据、[LORA RX] 历史记录都会被清空，且无法恢复。',
+      confirmText: '清理',
+      confirmColor: '#e64340',
+      success: (res) => {
+        if (!res.confirm) return
+        bleManager.clearAllCache()
+        this._seenKeys = null   // 重置入场动画标记，避免清空后残留旧 key
+        this._syncFromManager()
+        wx.showToast({ title: '蓝牙缓存已清理', icon: 'success' })
+      }
+    })
+  },
+
   // 终端模式：切换是否显示行首时间
   onToggleTermTime() {
     this.setData({ termShowTime: !this.data.termShowTime })

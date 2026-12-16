@@ -847,6 +847,17 @@ function clearLoraRx() {
   emit()
 }
 
+// 清空所有蓝牙缓存：接收列表 + [LORA RX] 专用缓存（持久化）+ 上传队列
+function clearAllCache() {
+  state.receivedList = []
+  state.loraRxList = []
+  state.loraRxQueue = []
+  state.cacheQueue = []
+  saveLoraRxCache()
+  saveCache()
+  emit()
+}
+
 function getLatestRecordByDevice() {
   // 未 init 时缓存尚未从本地读出，这里补读一次（幂等，不影响全局状态）
   if (!_inited) loadCache()
@@ -990,6 +1001,7 @@ module.exports = {
   getLoraRxLatestValidGps,
   getLoraRxBatteryByDevice,
   clearLoraRx,
+  clearAllCache,
   resolveDeviceDisplayNames,
   textToAb
 }

@@ -86,7 +86,7 @@
       </view>
       <view class="lora-rx-switch {{loraRxOnly ? 'lrx-on' : ''}}" bindtap="onToggleLoraRx">[LORA RX]</view>
       <view wx:if="{{displayMode === 'terminal'}}" class="term-time-toggle {{termShowTime ? 'tt-on' : ''}}" bindtap="onToggleTermTime">🕐时间</view>
-      <text class="recv-count">{{displayMode === 'list' ? filteredList.length : terminalLines.length}} 条</text>
+      <text class="recv-count" bindtap="onClearCache">{{displayMode === 'list' ? filteredList.length : terminalLines.length}} 条</text>
     </view>
     <!-- 模式一：逐条列表（最新在上） -->
     <scroll-view wx:if="{{displayMode === 'list'}}" class="recv-scroll" scroll-y>
