@@ -191,10 +191,12 @@ Page({
       } catch (e) { /* 非JSON文本，忽略 */ }
     }
 
-    // 主格式：[LORA RX] 2|v3-5|1797033601|0|1 rssi=-78 snr=8
-    const rxAt = text.indexOf('[LORA RX]')
+    // 主格式：[LORA RX] 或 [RELAY] 2|v3-5|1797033601|0|1 dev=v3-110 t=... rssi=-78 snr=8
+    // 两者待遇完全一致：同一解析、同一显示、同一声音与缓存。
+    const rxPrefix = bleManager.loraBizPrefix(text)
+    const rxAt = rxPrefix ? text.indexOf(rxPrefix) : -1
     if (rxAt !== -1) {
-      let body = text.substring(rxAt + '[LORA RX]'.length).trim()
+      let body = text.substring(rxAt + rxPrefix.length).trim()
       // 新版固件在管道串尾部追加 key=value：dev=设备名 t=时间 rssi= snr=
       // 逐个提取，并从管道串剥离，避免混入 lorainfo 显示。
       const md = body.match(/\bdev=([^\s]+)/i)

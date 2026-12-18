@@ -765,15 +765,18 @@ Page({
     const srcList = []
     list.forEach((item) => {
       const text = (item && item.text) ? item.text : (typeof item === 'string' ? item : '')
-      if (!text || text.indexOf('[LORA RX]') === -1) return
-      // 去掉 "[LORA RX]" 前缀与尾部 rssi/snr
-      let body = text.substring(text.indexOf('[LORA RX]') + '[LORA RX]'.length).trim()
-      let rssi = '', snr = ''
-      const m = body.match(/\s*rssi=(-?\d+)\s+snr=(-?\d+)\s*$/i)
-      if (m) {
-        rssi = m[1]; snr = m[2]
-        body = body.substring(0, body.length - m[0].length).trim()
-      }
+      const prefix = bleManager.loraBizPrefix(text)
+      if (!prefix) return
+      // 去掉 "[LORA RX]"/"[RELAY]" 前缀与尾部 key=value（rssi/snr/dev/t）
+      let body = text.substring(text.indexOf(prefix) + prefix.length).trim()
+      let rssi = '', snr = '', dev = ''
+      const m = body.match(/\brssi=(-?\d+)/i)
+      const ms = body.match(/\bsnr=(-?\d+)/i)
+      const md = body.match(/\bdev=([^\s]+)/i)
+      if (m) rssi = m[1]
+      if (ms) snr = ms[1]
+      if (md) dev = md[1]
+      body = body.replace(/\s+\w+=[^\s]+/g, '').trim()
       const lorastr = body
       const parts = lorastr.split('|')
       if (parts.length < 2) return
@@ -786,8 +789,8 @@ Page({
         deviceId: deviceId,
         lorastr: lorastr,
         rawTime: rawTime,
-        // [LORA RX] 行没有上传设备字段，用当前蓝牙连接设备；没有则用目标设备
-        upDateDevice: (bleManager.getState().connectedDeviceName || deviceId),
+        // 上报设备：优先用蓝牙行的 dev 字段（如 v3-119），没有再回退当前连接设备/目标设备
+        upDateDevice: (dev || bleManager.getState().connectedDeviceName || deviceId),
         rssi: rssi,
         snr: snr,
         fromBle: true

@@ -10,6 +10,18 @@ const STORAGE_KEY_LAST_DEVICE = 'bt_last_device'
 const STORAGE_KEY_AUTO_UPLOAD = 'bt_auto_upload'
 const dataCache = require('../config/data-cache.js')
 
+// LoRa 业务数据行前缀：中心收到的 [LORA RX] 与中继转发的 [RELAY] 待遇完全一致。
+// 统一识别，供声音/缓存/解析/下游复用。
+const LORA_BIZ_PREFIXES = ['[LORA RX]', '[RELAY]']
+function loraBizPrefix(text) {
+  if (!text) return ''
+  for (let i = 0; i < LORA_BIZ_PREFIXES.length; i++) {
+    if (text.indexOf(LORA_BIZ_PREFIXES[i]) !== -1) return LORA_BIZ_PREFIXES[i]
+  }
+  return ''
+}
+function isLoraBizText(text) { return loraBizPrefix(text) !== '' }
+
 const state = {
   connected: false,
   connectedDeviceName: '',
@@ -337,7 +349,7 @@ function collectLoraRx(msg) {
   const picked = []
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].trim()
-    if (t && t.indexOf('[LORA RX]') !== -1) {
+    if (isLoraBizText(t)) {
       picked.push({ text: t, ts: Date.now() })
     }
   }
@@ -354,9 +366,9 @@ function collectLoraRx(msg) {
 // 全局数据接收回调（init 时注册一次，页面销毁后依然生效）
 function handleBleData(res) {
   const msg = abToText(res.value)
-  // 提示音只在收到 LoRa 业务数据时响（设备发来的 [LORA RX]，兼容字面 [LORA TX]）。
+  // 提示音只在收到 LoRa 业务数据时响（[LORA RX] 与中继转发的 [RELAY] 同等待遇，兼容字面 [LORA TX]）。
   // tip 弹框 / getDeviceList 响应 / 调试日志等一律静音。
-  if (msg.indexOf('[LORA RX]') !== -1 || msg.indexOf('[LORA TX]') !== -1) {
+  if (isLoraBizText(msg) || msg.indexOf('[LORA TX]') !== -1) {
     playBleSound()
   }
   const rawHex = abToHex(res.value)
@@ -742,10 +754,11 @@ function _parseLoraRxLine(item) {
   const text = (item && item.text !== undefined)
     ? item.text
     : (typeof item === 'string' ? item : '')
-  if (!text || text.indexOf('[LORA RX]') === -1) return null
-  let body = String(text).substring(text.indexOf('[LORA RX]') + '[LORA RX]'.length).trim()
-  // 去尾部 rssi/snr
-  body = body.replace(/\s*rssi=(-?\d+)\s+snr=(-?\d+)\s*$/i, '').trim()
+  const prefix = loraBizPrefix(text)
+  if (!prefix) return null
+  let body = String(text).substring(text.indexOf(prefix) + prefix.length).trim()
+  // 去尾部 key=value（rssi/snr 及新版 dev/t 等）
+  body = body.replace(/\s+\w+=[^\s]+/g, '').trim()
   const parts = body.split('|')
   if (parts.length < 2) return null
   const type = (parts[0] || '').trim()
@@ -1003,5 +1016,7 @@ module.exports = {
   clearLoraRx,
   clearAllCache,
   resolveDeviceDisplayNames,
+  loraBizPrefix,
+  isLoraBizText,
   textToAb
 }

@@ -1154,10 +1154,10 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     memcpy(frame, payload, size);
     frame[size] = 0;
     /* 整帧就是 "callname"：不做 "<1..9>|<dev>|..." 解析，
-     * 重新随机 5~10s 后回发 "name|<device>"。 */
+     * 重新随机 2~5s 后回发 "name|<device>"。 */
     if (strcmp(frame, "callname") == 0) {
         gCallnamePending = 1;
-        gCallnameDue = millis() + 5000UL + (esp_random() % 5001UL);
+        gCallnameDue = millis() + 2000UL + (esp_random() % 3001UL);
         /* 前缀用 [RXDBG] 而非 [LORA RX]，避免被 sketch 误当真实帧缓存转发。 */
         centen_debug_printf("[RXDBG] callname -> reply in %lus\r\n",
                             (unsigned long)((gCallnameDue - millis()) / 1000UL));
@@ -1438,12 +1438,13 @@ static void execute_command(CentenCommand *cmd) {
     } else if (strcmp(c, "readinfo") == 0) {
         send_readinfo();
     } else if (strcmp(c, "getallinfo") == 0) {
-        /* 发 callname 点名，开 10s 窗口收集其它中继回发的 name|<dev>。
+        /* 发 callname 点名，开 7s 窗口收集其它中继回发的 name|<dev>。
+         * 回包延迟 2~5s，窗口 7s 留出 LoRa 空中时间+抖动余量，确保收齐。
          * 实际发送在 service_callname() 里等 radio 空闲后进行。 */
         gGetAllInfoActive = 1;
-        gGetAllInfoUntil = millis() + 10000UL;
+        gGetAllInfoUntil = millis() + 7000UL;
         gCallnameSendPending = 1;
-        centen_debug_printf("[CMD] getallinfo -> callname, rx window 10s\r\n");
+        centen_debug_printf("[CMD] getallinfo -> callname, rx window 7s\r\n");
     } else if (strcmp(c, "debug") == 0) {
         uint32_t d = 0;
         if (parse_uint(v, 0, 2, &d)) {
