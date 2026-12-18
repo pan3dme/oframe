@@ -106,6 +106,16 @@ struct ReplyJob {
 };
 static ReplyJob gJobs[CENTEN_REPLY_JOBS];
 
+/* 收到整帧 "callname" 后，延迟 5~10s 回发 "name|<device>"。
+ * 每次收到都重新随机计时（以最后一次为准）。 */
+static uint8_t gCallnamePending = 0;
+static uint32_t gCallnameDue = 0;
+
+/* 蓝牙 getallinfo：发 callname 后开 10s 窗口，收集其它中继回发的 name|<dev>。 */
+static uint8_t gGetAllInfoActive = 0;
+static uint32_t gGetAllInfoUntil = 0;
+static uint8_t gCallnameSendPending = 0;   /* 命令里置位，radio 空闲时由 service 发出 */
+
 static uint8_t gGpstmActive = 0;
 static uint32_t gGpstmTick = 0;
 static uint32_t gGpstmMin = 30;
@@ -826,6 +836,33 @@ static void service_replies(void) {
     j->used = false;
 }
 
+/* 统一在 radio 空闲时发出 callname / name|<device>（系统自动补 NUL+CRC）。
+ * getallinfo 触发的 callname 优先；其次才是收到 callname 后的延迟应答。 */
+static void service_callname(void) {
+    if (gRadioTxActive) return;           /* 等上一条 LoRa 发送完成 */
+    if (gCallnameSendPending) {
+        gCallnameSendPending = 0;
+        centenRadioWake();                /* 确保发送后回到接收，覆盖整个收集窗口 */
+        send_lora_now("callname");
+        return;
+    }
+    if (!gCallnamePending) return;
+    if ((int32_t)(millis() - gCallnameDue) < 0) return;
+    gCallnamePending = 0;
+    char out[40];
+    snprintf(out, sizeof(out), "name|%s", gName);
+    send_lora_now(out);
+}
+
+/* getallinfo 收集窗口到点自动关闭并打印汇总。 */
+static void service_getallinfo(void) {
+    if (!gGetAllInfoActive) return;
+    if ((int32_t)(millis() - gGetAllInfoUntil) >= 0) {
+        gGetAllInfoActive = 0;
+        centen_debug_printf("[ALLINFO] window closed\r\n");
+    }
+}
+
 static void split_pipe(const char *s, char seg[][96], int *count, int max) {
     int n = 0;
     const char *p = s;
@@ -929,6 +966,21 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     char frame[CENTEN_LORA_RX_MAX];
     memcpy(frame, payload, size);
     frame[size] = 0;
+    /* 整帧就是 "callname"：不做 "<1..9>|<dev>|..." 解析，
+     * 重新随机 5~10s 后回发 "name|<device>"。 */
+    if (strcmp(frame, "callname") == 0) {
+        gCallnamePending = 1;
+        gCallnameDue = millis() + 5000UL + (esp_random() % 5001UL);
+        centen_debug_printf("[LORA RX] callname -> reply in %lus\r\n",
+                            (unsigned long)((gCallnameDue - millis()) / 1000UL));
+        return;
+    }
+    /* getallinfo 窗口内收到其它中继回发的 "name|<设备名>"：原样上报给小程序。
+     * 这条不能走 "<1..9>|<dev>|..." 解析（首字符是 'n' 会被丢），在此单独处理。 */
+    if (gGetAllInfoActive && strncmp(frame, "name|", 5) == 0) {
+        centen_debug_printf("[ALLINFO] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
+        return;
+    }
 #if CENTEN_RX_ONLY_TEST
     {
         char hex[CENTEN_LORA_RX_MAX * 3u + 1u];
@@ -1167,6 +1219,13 @@ static void execute_command(CentenCommand *cmd) {
         }
     } else if (strcmp(c, "readinfo") == 0) {
         send_readinfo();
+    } else if (strcmp(c, "getallinfo") == 0) {
+        /* 发 callname 点名，开 10s 窗口收集其它中继回发的 name|<dev>。
+         * 实际发送在 service_callname() 里等 radio 空闲后进行。 */
+        gGetAllInfoActive = 1;
+        gGetAllInfoUntil = millis() + 10000UL;
+        gCallnameSendPending = 1;
+        centen_debug_printf("[CMD] getallinfo -> callname, rx window 10s\r\n");
     } else if (strcmp(c, "debug") == 0) {
         uint32_t d = 0;
         if (parse_uint(v, 0, 2, &d)) {
@@ -1432,6 +1491,8 @@ void centen_loop(void) {
         gPowerDirty = 0;
     }
     service_replies();
+    service_callname();
+    service_getallinfo();
     service_windows();
     if (gRadioTxActive && millis() - gRadioTxTick > 3000UL) centen_on_lora_tx_timeout();
 }

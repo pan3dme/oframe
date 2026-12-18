@@ -42,6 +42,7 @@
           <view class="cmd-quick-label">快捷指令</view>
           <view class="cmd-quick-row">
             <button class="cmd-quick-btn {{cmdQuickSelected === 21 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickReadInfo">ℹ️ 获取信息</button>
+            <button class="cmd-quick-btn {{cmdQuickSelected === 32 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickGetAllInfo">📡 获取数据</button>
             <button class="cmd-quick-btn {{cmdQuickSelected === 18 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickRelayReboot">🔄 重启中继</button>
             <button class="cmd-quick-btn {{cmdQuickSelected === 25 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickRelayName">📝 修改设备名</button>
             <button class="cmd-quick-btn {{cmdQuickSelected === 28 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickLoraHz">📻 LORA HZ({{loraHzValue}})</button>

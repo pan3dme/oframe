@@ -584,6 +584,10 @@ Page({
     })
     this._readinfoIndex = idx + 1
   },
+  // 快捷填充：获取数据 getallinfo（点名收集其它中继 name 信息，固件开 10s 接收窗口）
+  onQuickGetAllInfo() {
+    this.setData({ cmdText: JSON.stringify({ cmd: 'getallinfo', value: 0, time: 0 }), cmdQuickSelected: 32 })
+  },
   // 快捷填充：重启中继
   onQuickRelayReboot() {
     this.setData({ cmdText: JSON.stringify({ cmd: 'relayreboot', value: 1, time: 0 }), cmdQuickSelected: 18 })
