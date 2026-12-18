@@ -39,6 +39,7 @@ static uint8_t gBleLinked = 0;
 static uint8_t gBleQueryPause = 0;
 
 static char gName[16] = "v0-100";
+static char gBleAlias[24] = "";   /* BLE 广播名（设备名+频段后缀），命令 deviceId 也认它 */
 static char gConfig[32] = "30,0M,0M";
 static char gCenter[32] = "";
 static uint8_t gPower = DEFAULT_POWER;
@@ -570,6 +571,14 @@ uint32_t centen_now_sec(void) {
 
 bool centen_time_valid(void) { return gTimeValid; }
 const char *centen_device_name(void) { return gName; }
+void centen_set_ble_alias(const char *alias) {
+    if (alias) {
+        strncpy(gBleAlias, alias, sizeof(gBleAlias) - 1);
+        gBleAlias[sizeof(gBleAlias) - 1] = 0;
+    } else {
+        gBleAlias[0] = 0;
+    }
+}
 uint32_t centen_freq_hz(void) { return gFreqHz; }
 uint8_t centen_tx_power(void) { return gPower; }
 bool centen_lora_enabled(void) { return gLoraSw != 0; }
@@ -1226,7 +1235,9 @@ static void process_command_frame(char *buf) {
         return;
     }
     centen_debug_printf("[DBG CMD] %s\r\n", buf);
-    if (strcmp(cmd.deviceId, gName) != 0 && strcmp(cmd.cmd, "bindDeviceId") != 0) {
+    if (strcmp(cmd.deviceId, gName) != 0 &&
+        !(gBleAlias[0] && strcmp(cmd.deviceId, gBleAlias) == 0) &&
+        strcmp(cmd.cmd, "bindDeviceId") != 0) {
         cache_pending(cmd.deviceId, cmd.cmd, cmd.value, cmd.timeMin);
         return;
     }

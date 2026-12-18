@@ -287,7 +287,7 @@ function setupCharacteristics(deviceId, serviceId) {
         // 连接成功后默认发一条同步时间消息（特征值就绪后才可写，只发一次）
         if (!state.syncOnConnectSent) {
           state.syncOnConnectSent = true
-          const syncText = JSON.stringify({ syncing: true, time: getApp().formatTime() })
+          const syncText = JSON.stringify({ syncing: false, time: getApp().formatTime() })
           send(syncText, () => {
             console.log('连接后同步时间已发送:', syncText)
           }, (err) => {

@@ -57,8 +57,10 @@ static RxCacheRec gRxCache[RX_CACHE_MAX];
 static uint16_t gRxCacheCount = 0;
 static uint16_t gRxCacheNext = 0;
 static uint8_t gReplayActive = 0;
-static uint16_t gReplayIdx = 0;
 static uint32_t gReplayTick = 0;
+/* 所有 BLE 推送的总门控：只有收到 syncing:true 才允许向蓝牙发任何数据。
+ * 连接后默认为 0（不发）；syncing:false 只置 0 暂停，不清缓存。 */
+static uint8_t gBlePushEnabled = 0;
 
 static void cache_lora_rx(const char *text) {
     RxCacheRec *r = &gRxCache[gRxCacheNext];
@@ -71,23 +73,23 @@ static void cache_lora_rx(const char *text) {
 }
 
 static void ble_serial_sink(const char *text) {
-    /* 小程序用 syncing 控制离线缓存：
-     *   syncing:false —— 已连接，清理缓存并停止回放
-     *   syncing:true  —— 把缓存按 0.5s/条推出给蓝牙
+    /* 小程序用 syncing 控制 BLE 推送总门控：
+     *   syncing:true  —— 打开推送，清空待发队列，把缓存按 0.5s/条回放
+     *   syncing:false —— 关闭推送（保留缓存），下次 true 可继续回放
      * 本函数在 centen_debug_printf() 内被回调，[BLE RX] 那行就是它打印的。 */
     if (gBleConnected && strstr(text, "[BLE RX]") && strstr(text, "\"syncing\"")) {
         if (strstr(text, "\"syncing\":false") || strstr(text, "\"syncing\": false")) {
-            gRxCacheCount = 0;
-            gRxCacheNext = 0;
+            gBlePushEnabled = 0;
             gReplayActive = 0;
-            centen_queue_ble_text("[CACHE] cleared\r\n");
         } else if (strstr(text, "\"syncing\":true") || strstr(text, "\"syncing\": true")) {
+            centen_clear_ble_notify();   /* 丢弃门控关闭期间 core 入队的旧数据 */
+            gBlePushEnabled = 1;
             gReplayActive = 1;
-            gReplayIdx = 0;
             gReplayTick = millis() - 500UL;
         }
     }
-    if (!gBleConnected) {
+    /* 未连接 或 门控关闭：只把实时 LORA RX 存进缓存，不推送任何 BLE 数据 */
+    if (!gBleConnected || !gBlePushEnabled) {
         if (strncmp(text, "[LORA RX]", 9) == 0) cache_lora_rx(text);
         return;
     }
@@ -122,11 +124,15 @@ class CentenBleCallbacks : public BLEServerCallbacks {
         centen_clear_ble_notify();
         centen_set_ble_linked(true);
         gBleConnected = true;
+        gBlePushEnabled = 0;   /* 连接后不主动推送，等 syncing:true */
+        gReplayActive = 0;
         centen_debug_printf("[BLE] connected\r\n");
     }
     void onDisconnect(BLEServer *server) {
         centen_set_ble_linked(false);
         gBleConnected = false;
+        gBlePushEnabled = 0;
+        gReplayActive = 0;
         BLEDevice::startAdvertising();
         centen_debug_printf("[BLE] disconnected\r\n");
     }
@@ -158,43 +164,33 @@ static void init_ble(void) {
 
 static void service_ble_notify(void) {
     if (!gBleConnected || !gBleChar) return;
-    if (millis() - gBleNotifyTick < 30UL) return;
     char line[160];
+    /* 总门控：未收到 syncing:true 前，把队列里的数据逐个取出丢弃，
+     * 确保缓存回放/实时帧从干净队列开始，也拦住 core 直接入队的 JSON。 */
+    if (!gBlePushEnabled) {
+        while (centen_pop_ble_notify(line, sizeof(line))) { }
+        return;
+    }
+    if (millis() - gBleNotifyTick < 30UL) return;
     if (!centen_pop_ble_notify(line, sizeof(line))) return;
     gBleChar->setValue(line);
     gBleChar->notify();
     gBleNotifyTick = millis();
 }
 
-/* 每 0.5s 推一条缓存帧。格式与实时 [LORA RX] 一致，只在行尾追加
- * " t=HH:MM:SS"（接收时刻，UTC），小程序可沿用现有解析。 */
+/* 每 0.5s 推一条缓存帧，并把它从缓存移除，OLED 的 C<n> 随之递减。
+ * 推送文本必须与实时 [LORA RX] 行完全一致：行尾是 "rssi=<n> snr=<n>"，
+ * 小程序 _parseLoraRxLine 的正则要求 snr 在行尾，不能附加时间等后缀。 */
 static void service_ble_replay(void) {
-    if (!gReplayActive || !gBleConnected) return;
+    if (!gReplayActive || !gBleConnected || !gBlePushEnabled) return;
     if (millis() - gReplayTick < 500UL) return;
-    if (gReplayIdx >= gRxCacheCount) {
+    if (gRxCacheCount == 0) {
         gReplayActive = 0;
         return;
     }
-    uint16_t slot = (uint16_t)((gRxCacheNext + RX_CACHE_MAX - gRxCacheCount + gReplayIdx) % RX_CACHE_MAX);
-    RxCacheRec *r = &gRxCache[slot];
-    uint32_t sec = r->epoch;
-    if (!sec && centen_time_valid()) {
-        uint32_t age = (millis() - r->millis) / 1000UL;
-        uint32_t now = centen_now_sec();
-        sec = (now > age) ? (now - age) : 0;
-    }
-    char out[192];
-    size_t len = strlen(r->text);
-    while (len && (r->text[len - 1] == '\n' || r->text[len - 1] == '\r')) --len;
-    if (len > sizeof(r->text) - 1) len = sizeof(r->text) - 1;
-    memcpy(out, r->text, len);
-    out[len] = 0;
-    snprintf(out + len, sizeof(out) - len, " t=%02lu:%02lu:%02lu\r\n",
-             (unsigned long)((sec / 3600UL) % 24UL),
-             (unsigned long)((sec / 60UL) % 60UL),
-             (unsigned long)(sec % 60UL));
-    centen_queue_ble_text(out);
-    gReplayIdx++;
+    uint16_t slot = (uint16_t)((gRxCacheNext + RX_CACHE_MAX - gRxCacheCount) % RX_CACHE_MAX);
+    centen_queue_ble_text(gRxCache[slot].text);
+    gRxCacheCount--;              /* 已同步，OLED 上 C 数减少 */
     gReplayTick = millis();
 }
 
@@ -223,7 +219,9 @@ static void service_oled(void) {
     gOledTick = millis();
     char line[32];
     gOled.clear();
-    gOled.drawString(0, 0, centen_device_name());
+    /* 第一行：设备名，蓝牙连接后追加 [B] 标记 */
+    snprintf(line, sizeof(line), "%s%s", centen_device_name(), gBleConnected ? " [B]" : "");
+    gOled.drawString(0, 0, line);
     snprintf(line, sizeof(line), "%luM %udBm",
              (unsigned long)(centen_freq_hz() / 1000000UL),
              (unsigned int)centen_tx_power());
@@ -241,9 +239,12 @@ static void service_oled(void) {
 }
 
 /* 省电：确认空闲的 GPIO 设内部下拉，避免悬空输入漏电。
- * 启动 strap / flash-PSRAM / USB / SX1262 / PA / UART / 电池等引脚不动。 */
+ * 启动 strap / flash-PSRAM / USB / SX1262 / PA / UART / 电池等引脚不动。
+ * 注意：GPIO45 是 ESP32-S3 的 VDD_SPI 电压 strap（0=1.8V/1=3.3V），
+ * 绝不能下拉，否则看门狗重启后 flash 电压选错，芯片会启动失败、
+ * 串口完全无输出、被识别成 ESP32 Family Device。 */
 static void pull_unused_pins_low(void) {
-    static const uint8_t spare[] = {5, 6, 16, 22, 23, 24, 25, 40, 41, 45};
+    static const uint8_t spare[] = {5, 6, 16, 22, 23, 24, 25, 40, 41};
     for (size_t i = 0; i < sizeof(spare) / sizeof(spare[0]); ++i) {
         pinMode(spare[i], INPUT_PULLDOWN);
     }
@@ -265,8 +266,11 @@ void setup() {
     centen_init(&Serial2);
     centen_radio_init();
 
-    /* BLE advertised name is exactly the device name. */
-    gBleName = String(centen_device_name());
+    /* BLE 广播名 = 设备名 + 频段后缀（433/915），仅广播名，OLED/DTU 仍用原名。
+     * 同时注册为别名，让小程序用该名作 deviceId 的命令也能被识别执行。 */
+    uint32_t fhz = centen_freq_hz();
+    gBleName = String(centen_device_name()) + (fhz < 600000000UL ? "-433" : "-915");
+    centen_set_ble_alias(gBleName.c_str());
     centen_set_ble_sink(ble_serial_sink);
     init_ble();
     pull_unused_pins_low();
