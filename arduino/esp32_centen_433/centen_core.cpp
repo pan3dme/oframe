@@ -114,7 +114,23 @@ static uint32_t gCallnameDue = 0;
 /* 蓝牙 getallinfo：发 callname 后开 10s 窗口，收集其它中继回发的 name|<dev>。 */
 static uint8_t gGetAllInfoActive = 0;
 static uint32_t gGetAllInfoUntil = 0;
-static uint8_t gCallnameSendPending = 0;   /* 命令里置位，radio 空闲时由 service 发出 */
+static uint8_t gCallnameSendPending = 0;   /* 1=发callname 2=发gCallnameSendText，radio空闲时由service发 */
+static char gCallnameSendText[40] = "";    /* 待发的 "<name>|onebyone" 点名帧 */
+static char gLastFoundName[32] = "";      /* getallinfo 窗口内最后一条 name|xxx 的设备名 */
+
+/* onebyone 逐条转发：收到 <本机名>|onebyone 后，把缓存帧逐条加 "3|" 发出。 */
+#define CACHE_REPLAY_TAG "3"               /* 转发帧前缀标识：1=定位 2=对时，3 未被占用 */
+#define CACHE_REPLAY_INTERVAL_MS 1000UL    /* 逐条间隔 1s */
+static CentenCachePop gCachePop = NULL;
+static CentenCacheClear gCacheClear = NULL;
+static uint8_t gOneByOneActive = 0;        /* 正在逐条转发中 */
+static uint32_t gOneByOneDue = 0;
+
+void centen_set_cache_sink(CentenCachePop pop, CentenCacheClear clear) {
+    gCachePop = pop;
+    gCacheClear = clear;
+}
+bool centen_onebyone_tx_active(void) { return gOneByOneActive != 0; }
 
 static uint8_t gGpstmActive = 0;
 static uint32_t gGpstmTick = 0;
@@ -841,9 +857,11 @@ static void service_replies(void) {
 static void service_callname(void) {
     if (gRadioTxActive) return;           /* 等上一条 LoRa 发送完成 */
     if (gCallnameSendPending) {
+        uint8_t kind = gCallnameSendPending;
         gCallnameSendPending = 0;
-        centenRadioWake();                /* 确保发送后回到接收，覆盖整个收集窗口 */
-        send_lora_now("callname");
+        centenRadioWake();                /* 发送后回到接收 */
+        if (kind == 2) send_lora_now(gCallnameSendText); /* "<name>|onebyone" 点名帧 */
+        else send_lora_now("callname");
         return;
     }
     if (!gCallnamePending) return;
@@ -854,12 +872,43 @@ static void service_callname(void) {
     send_lora_now(out);
 }
 
-/* getallinfo 收集窗口到点自动关闭并打印汇总。 */
+/* 被点名后逐条转发缓存帧：每条加 "2|" 前缀，间隔 1s。
+ * 发送期间 gOneByOneActive=1 让 radio 的 OnTxDone 不自动恢复接收，
+ * 全部发完后清缓存、恢复接收。 */
+static void service_onebyone(void) {
+    if (!gOneByOneActive) return;
+    if (gRadioTxActive) return;           /* 等当前这条发完 */
+    if ((int32_t)(millis() - gOneByOneDue) < 0) return;
+
+    char body[40];
+    if (gCachePop && gCachePop(body, sizeof(body))) {
+        char out[48];
+        snprintf(out, sizeof(out), CACHE_REPLAY_TAG "|%s", body);
+        send_lora_now(out);
+        gOneByOneDue = millis() + CACHE_REPLAY_INTERVAL_MS;
+    } else {
+        /* 缓存已空：清理、恢复接收、结束 */
+        if (gCacheClear) gCacheClear();
+        gOneByOneActive = 0;
+        centenRadioWake();
+        centen_debug_printf("[ONE] done, rx re-armed\r\n");
+    }
+}
+
+/* getallinfo 收集窗口到点自动关闭：取最后一个 name 发 "<name>|onebyone" 点名。 */
 static void service_getallinfo(void) {
     if (!gGetAllInfoActive) return;
     if ((int32_t)(millis() - gGetAllInfoUntil) >= 0) {
         gGetAllInfoActive = 0;
         centen_debug_printf("[ALLINFO] window closed\r\n");
+        if (gLastFoundName[0]) {
+            /* 借用 callname 发送槽：radio 空闲时由 service_callname 发出点名帧 */
+            strncpy(gCallnameSendText, gLastFoundName, sizeof(gCallnameSendText) - 10);
+            size_t n = strlen(gCallnameSendText);
+            strcpy(gCallnameSendText + n, "|onebyone");
+            gCallnameSendPending = 2;   /* 2 = 发送 gCallnameSendText 的内容 */
+            centen_debug_printf("[ALLINFO] poll %s\r\n", gCallnameSendText);
+        }
     }
 }
 
@@ -978,7 +1027,29 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     /* getallinfo 窗口内收到其它中继回发的 "name|<设备名>"：原样上报给小程序。
      * 这条不能走 "<1..9>|<dev>|..." 解析（首字符是 'n' 会被丢），在此单独处理。 */
     if (gGetAllInfoActive && strncmp(frame, "name|", 5) == 0) {
+        /* 取最后一个设备名，供窗口关闭后发 "<name>|onebyone" 点名。 */
+        strncpy(gLastFoundName, frame + 5, sizeof(gLastFoundName) - 1);
+        gLastFoundName[sizeof(gLastFoundName) - 1] = 0;
         centen_debug_printf("[ALLINFO] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
+        return;
+    }
+    /* "<本机名>|onebyone"：被点名，开始把缓存帧逐条转发出去。 */
+    if (strstr(frame, "|onebyone") != NULL) {
+        char *bar = strchr(frame, '|');
+        if (bar && (size_t)(bar - frame) == strlen(gName) &&
+            strncmp(frame, gName, strlen(gName)) == 0) {
+            if (!gOneByOneActive) {
+                gOneByOneActive = 1;
+                gOneByOneDue = millis();     /* 立即发第一条 */
+                centen_debug_printf("[ONE] start -> replay cache\r\n");
+            }
+        }
+        return;
+    }
+    /* "3|..." 是其它中继转发的缓存帧：不进入标准解析、不缓存，
+     * 用 [RELAY] 标记上报，由 sketch 层决定是否转发蓝牙。 */
+    if (frame[0] == CACHE_REPLAY_TAG[0] && frame[1] == '|') {
+        centen_debug_printf("[RELAY] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
         return;
     }
 #if CENTEN_RX_ONLY_TEST
@@ -1493,6 +1564,7 @@ void centen_loop(void) {
     service_replies();
     service_callname();
     service_getallinfo();
+    service_onebyone();
     service_windows();
     if (gRadioTxActive && millis() - gRadioTxTick > 3000UL) centen_on_lora_tx_timeout();
 }

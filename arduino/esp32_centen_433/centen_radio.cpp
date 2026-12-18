@@ -22,13 +22,14 @@ static void OnRxError(void) {
 
 static void OnTxDone(void) {
     centen_on_lora_tx_done();
-    if (centen_lora_enabled()) Radio.Rx(0);
+    /* onebyone 逐条转发期间不发完就回接收，等全部发完由 core 统一 centenRadioWake()。 */
+    if (centen_lora_enabled() && !centen_onebyone_tx_active()) Radio.Rx(0);
 }
 
 static void OnTxTimeout(void) {
     centen_debug_printf("[RF] tx timeout\r\n");
     centen_on_lora_tx_timeout();
-    if (centen_lora_enabled()) Radio.Rx(0);
+    if (centen_lora_enabled() && !centen_onebyone_tx_active()) Radio.Rx(0);
 }
 
 static RadioEvents_t gEvents;

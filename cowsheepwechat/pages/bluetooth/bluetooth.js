@@ -210,7 +210,7 @@ Page({
     const isPipeType = /^\d{1,2}$/.test(typeId)
 
     // 类型映射：与「云端记录」「设备记录」完全一致
-    //   1=定位(蓝) 2=对时(橙) 3=电量(绿) 5=跟踪(紫) 6=设置(灰蓝) 其它(含8)=原样显示数字(灰)
+    //   1=定位(蓝) 2=对时(橙) 3=转发(绿，onebyone 缓存帧转发) 5=跟踪(紫) 6=设置(灰蓝) 其它(含8)=原样显示数字(灰)
     let typeLabel = '其它'
     let typeCls = 'rt-other'
     if (isPipeType) {
@@ -222,7 +222,7 @@ Page({
         typeLabel = '对时'
         typeCls = 'rt-time'
       } else if (typeId === '3') {
-        typeLabel = '电量'
+        typeLabel = '转发'
         typeCls = 'rt-batt'
       } else if (typeId === '5') {
         typeLabel = '跟踪'

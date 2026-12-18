@@ -61,6 +61,28 @@ static uint32_t gReplayTick = 0;
 /* ????BLE ????????????????? syncing:true ??????????????????? * ????????? 0????????yncing:false ??? 0 ?????????????*/
 static uint8_t gBlePushEnabled = 0;
 
+/* 强制推送队列：[ALLINFO] 行（其它中继回发的 name|xxx）无视 syncing 门控，
+ * 连上蓝牙就转发给小程序。与受门控的普通队列分开，互不干扰。 */
+#define FORCE_Q_MAX 16
+static char gForceQueue[FORCE_Q_MAX][160];
+static uint8_t gForceHead = 0, gForceTail = 0;
+
+static void force_queue_text(const char *text) {
+    uint8_t next = (uint8_t)((gForceHead + 1u) % FORCE_Q_MAX);
+    if (next == gForceTail) return;              /* 队列满，丢弃最旧压力下的新行 */
+    strncpy(gForceQueue[gForceHead], text, sizeof(gForceQueue[0]) - 1);
+    gForceQueue[gForceHead][sizeof(gForceQueue[0]) - 1] = 0;
+    gForceHead = next;
+}
+
+static bool force_pop_text(char *out, size_t size) {
+    if (gForceTail == gForceHead) return false;
+    strncpy(out, gForceQueue[gForceTail], size - 1);
+    out[size - 1] = 0;
+    gForceTail = (uint8_t)((gForceTail + 1u) % FORCE_Q_MAX);
+    return true;
+}
+
 static void cache_lora_rx(const char *text) {
     RxCacheRec *r = &gRxCache[gRxCacheNext];
     r->epoch = centen_now_sec();
@@ -71,7 +93,40 @@ static void cache_lora_rx(const char *text) {
     if (gRxCacheCount < RX_CACHE_MAX) gRxCacheCount++;
 }
 
+/* onebyone 取帧：弹出最旧一条缓存，提取 LoRa 帧本体（去掉 "[LORA RX] " 与 " rssi=.. snr=.."）。 */
+static bool cache_pop_frame(char *buf, size_t size) {
+    if (gRxCacheCount == 0) return false;
+    uint16_t slot = (uint16_t)((gRxCacheNext + RX_CACHE_MAX - gRxCacheCount) % RX_CACHE_MAX);
+    const char *s = gRxCache[slot].text;
+    const char *p = s;
+    if (strncmp(p, "[LORA RX] ", 10) == 0) p += 10;   /* 跳过前缀(含空格) */
+    size_t n = strlen(p);
+    const char *rssi = strstr(p, " rssi=");
+    if (rssi) n = (size_t)(rssi - p);                 /* 截掉尾部 rssi/snr */
+    if (n >= size) n = size - 1;
+    memcpy(buf, p, n);
+    buf[n] = 0;
+    gRxCacheCount--;              /* 已取出待发，OLED 的 C 数同步减少 */
+    return true;
+}
+
+static void cache_clear_all(void) {
+    gRxCacheCount = 0;
+    gRxCacheNext = 0;
+}
+
 static void ble_serial_sink(const char *text) {
+    /* [ALLINFO] 行（其它中继的 name|xxx）无视 syncing 门控，连接即转发。 */
+    if (gBleConnected && strncmp(text, "[ALLINFO]", 9) == 0) {
+        force_queue_text(text);
+        return;
+    }
+    /* [RELAY] 行（其它中继转发的 3| 缓存帧）：只转发蓝牙，不缓存；
+     * 蓝牙未连接则直接丢弃（这些是转发数据，本机不再代存）。 */
+    if (strncmp(text, "[RELAY]", 7) == 0) {
+        if (gBleConnected) force_queue_text(text);
+        return;
+    }
     /* ?????? syncing ??? BLE ??????????
      *   syncing:true  ?????????????????????????????0.5s/?????     *   syncing:false ???????????????????????? true ????????     * ?????? centen_debug_printf() ????????BLE RX] ??????????????*/
     if (gBleConnected && strstr(text, "[BLE RX]") && strstr(text, "\"syncing\"")) {
@@ -162,6 +217,16 @@ static void init_ble(void) {
 static void service_ble_notify(void) {
     if (!gBleConnected || !gBleChar) return;
     char line[160];
+    /* 强制队列优先：即使门控关闭（未 syncing:true）也转发 [ALLINFO]。
+     * 保留 30ms 节流，避免与正常推送互相挤占。 */
+    if (millis() - gBleNotifyTick >= 30UL) {
+        if (force_pop_text(line, sizeof(line))) {
+            gBleChar->setValue(line);
+            gBleChar->notify();
+            gBleNotifyTick = millis();
+            return;
+        }
+    }
     /* ???????????syncing:true ?????????????????????????     * ?????????/??????????????????????core ????????JSON??*/
     if (!gBlePushEnabled) {
         while (centen_pop_ble_notify(line, sizeof(line))) { }
@@ -262,6 +327,7 @@ void setup() {
     gBleName = String(centen_device_name()) + (fhz < 600000000UL ? "-433" : "-915");
     centen_set_ble_alias(gBleName.c_str());
     centen_set_ble_sink(ble_serial_sink);
+    centen_set_cache_sink(cache_pop_frame, cache_clear_all);  /* onebyone 逐条转发用 */
     init_ble();
     pull_unused_pins_low();
     init_oled();

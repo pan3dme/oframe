@@ -1562,7 +1562,7 @@ Page({
       }
 
       // 解析 lorastr 类型：格式为 type|deviceId|data
-      // 1=定位  2=对时  3=电量  5=跟踪  6=设置
+      // 1=定位  2=对时  3=转发  5=跟踪  6=设置
       let msgType = '-'
       if (lorastr && lorastr !== '-') {
         const parts = lorastr.split('|')
