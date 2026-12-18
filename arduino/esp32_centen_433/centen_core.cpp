@@ -118,13 +118,43 @@ static uint8_t gCallnameSendPending = 0;   /* 1=发callname 2=发gCallnameSendTe
 static char gCallnameSendText[40] = "";    /* 待发的 "<name>|onebyone" 点名帧 */
 static char gLastFoundName[32] = "";      /* getallinfo 窗口内最后一条 name|xxx 的设备名 */
 
-/* onebyone 逐条转发：收到 <本机名>|onebyone 后，把缓存帧逐条加 "3|" 发出。 */
-#define CACHE_REPLAY_TAG "3"               /* 转发帧前缀标识：1=定位 2=对时，3 未被占用 */
-#define CACHE_REPLAY_INTERVAL_MS 1000UL    /* 逐条间隔 1s */
+/* ===== onebyone 缓存转发：分片发送 + 接收重组（类型 3）=====
+ * 发送帧: 3|<sid>|<rec>|<idx>/<cnt>|<payload>
+ *   sid=批次(1字符) rec=记录号(1字符) idx/cnt=第几片/共几片 payload=本片数据(<=22字节)
+ * 接收端按 (sid,rec) 重组，集齐 cnt 片后输出一条完整记录；超时未集齐则丢弃跳过。
+ * 底层已有 CRC16 逐帧校验，错帧直接丢弃，不进重组表。 */
+#define CACHE_REPLAY_TAG        '3'        /* 转发帧类型：1=定位 2=对时，3 未占用 */
+#define RELAY_CHUNK_MAX         22u        /* 每片 payload 上限（含头 <= 33 字节） */
+#define RELAY_SLOTS             8u         /* 并发重组槽（不同 rec） */
+#define RELAY_TIMEOUT_MS        3000UL     /* 单条记录重组超时 */
+#define RELAY_SEND_GAP_MS       250UL      /* 片间隔 */
+#define RELAY_TEXT_MAX          120u       /* 单条记录重组后最大长度 */
+
+typedef struct {
+    uint8_t  active;
+    uint8_t  sid;                          /* 批次号 */
+    uint8_t  rec;                          /* 记录号 */
+    uint8_t  cnt;                          /* 总片数 */
+    uint8_t  lens[8];                      /* 每片长度，0=未收到 */
+    uint32_t stamp;                        /* 最后收到时间 */
+    char     text[RELAY_TEXT_MAX];         /* 重组缓冲 */
+} RelayReasm;
+
 static CentenCachePop gCachePop = NULL;
 static CentenCacheClear gCacheClear = NULL;
 static uint8_t gOneByOneActive = 0;        /* 正在逐条转发中 */
 static uint32_t gOneByOneDue = 0;
+static uint8_t gRelaySid = 0;              /* 批次计数，每次转发 +1 */
+
+/* 发送端当前记录的分片状态 */
+static char    gRelaySendBuf[RELAY_TEXT_MAX];
+static uint8_t gRelaySendLen = 0;
+static uint8_t gRelaySendIdx = 0;          /* 当前片号 1..cnt */
+static uint8_t gRelaySendCnt = 0;
+static uint8_t gRelaySendRec = 0;          /* 当前记录号 */
+
+/* 接收端重组表 */
+static RelayReasm gRelayReasm[RELAY_SLOTS];
 
 void centen_set_cache_sink(CentenCachePop pop, CentenCacheClear clear) {
     gCachePop = pop;
@@ -872,26 +902,134 @@ static void service_callname(void) {
     send_lora_now(out);
 }
 
-/* 被点名后逐条转发缓存帧：每条加 "2|" 前缀，间隔 1s。
+/* 数字 0..35 映射到单字符 0-9A-Z，作为 sid/rec 编码 */
+static char relay_code(uint8_t v) { return v < 10u ? (char)('0' + v) : (char)('A' + (v - 10u)); }
+static int  relay_decode(char c)  { return (c >= '0' && c <= '9') ? (c - '0') :
+                                          (c >= 'A' && c <= 'Z') ? (c - 'A' + 10) : -1; }
+
+/* 被点名后逐条转发缓存：每条记录组装 "<帧本体> dev=<本机> t=<接收时刻>"，
+ * 按 RELAY_CHUNK_MAX 切片，逐片发 "3|sid|rec|idx/cnt|payload"，片间隔 250ms。
  * 发送期间 gOneByOneActive=1 让 radio 的 OnTxDone 不自动恢复接收，
  * 全部发完后清缓存、恢复接收。 */
 static void service_onebyone(void) {
     if (!gOneByOneActive) return;
-    if (gRadioTxActive) return;           /* 等当前这条发完 */
+    if (gRadioTxActive) return;           /* 等当前这片发完 */
     if ((int32_t)(millis() - gOneByOneDue) < 0) return;
 
-    char body[40];
-    if (gCachePop && gCachePop(body, sizeof(body))) {
-        char out[48];
-        snprintf(out, sizeof(out), CACHE_REPLAY_TAG "|%s", body);
-        send_lora_now(out);
-        gOneByOneDue = millis() + CACHE_REPLAY_INTERVAL_MS;
+    /* idx==0 表示要取一条新记录并切片 */
+    if (gRelaySendIdx == 0) {
+        char body[64];
+        uint32_t epoch = 0;
+        if (!gCachePop || !gCachePop(body, sizeof(body), &epoch)) {
+            /* 缓存已空：清理、恢复接收、结束 */
+            if (gCacheClear) gCacheClear();
+            gOneByOneActive = 0;
+            centenRadioWake();
+            centen_debug_printf("[ONE] done, rx re-armed\r\n");
+            return;
+        }
+        int len = snprintf(gRelaySendBuf, sizeof(gRelaySendBuf),
+                           "%s dev=%s t=%lu", body, gName, (unsigned long)epoch);
+        if (len < 0) len = 0;
+        if ((size_t)len >= sizeof(gRelaySendBuf)) len = (int)sizeof(gRelaySendBuf) - 1;
+        gRelaySendLen = (uint8_t)len;
+        gRelaySendCnt = (uint8_t)((len + (int)RELAY_CHUNK_MAX - 1) / (int)RELAY_CHUNK_MAX);
+        if (gRelaySendCnt == 0) gRelaySendCnt = 1;
+        if (gRelaySendCnt > 8) gRelaySendCnt = 8;   /* 受 lens[8] 限制 */
+        gRelaySendIdx = 1;
+    }
+
+    /* 发当前片 */
+    uint8_t idx = gRelaySendIdx;
+    size_t off = (size_t)(idx - 1) * RELAY_CHUNK_MAX;
+    size_t rem = gRelaySendLen - off;
+    size_t plen = rem > RELAY_CHUNK_MAX ? RELAY_CHUNK_MAX : rem;
+    char out[48];
+    snprintf(out, sizeof(out), "%c|%c|%c|%u/%u|%.*s",
+             CACHE_REPLAY_TAG, (char)relay_code(gRelaySid), (char)relay_code(gRelaySendRec),
+             idx, gRelaySendCnt, (int)plen, gRelaySendBuf + off);
+    send_lora_now(out);
+
+    if (idx >= gRelaySendCnt) {
+        gRelaySendIdx = 0;                 /* 本记录发完，下轮取新记录 */
+        gRelaySendRec = (uint8_t)((gRelaySendRec + 1u) % 36u);
     } else {
-        /* 缓存已空：清理、恢复接收、结束 */
-        if (gCacheClear) gCacheClear();
-        gOneByOneActive = 0;
-        centenRadioWake();
-        centen_debug_printf("[ONE] done, rx re-armed\r\n");
+        gRelaySendIdx = (uint8_t)(idx + 1u);
+    }
+    gOneByOneDue = millis() + RELAY_SEND_GAP_MS;
+}
+
+/* 接收端重组：把属于同一 (sid,rec) 的分片收齐后输出一条完整记录给蓝牙。
+ * 超时未集齐的丢弃，避免被干扰打断的半条记录一直占位。 */
+static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
+    /* 期望 frame = "3|S|R|i/n|payload"，payload 内可含 '|' */
+    if (frame[0] != CACHE_REPLAY_TAG || frame[1] != '|') return;
+    uint8_t sid = (uint8_t)frame[2];
+    uint8_t rec = (uint8_t)frame[4];
+    const char *bar = strchr(frame + 6, '|');       /* idx/cnt 与 payload 之间 */
+    if (!bar || frame[3] != '|' || frame[5] != '|') return;
+    const char *slash = (const char *)memchr(frame + 6, '/', (size_t)(bar - (frame + 6)));
+    if (!slash) return;
+    int idx = relay_decode(frame[6]);
+    int cnt = relay_decode((char)(slash[1] ? slash[1] : '0'));
+    if (idx < 1 || idx > 8 || cnt < 1 || cnt > 8 || idx > cnt) return;
+    const char *payload = bar + 1;
+    size_t plen = strlen(payload);
+    if (plen > RELAY_CHUNK_MAX) plen = RELAY_CHUNK_MAX;
+
+    /* 找 (sid,rec) 槽，没有则占用一个空闲槽 */
+    RelayReasm *slot = NULL;
+    for (uint8_t i = 0; i < RELAY_SLOTS; ++i) {
+        RelayReasm *r = &gRelayReasm[i];
+        if (r->active && r->sid == sid && r->rec == rec) { slot = r; break; }
+    }
+    if (!slot) {
+        for (uint8_t i = 0; i < RELAY_SLOTS; ++i) {
+            if (!gRelayReasm[i].active) { slot = &gRelayReasm[i]; break; }
+        }
+        if (!slot) {
+            /* 表满：淘汰 stamp 最旧的半截记录给新记录腾位，避免中间漏片的
+             * 记录占满槽后把后续完整记录全挤掉（卡在转发节奏）。 */
+            uint8_t oldest = 0;
+            for (uint8_t i = 1; i < RELAY_SLOTS; ++i)
+                if ((int32_t)(gRelayReasm[i].stamp - gRelayReasm[oldest].stamp) < 0) oldest = i;
+            centen_debug_printf("[RELAY DROP] slot-full evict rec=%c\r\n",
+                                (char)relay_code(gRelayReasm[oldest].rec));
+            slot = &gRelayReasm[oldest];
+        }
+        memset(slot, 0, sizeof(*slot));
+        slot->active = 1;
+        slot->sid = sid;
+        slot->rec = rec;
+        slot->cnt = (uint8_t)cnt;
+    }
+    if (slot->lens[idx - 1] != 0) return;           /* 重复片，忽略 */
+    size_t off = (size_t)(idx - 1) * RELAY_CHUNK_MAX;
+    if (off + plen > sizeof(slot->text)) plen = sizeof(slot->text) - off;
+    memcpy(slot->text + off, payload, plen);
+    slot->lens[idx - 1] = (uint8_t)plen;
+    slot->stamp = millis();
+
+    /* 检查是否集齐所有 cnt 片 */
+    for (uint8_t i = 0; i < slot->cnt; ++i)
+        if (slot->lens[i] == 0) return;
+    size_t total = (size_t)(slot->cnt - 1) * RELAY_CHUNK_MAX + slot->lens[slot->cnt - 1];
+    if (total > sizeof(slot->text)) total = sizeof(slot->text);
+    slot->text[total] = 0;
+    centen_debug_printf("[RELAY] %s rssi=%d snr=%d\r\n", slot->text, (int)rssi, (int)snr);
+    memset(slot, 0, sizeof(*slot));
+}
+
+/* 重组超时扫描：定期清理未完成且超时的记录。 */
+static void service_relay_reasm(void) {
+    uint32_t now = millis();
+    for (uint8_t i = 0; i < RELAY_SLOTS; ++i) {
+        RelayReasm *r = &gRelayReasm[i];
+        if (r->active && (int32_t)(now - r->stamp) >= (int32_t)RELAY_TIMEOUT_MS) {
+            /* 中间漏片、超时未集齐：丢弃整条，继续后续记录，不卡节奏。 */
+            centen_debug_printf("[RELAY DROP] rec=%c timeout\r\n", (char)relay_code(r->rec));
+            memset(r, 0, sizeof(*r));
+        }
     }
 }
 
@@ -1020,7 +1158,8 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     if (strcmp(frame, "callname") == 0) {
         gCallnamePending = 1;
         gCallnameDue = millis() + 5000UL + (esp_random() % 5001UL);
-        centen_debug_printf("[LORA RX] callname -> reply in %lus\r\n",
+        /* 前缀用 [RXDBG] 而非 [LORA RX]，避免被 sketch 误当真实帧缓存转发。 */
+        centen_debug_printf("[RXDBG] callname -> reply in %lus\r\n",
                             (unsigned long)((gCallnameDue - millis()) / 1000UL));
         return;
     }
@@ -1041,15 +1180,19 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
             if (!gOneByOneActive) {
                 gOneByOneActive = 1;
                 gOneByOneDue = millis();     /* 立即发第一条 */
-                centen_debug_printf("[ONE] start -> replay cache\r\n");
+                gRelaySid = (uint8_t)((gRelaySid + 1u) % 36u);  /* 新批次 */
+                gRelaySendRec = 0;
+                gRelaySendIdx = 0;           /* 0 = 下一轮取新记录 */
+                centen_debug_printf("[ONE] start -> replay cache sid=%c\r\n",
+                                    (char)relay_code(gRelaySid));
             }
         }
         return;
     }
-    /* "3|..." 是其它中继转发的缓存帧：不进入标准解析、不缓存，
-     * 用 [RELAY] 标记上报，由 sketch 层决定是否转发蓝牙。 */
-    if (frame[0] == CACHE_REPLAY_TAG[0] && frame[1] == '|') {
-        centen_debug_printf("[RELAY] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
+    /* "3|..." 是其它中继转发的缓存帧分片：不进入标准解析、不缓存，
+     * 交给重组器；集齐一条完整记录后才用 [RELAY] 上报给蓝牙。 */
+    if (frame[0] == CACHE_REPLAY_TAG && frame[1] == '|') {
+        relay_reasm_feed(frame, rssi, snr);
         return;
     }
 #if CENTEN_RX_ONLY_TEST
@@ -1080,7 +1223,11 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     char rebuilt[CENTEN_LORA_RX_MAX];
     rebuild_frame(seg, count, rebuilt, sizeof(rebuilt));
     gLastLoraRxTick = millis(); /* silent-watchdog baseline (STM32 loraLastRxTick) */
-    centen_debug_printf("[LORA RX] %s rssi=%d snr=%d\r\n", rebuilt, (int)rssi, (int)snr);
+    /* dev= 用本机名（缓存的 LoRa 是本中继接收的，归属设备即本机）；
+     * t= 为接收时刻。两者放在 rssi 前，保持 snr 在行尾不破坏 _parseLoraRxLine 解析。
+     * 实时直发与缓存回放发的是同一段原文，格式一致。 */
+    centen_debug_printf("[LORA RX] %s dev=%s t=%lu rssi=%d snr=%d\r\n",
+                        rebuilt, gName, (unsigned long)centen_now_sec(), (int)rssi, (int)snr);
 
     if (type == CENTEN_MSG_GPS || type == CENTEN_MSG_TIME ||
         type == CENTEN_MSG_UP_GPS || type == CENTEN_MSG_CONFIG ||
@@ -1565,6 +1712,7 @@ void centen_loop(void) {
     service_callname();
     service_getallinfo();
     service_onebyone();
+    service_relay_reasm();
     service_windows();
     if (gRadioTxActive && millis() - gRadioTxTick > 3000UL) centen_on_lora_tx_timeout();
 }

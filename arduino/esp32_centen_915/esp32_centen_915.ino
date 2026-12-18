@@ -93,19 +93,25 @@ static void cache_lora_rx(const char *text) {
     if (gRxCacheCount < RX_CACHE_MAX) gRxCacheCount++;
 }
 
-/* onebyone 取帧：弹出最旧一条缓存，提取 LoRa 帧本体（去掉 "[LORA RX] " 与 " rssi=.. snr=.."）。 */
-static bool cache_pop_frame(char *buf, size_t size) {
+/* onebyone 取帧：弹出最旧一条缓存，提取 LoRa 帧本体
+ * （去掉 "[LORA RX] " 前缀与 " dev=.. t=.. rssi=.. snr=.." 尾部），
+ * 并通过 epoch 带出该帧接收时刻。 */
+static bool cache_pop_frame(char *buf, size_t size, uint32_t *epoch) {
     if (gRxCacheCount == 0) return false;
     uint16_t slot = (uint16_t)((gRxCacheNext + RX_CACHE_MAX - gRxCacheCount) % RX_CACHE_MAX);
     const char *s = gRxCache[slot].text;
     const char *p = s;
     if (strncmp(p, "[LORA RX] ", 10) == 0) p += 10;   /* 跳过前缀(含空格) */
     size_t n = strlen(p);
-    const char *rssi = strstr(p, " rssi=");
-    if (rssi) n = (size_t)(rssi - p);                 /* 截掉尾部 rssi/snr */
+    /* dev= 紧跟帧本体，用最早的尾标记截断；兼容无 dev/t 的旧格式 */
+    const char *tail = strstr(p, " dev=");
+    if (!tail) tail = strstr(p, " t=");
+    if (!tail) tail = strstr(p, " rssi=");
+    if (tail) n = (size_t)(tail - p);
     if (n >= size) n = size - 1;
     memcpy(buf, p, n);
     buf[n] = 0;
+    if (epoch) *epoch = gRxCache[slot].epoch;
     gRxCacheCount--;              /* 已取出待发，OLED 的 C 数同步减少 */
     return true;
 }

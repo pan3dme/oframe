@@ -17,8 +17,8 @@ Page({
     // 列表模式：结构化记录（最新在前），默认显示全部
     recordList: [],
     filteredList: [],
-    // 是否只显示 [LORA RX] 数据（含独立缓存的历史）
-    loraRxOnly: false,
+    // 是否只显示 [LORA RX] 数据（含独立缓存的历史）；进入蓝牙页默认开启
+    loraRxOnly: true,
     // 显示转换：开启时把对时/设置记录里的时间戳转成明文（与设备记录页一致）
     showConverted: true,
     // 原始文本行（终端模式用，最早在前、最新在后）+ 自动滚动定位
@@ -66,8 +66,9 @@ Page({
       this._onBleUpdateBound = this._onBleUpdate.bind(this)
     }
     bleManager.subscribe(this._onBleUpdateBound)
-    // 每次进入页面默认回到列表模式
+    // 每次进入页面默认回到列表模式 + 默认选中 [LORA RX] 筛选
     if (this.data.displayMode !== 'list') this.setData({ displayMode: 'list' })
+    if (!this.data.loraRxOnly) this.setData({ loraRxOnly: true })
     // 读取"显示转换"设置（从设置页返回时同步最新开关），再重建列表应用转换
     this._readShowConverted()
     this._syncFromManager()
@@ -170,18 +171,45 @@ Page({
     let tm = 0
     let rssi = ''
     let snr = ''
+    // 新版固件字段：dev=设备名、t=时间（可能包在 JSON 里，也可能带 [LORA RX] 前缀）。
+    // 统一先从整段文本里尝试提取 JSON，拿到 dev/t，作为设备名/时间的优先来源。
+    let bleDev = ''
+    let bleT = 0
+    const braceAtGlobal = text.indexOf('{')
+    if (braceAtGlobal !== -1) {
+      try {
+        const gobj = JSON.parse(text.substring(braceAtGlobal))
+        const gp = (gobj && gobj.params) ? gobj.params : gobj
+        if (gp) {
+          if (gp.dev !== undefined && gp.dev !== null) bleDev = String(gp.dev)
+          const tv = gp.t !== undefined ? gp.t : gp.tm
+          if (tv !== undefined && tv !== null && tv !== '') {
+            const tn = Number(tv)
+            if (!isNaN(tn) && tn > 0) bleT = tn
+          }
+        }
+      } catch (e) { /* 非JSON文本，忽略 */ }
+    }
 
     // 主格式：[LORA RX] 2|v3-5|1797033601|0|1 rssi=-78 snr=8
     const rxAt = text.indexOf('[LORA RX]')
     if (rxAt !== -1) {
       let body = text.substring(rxAt + '[LORA RX]'.length).trim()
-      // 尾部 rssi=xx snr=yy 提取并从管道串剥离
-      const m = body.match(/\s*rssi=(-?\d+)\s+snr=(-?\d+)\s*$/i)
-      if (m) {
-        rssi = m[1]
-        snr = m[2]
-        body = body.substring(0, body.length - m[0].length).trim()
+      // 新版固件在管道串尾部追加 key=value：dev=设备名 t=时间 rssi= snr=
+      // 逐个提取，并从管道串剥离，避免混入 lorainfo 显示。
+      const md = body.match(/\bdev=([^\s]+)/i)
+      if (md) bleDev = md[1]
+      const mt = body.match(/\bt=(-?\d+(?:\.\d+)?)/i)
+      if (mt && !bleT) {
+        const tn = Number(mt[1])
+        if (!isNaN(tn) && tn > 0) bleT = tn
       }
+      const mr = body.match(/\brssi=(-?\d+)/i)
+      if (mr) rssi = mr[1]
+      const ms = body.match(/\bsnr=(-?\d+)/i)
+      if (ms) snr = ms[1]
+      // 剥离尾部所有 "key=value" 片段（dev/t/rssi/snr 及其任意组合），只留纯管道串
+      body = body.replace(/\s+\w+=[^\s]+/g, '').trim()
       lorainfo = body
     } else {
       // 兼容旧格式：[DTU Q TX] {...} JSON 或纯 JSON
@@ -192,8 +220,8 @@ Page({
         if (obj && obj.params) params = obj.params
       } catch (e) { /* 非JSON */ }
       lorainfo = params ? (params.lorainfo || params.info || '') : text
-      upDateDevice = params ? (params.upDateDevice || '') : ''
-      tm = params ? params.tm : 0
+      upDateDevice = params ? (params.dev || params.upDateDevice || '') : ''
+      tm = params ? ((params.t !== undefined ? params.t : params.tm) || 0) : 0
       rssi = params && params.rssi !== undefined ? String(params.rssi) : ''
       snr = params && params.snr !== undefined ? String(params.snr) : ''
     }
@@ -233,19 +261,20 @@ Page({
       }
     }
 
-    // 时间：优先用 params.tm（Unix秒），否则用接收时刻
+    // 时间：优先用新字段 t（bleT），其次旧 params.tm（Unix秒），否则用接收时刻
+    const effTm = bleT || tm
     let timeText = ''
-    if (tm && Number(tm) > 0) {
-      timeText = this._fmtUnixDate(Number(tm))
+    if (effTm && Number(effTm) > 0) {
+      timeText = this._fmtUnixDate(Number(effTm))
     } else {
       timeText = this._fmtTime(ts, true)
     }
 
-    // 设备显示名：优先上传设备 upDateDevice（旧 JSON 帧自带）；
-    // [LORA RX] 原始行没有该字段，回退为当前蓝牙连接的设备（如 V0-100），
+    // 设备显示名：优先新字段 dev（bleDev），其次上传设备 upDateDevice（旧 JSON 帧）；
+    // [LORA RX] 原始行没有这些字段，回退为当前蓝牙连接的设备（如 V0-100），
     // 再回退 lorainfo 第2段。括号内为云端设备表的 rename 别名。
     const connDevice = this._connDeviceName || this.data.connectedDeviceName || ''
-    const showDevice = upDateDevice || connDevice || deviceId || '-'
+    const showDevice = bleDev || upDateDevice || connDevice || deviceId || '-'
     const alias = (this._deviceRenameMap && this._deviceRenameMap[showDevice]) || ''
 
     return {
@@ -322,9 +351,19 @@ Page({
     return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds())
   },
 
-  // Unix 秒时间戳 → YYYY/MM/DD HH:mm:ss（本地）
+  // 设备发来的 Unix 时间戳 → YYYY-MM-DD HH:mm:ss（UTC）。
+  // 固件把"北京时间墙面时间"直接编码成 Unix 秒（伪 UTC），必须用 UTC 方法还原，
+  // 用本地时区(+8)会多出 8 小时。与 _formatTsToDateTime / 设备详情 / 首页保持一致。
+  // 兼容秒级(10位)/毫秒级(13位)。
   _fmtUnixDate(sec) {
-    return this._fmtTime(sec * 1000, true)
+    const n = Number(sec)
+    if (!isFinite(n) || n <= 0) return ''
+    const ms = String(Math.abs(n)).length >= 12 ? n : n * 1000
+    const d = new Date(ms)
+    if (isNaN(d.getTime())) return ''
+    const p = (v) => String(v).padStart(2, '0')
+    return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) +
+      ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds())
   },
 
   // ===== 显示转换：与设备记录页同款，把管道串里的时间/配置代号转成明文 =====
