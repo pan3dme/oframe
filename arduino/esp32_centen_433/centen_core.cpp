@@ -1422,6 +1422,23 @@ static void execute_command(CentenCommand *cmd) {
             if (!gGpstmMin) gGpstmMin = 30;
             gGpstmActive = 1; gGpstmTick = millis();
         }
+    } else if (strcmp(c, "extendtime") == 0) {
+        /* 在当前搜星时间基础上延长 N 分钟（v=0-10，单位分钟）。
+         * 仍在搜星窗口内：总时长 += N（截止时刻后移 N 分钟）。
+         * 已过期/未激活：从现在起重新计 N 分钟。 */
+        uint32_t add = 0;
+        if (parse_uint(v, 0, 10, &add)) {
+            uint32_t nowMs = millis();
+            if (gGpstmActive && (nowMs - gGpstmTick) < gGpstmMin * 60000UL) {
+                gGpstmMin += add;
+            } else {
+                gGpstmMin = add;
+                gGpstmTick = nowMs;
+                gGpstmActive = 1;
+            }
+            centen_debug_printf("[CMD] extendtime +%lu -> %lu min\r\n",
+                                (unsigned long)add, (unsigned long)gGpstmMin);
+        }
     } else if (strcmp(c, "lorasw") == 0) {
         uint32_t on = 0;
         if (parse_uint(v, 0, 1, &on)) {

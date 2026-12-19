@@ -30,7 +30,24 @@ Page({
     quickSelected: 0,  // 当前选中快捷按钮
     sendmodeValue: 0,  // 上报模式当前值（0/1 循环切换）
     upgpsIndex: 0,     // 上报GPS循环取值索引（0→1→10→59→0 循环）
-    readinfoIndex: 0,  // 获取信息循环取值索引（"0"→"1"→…→"10"→"0" 循环）
+    readinfoIndex: 0,  // 获取信息下拉选中索引（0=全部连报，1~11=各类）
+    // 获取内容下拉：标签与 value 一一对应
+    readinfoLabels: [
+      '0 全部信息(连报1-11)',
+      '1 RTC漂移 DRIFT',
+      '2 收包质量 RSSI',
+      '3 农场中心 COORD',
+      '4 设备概况 INFO',
+      '5 芯片UID UID',
+      '6 配置参数 config',
+      '7 搜星时间 SRCH',
+      '8 收发统计 txrx',
+      '9 错误统计 errstat',
+      '10 续搜时长 extendtime',
+      '11 当天搜星总长 DAYTM'
+    ],
+    readinfoValues: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'],
+    readInfoSheetShow: false, // 获取信息选择弹层（12项，actionSheet 上限6项故自定义）
   searchtimeValue: 1, // 搜星时间：下一次点击将发送的 value（1→2→…→10，到顶回1）
     extendtimeValue: 0, // 延长搜星时间：下一次点击将发送的 value（0→1→…→10→0 循环，单位分钟）
     relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
@@ -198,15 +215,32 @@ Page({
     this.setData({ cmdText: JSON.stringify({ cmd: 'B', value: '30,5', time: Number(this.data.cmdTime) || 0 }), quickSelected: 15 })
   },
 
-  // 获取信息：每点一次循环 value "0" → "1" → … → "10"，再回 "0"
+  // 获取信息：点击弹出选择列表（0~11 共12项），选中后填入指令
   onQuickReadInfo() {
-    const CYCLE = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10']
-    const idx = this.data.readinfoIndex % CYCLE.length
-    const val = CYCLE[idx]
+    this.setData({ readInfoSheetShow: true })
+  },
+  // 关闭获取信息弹层
+  onCloseReadInfoSheet() {
+    this.setData({ readInfoSheetShow: false })
+  },
+  // 选中获取信息项：填入 readinfo 指令并关闭弹层
+  onSelectReadInfo(e) {
+    const idx = Number(e.currentTarget.dataset.index) || 0
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'readinfo', value: val, time: Number(this.data.cmdTime) || 0 }),
-      quickSelected: 21,
-      readinfoIndex: idx + 1
+      readInfoSheetShow: false,
+      readinfoIndex: idx,
+      cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+      quickSelected: 21
+    })
+  },
+
+  // 获取内容下拉切换：同时把选中的 value 填入指令框
+  onReadInfoChange(e) {
+    const idx = parseInt(e.detail.value) || 0
+    this.setData({
+      readinfoIndex: idx,
+      cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+      quickSelected: 21
     })
   },
 

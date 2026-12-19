@@ -42,6 +42,14 @@
     
     <!-- 快捷按钮 -->
     <view class="quick-label">快捷指令</view>
+    <!-- 获取信息：内容下拉，免去记忆 0~11 数字 -->
+    <picker mode="selector" range="{{readinfoLabels}}" value="{{readinfoIndex}}" bindchange="onReadInfoChange">
+      <view class="readinfo-picker">
+        <text class="readinfo-picker-label">ℹ️ 获取内容</text>
+        <text class="readinfo-picker-value">{{readinfoLabels[readinfoIndex]}}</text>
+        <text class="readinfo-picker-arrow">▼</text>
+      </view>
+    </picker>
     <view class="quick-row">
       <button class="quick-btn {{quickSelected === 5 ? 'quick-active' : ''}}" bindtap="onQuickReportGps">📍 上报GPS</button>
       <button class="quick-btn {{quickSelected === 12 ? 'quick-active' : ''}}" bindtap="onQuickNormalMode">📶 上报模式({{sendmodeValue}})</button>
@@ -65,6 +73,24 @@
   <!-- 发送按钮 -->
   <view class="send-section">
     <button class="send-btn" bindtap="onSend">发送指令</button>
+  </view>
+
+  <!-- 获取信息选择弹层（12项，wx.showActionSheet 上限6项故自定义） -->
+  <view class="sheet-mask" wx:if="{{readInfoSheetShow}}" bindtap="onCloseReadInfoSheet">
+    <view class="sheet-panel" catchtap="">
+      <view class="sheet-header">
+        <text class="sheet-title">ℹ️ 获取信息 — 选择内容</text>
+        <text class="sheet-close" bindtap="onCloseReadInfoSheet">✕</text>
+      </view>
+      <view class="sheet-list">
+        <view class="sheet-item {{readinfoIndex === index ? 'sheet-item-active' : ''}}"
+              wx:for="{{readinfoLabels}}" wx:key="index"
+              data-index="{{index}}" bindtap="onSelectReadInfo">
+          <text class="sheet-item-text">{{item}}</text>
+          <text class="sheet-item-check" wx:if="{{readinfoIndex === index}}">✓</text>
+        </view>
+      </view>
+    </view>
   </view>
 
   <!-- 发送日志 -->

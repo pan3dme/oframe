@@ -176,7 +176,8 @@ static char     comAckVal[16] = "";   /* 确认帧 8|dev|cmd|val| 的 val 段 */
  * 8=txrx 帧（窗口开启/成功收到计数，rxstat cmd 也用 8 并连带 9）
  * 9=errstat 帧（CRC错误/带窗上行发送失败计数）;
  * 10=extendtime in minutes, requested separately;
- * 0 (default/missing/garbled) or >10 (out of range) = report all (1..7) back
+ * 11=DAYTM 当天累计搜星时间 HH:MM (0 点跨天清零), requested separately;
+ * 0 (default/missing/garbled) or out of range = report all (1..11) back
  * to back, in order */
 static uint8_t  lastRxRssi = 0;        /* 最近一次接收窗口收到的 RSSI 原??上报??-256) */
 static uint8_t  lastRxSnr  = 0;        /* 最近一次接收窗口收到的 SNR */
@@ -209,6 +210,8 @@ static uint8_t gpsNoSignalStop;
 static uint32_t gpsSearchStart, gpsExtStart, gpsExtLimit, gpsLatchedSec;
 static uint8_t gpsLatched;
 static uint8_t  gpsPreSearched = 0;    /* 1=本轮已提前搜过星，OnMaster 直接取结果上??*/
+static uint32_t gpsDaySearchMs = 0;    /* 当天累计搜星毫秒数（所有搜星路径求和，跨天清零） */
+static uint32_t gpsDaySearchDay = 0;   /* 累计所对应的天序号 (Unix秒/86400)，变化时清零 */
 static uint32_t gpsExtendMin = GPS_EXT_DEFAULT_MIN;
 static uint32_t gpsSearchMaxMs = GPS_SEARCH_DEFAULT_MIN * 60000UL; /* GPS search max ms; searchtime cmd 1~10 min, flash-saved */
 static uint8_t  gpsPreFixOk    = 0;    /* 预搜结果??=拿到有效坐标 */
@@ -406,6 +409,7 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
 static uint8_t gpsSearchAndReport(uint8_t useGpsType);
 static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType);
 static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs);
+static void    gpsAddSearchTime(uint32_t ms);  /* 累计当天搜星时间，跨天自动清零 */
 static void    gpsPrintSearchStatus(uint32_t elapsedMs);   /* 搜星状态行(每秒一?? */
 static uint32_t getConfigIntervalSec(void);
 static void    getConfigFieldStr(uint8_t idx, char *out, uint8_t outLen);
@@ -911,30 +915,54 @@ static void sendReadInfoMessage(void)
 {
   char tx_msg[TX_LEN];
 
-  /* out-of-range value (9+): clamp to 0 = report all 7 kinds, in order */
+  /* out-of-range value (12+): clamp to 0 = report all kinds, in order */
   if (readInfoValue == 10u) {
     char minutes[12];
     snprintf(minutes, sizeof(minutes), "%lu", (unsigned long)gpsExtendMin);
     sendComAckMessage("extendtime", minutes);
     return;
   }
-  if (readInfoValue > 8u)
+  if (readInfoValue == 11u) {
+    /* 当天累计搜星时间 8|dev|DAYTM|HH:MM|cnt|。先做一次跨天检查，
+     * 保证查询到的就是"今天"的累计值（跨天瞬间读取也不会带出昨天数据） */
+    uint32_t day = getCurrentTimestamp() / 86400u;
+    if (gpsDaySearchDay != day) {
+      gpsDaySearchDay = day;
+      gpsDaySearchMs = 0;
+    }
+    uint32_t totalSec = gpsDaySearchMs / 1000u;
+    uint32_t hh = totalSec / 3600u;
+    uint32_t mm = (totalSec % 3600u) / 60u;
+    txCountNext();
+#if TX_COUNT_ENABLE
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DAYTM|%02lu:%02lu|%lu|",
+             MSG_TYPE_READINFO, deviceName,
+             (unsigned long)hh, (unsigned long)mm, (unsigned long)tx_count);
+#else
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DAYTM|%02lu:%02lu|",
+             MSG_TYPE_READINFO, deviceName,
+             (unsigned long)hh, (unsigned long)mm);
+#endif
+    loraTx(tx_msg, 0u);
+    return;
+  }
+  if (readInfoValue > 11u)
     readInfoValue = 0;
 
-  /* value 0 (default/missing/garbled): report all 7 kinds back to back,
+  /* value 0 (default/missing/garbled): report all 11 kinds back to back,
    * 2s apart so CENTEN can relay each frame to DTU; then normal sleep flow */
   if (readInfoValue == 0) {
     uint8_t v;
 
-    /* 7 frames x (tx+2s gap) ~ 17s: re-arm the MAIN stage deadline,
-     * it would otherwise fire at 15s mid-burst (Safety_Feed cannot
+    /* 11 frames x (tx+2s gap) ~ 33s: re-arm the MAIN stage deadline,
+     * it would otherwise fire mid-burst (Safety_Feed cannot
      * extend it - only Safety_Begin re-arms phaseTick/phaseLimit) */
-    Safety_Begin(STAGE_MAIN, 30000u);
-    for (v = 1; v <= 7; v++) {
+    Safety_Begin(STAGE_MAIN, 50000u);
+    for (v = 1; v <= 11; v++) {
       readInfoValue = v;
-      wdg_feed();   /* 7 frames x (tx~1s + 2s gap) = ~17s total, must feed */
+      wdg_feed();   /* 11 frames x (tx~1s + 2s gap) = ~33s total, must feed */
       sendReadInfoMessage();
-      if (v < 7)
+      if (v < 11)
         gpsRadioDelay(2000);
     }
     readInfoValue = 0;
@@ -949,6 +977,18 @@ static void sendReadInfoMessage(void)
   }
 
   txCountNext();
+  /* 默认帧 = INFO（value 4 device overview 及任何未匹配值沿用）。
+   * 下面各 value 分支会覆盖 tx_msg；value 4 走末尾显式分支并保持此默认。 */
+#if TX_COUNT_ENABLE
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|%lu|",
+           MSG_TYPE_READINFO, deviceName, (unsigned int)deviceCount,
+           (unsigned long)(DEFAULT_FREQ / 1000000u), (int)currentTxPower,
+           DEMO_VER, (unsigned long)tx_count);
+#else
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|",
+           MSG_TYPE_READINFO, deviceName, (unsigned int)deviceCount,
+           (unsigned long)(DEFAULT_FREQ / 1000000u), (int)currentTxPower, DEMO_VER);
+#endif
   if (readInfoValue == 1) {
 #if TX_COUNT_ENABLE
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DRIFT|%ds/h|%lu|",
@@ -1039,16 +1079,10 @@ static void sendReadInfoMessage(void)
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)rxCrcErrCount, (unsigned long)txFailCount);
 #endif
+  } else if (readInfoValue == 4) {
+    /* device overview：沿用上面预置的 INFO 默认帧 */
   } else {
-#if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|%lu|",
-             MSG_TYPE_READINFO, deviceName, (unsigned int)deviceCount,
-             (unsigned long)(DEFAULT_FREQ / 1000000u), (int)currentTxPower, DEMO_VER, (unsigned long)tx_count);
-#else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|",
-             MSG_TYPE_READINFO, deviceName, (unsigned int)deviceCount,
-             (unsigned long)(DEFAULT_FREQ / 1000000u), (int)currentTxPower, DEMO_VER);
-#endif
+    /* 兜底：未识别 value 也按 INFO 上报（tx_msg 仍是默认帧） */
   }
 
   loraTx(tx_msg, 0u);
@@ -1252,6 +1286,7 @@ static uint8_t gpsFinishExtension(uint8_t periodic)
   }
   if (gpsPowerState) gpsPowerOff();
   gpsExtLimit = 0;
+  gpsAddSearchTime(HAL_GetTick() - gpsExtStart);  /* 续搜时段计入当天累计 */
   Safety_Begin(STAGE_MAIN, 15000u);
   printf("[GPS] extension fix=%u extra=%lums\r\n", gpsLatched,
       (unsigned long)(HAL_GetTick() - gpsExtStart));
@@ -2535,6 +2570,19 @@ static void gpsPrintSearchStatus(uint32_t elapsedMs)
          (unsigned long)(elapsedMs / 1000u), (unsigned long)gpsRxCount, rtcBuf);
 }
 
+/* 把一段搜星耗时计入"当天累计"。以 Unix 自然日分界，跨天自动清零。
+ * 预搜、upgps、连续跟踪的等待都由 gpsWaitForFix 统计，续搜由
+ * gpsFinishExtension 统计，两者时间段不重叠，直接相加即可。 */
+static void gpsAddSearchTime(uint32_t ms)
+{
+  uint32_t day = getCurrentTimestamp() / 86400u;
+  if (gpsDaySearchDay != day) {
+    gpsDaySearchDay = day;
+    gpsDaySearchMs = 0;
+  }
+  gpsDaySearchMs += ms;
+}
+
 static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs)
 {
   if (!gpsBatteryOk()) return 0u;
@@ -2566,6 +2614,7 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs)
     if (elapsed >= minMs && gpsFixFresh()) {
       printf("[GPS] 定位成功@%lus(最短%lus)，上报\r\n",
              (unsigned long)(elapsed / 1000), (unsigned long)(minMs / 1000));
+      gpsAddSearchTime(elapsed);
       return 1;
     }
 
@@ -2573,6 +2622,7 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs)
         HAL_GetTick() - gpsSignal.emptySince >= GPS_EMPTY_MS) {
       gpsNoSignalStop = 1;
       printf("[GPS] no tracked satellite for 120s, stop early\r\n");
+      gpsAddSearchTime(HAL_GetTick() - startTick);
       return 0;
     }
     if (gpsPreSearched &&
@@ -2586,6 +2636,7 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs)
 
   printf("[GPS] 搜星超时(%lus)，未定位\r\n",
          (unsigned long)(timeoutMs / 1000));
+  gpsAddSearchTime(HAL_GetTick() - startTick);
   return 0;
 }
 

@@ -13,7 +13,7 @@ const LAST_LOGIN_KEY = 'last_login'
 const dataCache = require('../../config/data-cache.js')
 
 // 当前版本号（与 package.json 保持一致；发布新版本时手动同步更新）
-const APP_VERSION = '1.0.0'
+const APP_VERSION = '1.0.1'
 // 环境标签：develop=开发版 trial=体验版 release=正式版
 const ENV_LABELS = { develop: '开发版', trial: '体验版', release: '' }
 

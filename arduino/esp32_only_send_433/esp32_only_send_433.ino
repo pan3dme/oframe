@@ -224,6 +224,8 @@ RTC_DATA_ATTR uint32_t rtcPreSec = 0;
 RTC_DATA_ATTR uint32_t rtcPreBytes = 0;
 RTC_DATA_ATTR char rtcPreStatus[GPS_STATUS_SIZE] = "";
 RTC_DATA_ATTR uint8_t  rtcBootRstPending = 0;
+RTC_DATA_ATTR uint32_t rtcDaySearchMs = 0;   /* 当天累计搜星毫秒（跨深睡保持） */
+RTC_DATA_ATTR uint32_t rtcDaySearchDay = 0;  /* 累计所属天序号（Unix秒/86400） */
 
 /* ============================== 前向声明 ============================== */
 static void OnMaster(void);
@@ -245,6 +247,7 @@ static uint8_t gpsFinishExtension(uint8_t periodic);
 static void gpsPowerOn(void);
 static void gpsPowerOff(void);
 static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs);
+static void gpsAddSearchTime(uint32_t ms);
 static uint8_t gpsSearchAndReport(uint8_t useGpsType);
 static void gpsPreSearch(void);
 static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType);
@@ -870,14 +873,37 @@ static void sendReadInfoMessage(void) {
     sendComAckMessage("extendtime", minutes);
     return;
   }
-  if (readInfoValue > 8u) readInfoValue = 0;
+  if (readInfoValue == 11u) {
+    /* 当天累计搜星时间 8|dev|DAYTM|HH:MM|cnt|，跨天清零 */
+    uint32_t day = getCurrentTimestamp() / 86400u;
+    if (rtcDaySearchDay != day) {
+      rtcDaySearchDay = day;
+      rtcDaySearchMs = 0;
+    }
+    uint32_t totalSec = rtcDaySearchMs / 1000u;
+    uint32_t hh = totalSec / 3600u;
+    uint32_t mm = (totalSec % 3600u) / 60u;
+    txCountNext();
+#if TX_COUNT_ENABLE
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DAYTM|%02lu:%02lu|%lu|",
+             MSG_TYPE_READINFO, deviceName,
+             (unsigned long)hh, (unsigned long)mm, (unsigned long)tx_count);
+#else
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DAYTM|%02lu:%02lu|",
+             MSG_TYPE_READINFO, deviceName,
+             (unsigned long)hh, (unsigned long)mm);
+#endif
+    loraTx(tx_msg, 0u);
+    return;
+  }
+  if (readInfoValue > 11u) readInfoValue = 0;
 
   if (readInfoValue == 0) {
     uint8_t v;
-    for (v = 1; v <= 7; v++) {
+    for (v = 1; v <= 11; v++) {
       readInfoValue = v;
       sendReadInfoMessage();
-      if (v < 7) gpsRadioDelay(2000);
+      if (v < 11) gpsRadioDelay(2000);
     }
     readInfoValue = 0;
     return;
@@ -889,6 +915,19 @@ static void sendReadInfoMessage(void) {
   }
 
   txCountNext();
+  /* 默认帧 = INFO（value 4 device overview 及任何未匹配值沿用）。
+   * 下面各 value 分支会覆盖 tx_msg；value 4 走末尾显式分支并保持此默认。 */
+#if TX_COUNT_ENABLE
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|%lu|",
+           MSG_TYPE_READINFO, deviceName, (unsigned int)deviceCount,
+           (unsigned long)(currentFreqHz / 1000000UL),
+           (int)currentTxPower, DEMO_VER, (unsigned long)tx_count);
+#else
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|",
+           MSG_TYPE_READINFO, deviceName, (unsigned int)deviceCount,
+           (unsigned long)(currentFreqHz / 1000000UL),
+           (int)currentTxPower, DEMO_VER);
+#endif
   if (readInfoValue == 1) {
 #if TX_COUNT_ENABLE
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DRIFT|%ds/h|%lu|",
@@ -960,18 +999,10 @@ static void sendReadInfoMessage(void) {
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|",
              MSG_TYPE_READINFO, deviceName, (unsigned long)rxCrcErrCount, (unsigned long)txFailCount);
 #endif
+  } else if (readInfoValue == 4) {
+    /* device overview：沿用上面预置的 INFO 默认帧 */
   } else {
-#if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|%lu|",
-             MSG_TYPE_READINFO, deviceName, (unsigned)deviceCount,
-             (unsigned long)(currentFreqHz / 1000000UL),
-             (int)currentTxPower, DEMO_VER, (unsigned long)tx_count);
-#else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|",
-             MSG_TYPE_READINFO, deviceName, (unsigned)deviceCount,
-             (unsigned long)(currentFreqHz / 1000000UL),
-             (int)currentTxPower, DEMO_VER);
-#endif
+    /* 兜底：未识别 value 也按 INFO 上报（tx_msg 仍是默认帧） */
   }
 
   loraTx(tx_msg, 0u);
@@ -1337,6 +1368,17 @@ static void gpsPrintSearchStatus(uint32_t elapsedMs) {
                 (unsigned long)(elapsedMs / 1000u), (unsigned long)gpsRxCount, rtcBuf);
 }
 
+/* 当天累计搜星时间：预搜/upgps/连续跟踪由 gpsWaitForFix 统计，
+ * 续搜由 gpsFinishExtension 统计，两段不重叠。跨自然日（北京时间）清零。 */
+static void gpsAddSearchTime(uint32_t ms) {
+  uint32_t day = getCurrentTimestamp() / 86400u;
+  if (rtcDaySearchDay != day) {
+    rtcDaySearchDay = day;
+    rtcDaySearchMs = 0;
+  }
+  rtcDaySearchMs += ms;
+}
+
 static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
   if (!gpsBatteryOk()) return 0u;
   gpsNoSignalStop = 0;
@@ -1359,12 +1401,14 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
     }
     if (elapsed >= minMs && gpsFixFresh()) {
       Serial.printf("[GPS] 定位成功@%lus\r\n", (unsigned long)(elapsed / 1000));
+      gpsAddSearchTime(elapsed);
       return 1;
     }
     if (!gpsContTotalMin && gpsSignal.empty &&
         millis() - gpsSignal.emptySince >= GPS_EMPTY_MS) {
       gpsNoSignalStop = 1;
       Serial.printf("[GPS] no tracked satellite for 120s, stop early\r\n");
+      gpsAddSearchTime(millis() - startTick);
       return 0;
     }
     if (gpsPreSearched &&
@@ -1374,6 +1418,7 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
   }
 
   Serial.printf("[GPS] 搜星超时(%lus)，未定位\r\n", (unsigned long)(timeoutMs / 1000));
+  gpsAddSearchTime(millis() - startTick);
   return 0;
 }
 
@@ -1519,6 +1564,7 @@ static uint8_t gpsFinishExtension(uint8_t periodic)
   }
   if (gpsPowerState) gpsPowerOff();
   gpsExtLimit = 0;
+  gpsAddSearchTime(millis() - gpsExtStart);  /* 续搜时段计入当天累计 */
   Serial.printf("[GPS] extension fix=%u extra=%lums\r\n", gpsLatched,
       (unsigned long)(millis() - gpsExtStart));
   return gpsLatched;

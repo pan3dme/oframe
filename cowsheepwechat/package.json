@@ -1,6 +1,6 @@
 {
   "name": "miniprogram-7",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "WeChat Mini Program",
   "scripts": {
     "test": "jest",
