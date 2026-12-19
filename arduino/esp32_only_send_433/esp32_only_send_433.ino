@@ -1,6 +1,6 @@
 /*
  * Heltec ESP32 (SX1262) LoRa 定时上报节点
- * 复刻 D:\oframesrc\wechat\STM32_ONLY_SEND 的全部功能（固件版本 V2.18 语义）
+ * 复刻 D:\oframesrc\wechat\STM32_ONLY_SEND 的全部功能（固件版本 V2.21 语义）
  *
  * 与中继/云端保持完全相同的空口协议：
  *   帧文本 + '\0' + CRC16(lo) + CRC16(hi)
@@ -12,8 +12,8 @@
  *   - 对时（4|ts|relay）+ 晶振偏差采样/收敛/EMA 补偿
  *   - GPS 自动时段上报、提前搜星、连续跟踪（upgps|N）、卫星授时兜底
  *   - 下发指令: realyname / upgps / sendmode / debug / devicecount / readinfo /
- *     rxstat / txpower / C / A / relayreboot / searchtime / lorahz
- *   - readinfo 1~9 全部子项（DRIFT/RSSI/COORD/UID/SRCH/txrx/errstat/INFO/config）
+ *     rxstat / txpower / C / A / relayreboot / searchtime / extendtime / lorahz
+ *   - readinfo 1~10 全部子项（DRIFT/RSSI/COORD/UID/SRCH/txrx/errstat/INFO/config/extendtime）
  *   - 配置/中心坐标/复位原因/发送超时 回帧；指令确认帧
  *   - 深睡省电（ESP32 deep sleep，RTC 内存保持状态）
  *   - 链路沉默 2 小时自恢复重启
@@ -39,10 +39,11 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include "gps_signal.h"
 
 /* ============================== 版本/常量 ============================== */
-#define DEMO_VER            "V2.18-ESP"
-#define APP_VERSION         28u
+#define DEMO_VER            "V2.22-ESP"
+#define APP_VERSION         32u
 
 #define TX_LEN              128
 #define LORA_TX_MAX         56     /* 含 NUL 与 CRC 的空口上限 */
@@ -84,7 +85,7 @@
 #define TX_COUNT_MAX            999
 #define TX_COUNT_ENABLE         1
 
-#define MY_RTC_MAGIC            0xA5B6C7D8u
+#define MY_RTC_MAGIC            0xA5B6C7DAu
 
 /* 硬件引脚 */
 #define VGNSS_CTRL   34
@@ -119,6 +120,7 @@ static uint8_t cachedBatteryPercent = BATTERY_VAL;
 
 static uint32_t tx_count = 0;
 static uint32_t bootTxRounds = 0;
+static uint32_t gpsExtendMin = GPS_EXT_DEFAULT_MIN;
 static uint32_t gpsSearchMaxMs = (uint32_t)GPS_SEARCH_DEFAULT_MIN * 60000UL;
 
 /* 对时锚点 */
@@ -142,7 +144,7 @@ static uint8_t readInfoValue = 0;
 static uint8_t rxStatBothNeeded = 0;
 static uint8_t comAckNeedReport = 0;
 static char    comAckCmd[16] = "";
-static char    comAckVal[16] = "";
+static char    comAckVal[sizeof(deviceName)] = "";
 
 static uint8_t  lastRxRssi = 0;
 static uint8_t  lastRxSnr  = 0;
@@ -165,6 +167,13 @@ static uint8_t  linkPollReady = 0;
 static uint8_t  linkWasEnabled = 0;
 static uint8_t  linkRecoveryStep = 0;
 
+/* gpsExtLimit != 0 keeps GNSS alive through the scheduled TX and RX.
+ * A latched fix belongs only to this power cycle. Deadlines use elapsed ticks. */
+static GpsSignal gpsSignal;
+static char gpsPreStatus[GPS_STATUS_SIZE];
+static uint8_t gpsNoSignalStop;
+static uint32_t gpsSearchStart, gpsExtStart, gpsExtLimit, gpsLatchedSec;
+static uint8_t gpsLatched;
 static uint8_t  gpsPreSearched = 0;
 static uint8_t  gpsPreFixOk = 0;
 static uint32_t gpsPreSec = 0;
@@ -208,10 +217,12 @@ RTC_DATA_ATTR uint32_t rtcRxWin = 0;
 RTC_DATA_ATTR uint32_t rtcRxOk = 0;
 RTC_DATA_ATTR uint32_t rtcRxCrc = 0;
 RTC_DATA_ATTR uint32_t rtcTxFail = 0;
+RTC_DATA_ATTR int32_t rtcPreLat = 0, rtcPreLng = 0;
 RTC_DATA_ATTR uint8_t  rtcPreSearched = 0;
 RTC_DATA_ATTR uint8_t  rtcPreFixOk = 0;
 RTC_DATA_ATTR uint32_t rtcPreSec = 0;
 RTC_DATA_ATTR uint32_t rtcPreBytes = 0;
+RTC_DATA_ATTR char rtcPreStatus[GPS_STATUS_SIZE] = "";
 RTC_DATA_ATTR uint8_t  rtcBootRstPending = 0;
 
 /* ============================== 前向声明 ============================== */
@@ -225,6 +236,12 @@ static void loraSleep(void);
 static void calcNextTxTime(void);
 static void scheduleAfterSync(void);
 static void gpsTask(void);
+static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
+                                   uint32_t searchSec, uint32_t rxBytes,
+                                   const char *status);
+static void gpsPumpRadio(void);
+static void gpsRadioDelay(uint32_t ms);
+static uint8_t gpsFinishExtension(uint8_t periodic);
 static void gpsPowerOn(void);
 static void gpsPowerOff(void);
 static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs);
@@ -415,16 +432,6 @@ static uint8_t isInGpsWorkWindow(void) {
   return isInGpsWorkWindowAt(getCurrentTimestamp());
 }
 
-static uint8_t isInWorkWindowAt(uint32_t ts) {
-  uint8_t s, e;
-  uint32_t hour;
-  if (!timeSyncedFlag) return 1;
-  if (!timeIdxToRange(getConfigWorkStartIdx(), &s, &e)) return 1;
-  if (e == TIME_HOUR_END) e = 24;
-  hour = (ts % 86400u) / 3600u;
-  return ((hour >= s) && (hour < e)) ? 1u : 0u;
-}
-
 static uint8_t gpsNeededTimelyAt(uint32_t ts) {
   if (!gpsBatteryOk() || gpsWaitReport) return 0;
   return isInGpsWorkWindowAt(ts);
@@ -481,6 +488,8 @@ static void loadNvsAll(void) {
   sendModeVal    = (uint8_t)prefs.getUInt("sendmode", sendModeVal);
   debugEnabled   = (uint8_t)prefs.getUInt("debug", debugEnabled);
   gpsSearchMaxMs = prefs.getUInt("search", gpsSearchMaxMs);
+  uint32_t extra = prefs.getUInt("extendtime", GPS_EXT_DEFAULT_MIN);
+  gpsExtendMin = extra <= GPS_EXT_MAX_MIN ? extra : GPS_EXT_DEFAULT_MIN;
   prefs.end();
 
   if (currentFreqHz < 400000000UL || currentFreqHz > 960000000UL)
@@ -498,10 +507,11 @@ static void saveStr(const char *key, const char *val) {
   prefs.end();
 }
 
-static void saveUInt(const char *key, uint32_t val) {
-  prefs.begin("send433", false);
-  prefs.putUInt(key, val);
+static bool saveUInt(const char *key, uint32_t val) {
+  if (!prefs.begin("send433", false)) return false;
+  size_t written = prefs.putUInt(key, val);
   prefs.end();
+  return written == sizeof(val);
 }
 
 /* ============================== 电池 ============================== */
@@ -649,7 +659,7 @@ static void loraTx(const char *msg, uint8_t withRx) {
   const char *out = msg;
 
   /* debug=0：裁掉帧尾计数段 */
-  if (!debugEnabled) {
+  if (TX_COUNT_ENABLE && !debugEnabled) {
     size_t n;
     strncpy(frame, msg, sizeof(frame) - 1u);
     frame[sizeof(frame) - 1u] = '\0';
@@ -667,7 +677,8 @@ static void loraTx(const char *msg, uint8_t withRx) {
   uint8_t txbuf[LORA_TX_MAX + 4u];
   uint32_t len = strlen(out);
   if (len > LORA_TX_MAX - 3u) len = LORA_TX_MAX - 3u;
-  memcpy(txbuf, out, len + 1u);
+  memcpy(txbuf, out, len);
+  txbuf[len] = 0;
   uint16_t crc = loraCrc16(txbuf, (uint16_t)(len + 1u));
   txbuf[len + 1u] = (uint8_t)(crc & 0xFFu);
   txbuf[len + 2u] = (uint8_t)(crc >> 8);
@@ -679,6 +690,7 @@ static void loraTx(const char *msg, uint8_t withRx) {
 
   uint32_t start = millis();
   while (txDoneFlag == 0) {
+    gpsPumpRadio();
     Radio.IrqProcess();
     if ((uint32_t)(millis() - start) >= TX_DONE_WAIT_MS) {
       txDoneFlag = 2;
@@ -692,7 +704,7 @@ static void loraTx(const char *msg, uint8_t withRx) {
     txFailCount++;
     txTimeoutSourceCount = tx_count;
     txTimeoutNeedReport = 1u;
-    txFailSkipWindow = 1u;
+    txFailSkipWindow = withRx;
     Radio.Sleep();
   } else if (withRx) {
     /* 接收窗口统一由 openRxWindow() 开启 */
@@ -730,6 +742,7 @@ static void openRxWindow(void) {
     }
 
     while (rxDoneFlag == 0 && rxTimeoutFlag == 0 && rxErrorFlag == 0) {
+      gpsPumpRadio();
       Radio.IrqProcess();
       if ((uint32_t)(millis() - start) > RX_IRQ_GUARD_MS) break;
       delay(1);
@@ -804,7 +817,6 @@ static void openRxWindow(void) {
 
 /* ============================== 调度相关全局 ============================== */
 static uint32_t nextTxTimestamp = 0;
-static uint32_t lastCountdownShown = 0;
 
 static void markPeriodicReport(void) {
   periodicLastRtc = rtcRead();
@@ -852,6 +864,12 @@ static void sendCenterMessage(void) {
 static void sendReadInfoMessage(void) {
   char tx_msg[TX_LEN];
 
+  if (readInfoValue == 10u) {
+    char minutes[12];
+    snprintf(minutes, sizeof(minutes), "%lu", (unsigned long)gpsExtendMin);
+    sendComAckMessage("extendtime", minutes);
+    return;
+  }
   if (readInfoValue > 8u) readInfoValue = 0;
 
   if (readInfoValue == 0) {
@@ -859,7 +877,7 @@ static void sendReadInfoMessage(void) {
     for (v = 1; v <= 7; v++) {
       readInfoValue = v;
       sendReadInfoMessage();
-      if (v < 7) delay(2000);
+      if (v < 7) gpsRadioDelay(2000);
     }
     readInfoValue = 0;
     return;
@@ -960,7 +978,7 @@ static void sendReadInfoMessage(void) {
 
   if (rxStatBothNeeded) {
     rxStatBothNeeded = 0u;
-    delay(2000);
+    gpsRadioDelay(2000);
     txCountNext();
 #if TX_COUNT_ENABLE
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|%lu|",
@@ -1007,31 +1025,31 @@ static void reportPendingMessages(void) {
   uint32_t delayMs = 5000u;
 
   if (txTimeoutNeedReport) {
-    delay(delayMs); delayMs = 2000u;
+    gpsRadioDelay(delayMs); delayMs = 2000u;
     sendTxTimeoutWarning();
   }
   if (bootRstPending) {
-    delay(delayMs); delayMs = 2000u;
+    gpsRadioDelay(delayMs); delayMs = 2000u;
     sendResetInfoMessage();
     bootRstPending = 0;
   }
   if (configNeedReport) {
-    delay(delayMs); delayMs = 2000u;
+    gpsRadioDelay(delayMs); delayMs = 2000u;
     sendConfigMessage();
     configNeedReport = 0;
   }
   if (readInfoNeedReport) {
-    delay(delayMs); delayMs = 2000u;
+    gpsRadioDelay(delayMs); delayMs = 2000u;
     sendReadInfoMessage();
     readInfoNeedReport = 0;
   }
   if (centerNeedReport) {
-    delay(delayMs); delayMs = 2000u;
+    gpsRadioDelay(delayMs); delayMs = 2000u;
     sendCenterMessage();
     centerNeedReport = 0;
   }
   if (comAckNeedReport) {
-    delay(delayMs);
+    gpsRadioDelay(delayMs);
     sendComAckMessage(comAckCmd, comAckVal);
     comAckNeedReport = 0;
   }
@@ -1062,13 +1080,23 @@ static uint16_t gpsLineLen = 0;
 static const uint8_t gpsDaysInMonth[12] =
     {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
 
+static void gpsResetSession(void)
+{
+  memset(&gpsSignal, 0, sizeof(gpsSignal));
+  memset(&gpsFix, 0, sizeof(gpsFix));
+  gpsFixValid = gpsLatched = 0;
+  gpsExtLimit = 0;
+}
+
 static void gpsPowerOn(void) {
   if (gpsPowerState) return;
   pinMode(VGNSS_CTRL, OUTPUT);
   pinMode(GPS_ANT_EN, OUTPUT);
   digitalWrite(VGNSS_CTRL, LOW);
   digitalWrite(GPS_ANT_EN, HIGH);
+  Serial2.setRxBufferSize(1536);
   Serial2.begin(9600, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+  gpsResetSession();
   gpsPowerState = 1;
   gpsLineLen = 0;
   delay(GPS_PWR_ON_DELAY_MS);
@@ -1081,6 +1109,7 @@ static void gpsPowerOff(void) {
   digitalWrite(VGNSS_CTRL, HIGH);
   digitalWrite(GPS_ANT_EN, LOW);
   gpsPowerState = 0;
+  gpsFixValid = 0;
   gpsLineLen = 0;
 }
 
@@ -1169,8 +1198,13 @@ static uint8_t nmeaField(const char *line, uint8_t n, char *dst, uint8_t dstLen)
 }
 
 static void parseNmeaLine(char *line) {
+  if (strlen(line) < 10u || line[6] != ',' || !gpsChecksum(line)) return;
+  if (!strncmp(line + 3, "GSV", 3) || !strncmp(line + 3, "GSA", 3)) {
+    gpsObserve(&gpsSignal, line, millis());
+    return;
+  }
   if (!strncmp(line, "$GPGGA", 6) || !strncmp(line, "$GNGGA", 6) ||
-      !strncmp(line, "$GBGGA", 6)) {
+      !strncmp(line, "$GBGGA", 6) || !strncmp(line, "$BDGGA", 6)) {
     char utc[12], lat[16], latDir[4], lng[16], lngDir[4], qual[4], sats[4];
 
     nmeaField(line, 1, utc, sizeof(utc));
@@ -1181,11 +1215,12 @@ static void parseNmeaLine(char *line) {
     nmeaField(line, 6, qual, sizeof(qual));
     nmeaField(line, 7, sats, sizeof(sats));
 
-    if (atoi(qual) > 0 && lat[0] != '\0' && lng[0] != '\0') {
+    gpsFix.sats = (uint8_t)atoi(sats);
+    if (qual[0] && !qual[1] && strchr("1245", qual[0]) &&
+        gpsCoordinate(lat, latDir, 0) && gpsCoordinate(lng, lngDir, 1)) {
       gpsFix.lat  = nmeaToDeg(lat, latDir[0]);
       gpsFix.lng  = nmeaToDeg(lng, lngDir[0]);
-      gpsFix.sats = (uint8_t)atoi(sats);
-      gpsFixValid = 1;
+      gpsFixValid = (gpsFix.lat != 0 || gpsFix.lng != 0);
       gpsFixTick  = millis();
       (void)utc;
     } else {
@@ -1273,6 +1308,11 @@ static void gpsTask(void) {
         gpsLine[gpsLineLen] = '\0';
         parseNmeaLine(gpsLine);
         gpsLineLen = 0;
+        if (gpsExtLimit && gpsFixValid) {
+          gpsLatchedSec = (gpsFixTick - gpsSearchStart + 999u) / 1000u;
+          gpsLatched = 1;
+          break;
+        }
       }
     } else if (b != '\r') {
       if (gpsLineLen < sizeof(gpsLine) - 1) gpsLine[gpsLineLen++] = (char)b;
@@ -1280,9 +1320,14 @@ static void gpsTask(void) {
     }
   }
   gpsTrySyncFromSat();
+  gpsSample(&gpsSignal, millis());
 }
 
 static void gpsPrintSearchStatus(uint32_t elapsedMs) {
+  Sky sky;
+  int valid = gpsSky(&gpsSignal, millis(), &sky);
+  Serial.printf("[SKY] GSV=%d view=%u track=%u cn25=%u best=%u GSA=%u\r\n",
+      valid, sky.visible, sky.tracked, sky.strong, sky.best, gpsSignal.gsaMode);
   char rtcBuf[24], latBuf[16], lngBuf[16];
   formatTimestamp(getCurrentTimestamp(), rtcBuf, sizeof(rtcBuf));
   deg1e5ToStr(gpsFix.lat, latBuf);
@@ -1294,6 +1339,7 @@ static void gpsPrintSearchStatus(uint32_t elapsedMs) {
 
 static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
   if (!gpsBatteryOk()) return 0u;
+  gpsNoSignalStop = 0;
   uint32_t startTick = millis();
   uint32_t lastStatus = 0;
   uint32_t elapsed;
@@ -1315,6 +1361,14 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
       Serial.printf("[GPS] 定位成功@%lus\r\n", (unsigned long)(elapsed / 1000));
       return 1;
     }
+    if (!gpsContTotalMin && gpsSignal.empty &&
+        millis() - gpsSignal.emptySince >= GPS_EMPTY_MS) {
+      gpsNoSignalStop = 1;
+      Serial.printf("[GPS] no tracked satellite for 120s, stop early\r\n");
+      return 0;
+    }
+    if (gpsPreSearched &&
+        getCurrentTimestamp() + RADIO_WAKE_LEAD_SEC >= nextTxTimestamp) break;
     if (elapsed >= timeoutMs) break;
     delay(100);
   }
@@ -1323,67 +1377,55 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
   return 0;
 }
 
-static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
-                                   uint32_t searchSec, uint32_t rxBytes);
+/* GPS telemetry only. The C command's type-1 center echo stays unchanged. */
+static void fmtRxBytes(uint32_t bytes, char *buf, size_t len)
+{
+  if (bytes < 1024u) {
+    snprintf(buf, len, "%luB", (unsigned long)bytes);
+  } else {
+    uint32_t unit = bytes < 1048576u ? 1024u : 1048576u;
+    snprintf(buf, len, "%lu.%02lu%c", (unsigned long)(bytes / unit),
+             (unsigned long)((bytes % unit) * 100u / unit), unit == 1024u ? 'K' : 'M');
+  }
+}
 
 static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
-                                   uint32_t searchSec, uint32_t rxBytes) {
-  char tx_msg[TX_LEN];
+                                   uint32_t searchSec, uint32_t rxBytes,
+                                   const char *status)
+{
+  /* Worst case including count: 45 ASCII bytes for either layout.
+   * Keep the count last so debug=0 strips only that field. */
+  char tx_msg[LORA_TX_MAX - 2u];
+  char coord[32] = "0.0,0.0";
+  char bytes[12] = "";
+  char counter[12] = "";
   int msgType = useGpsType ? MSG_TYPE_GPS : MSG_TYPE_UP_GPS;
-
   txCountNext();
-
+#if TX_COUNT_ENABLE
+  snprintf(counter, sizeof(counter), "%lu|", (unsigned long)tx_count);
+#endif
   if (hasFix) {
-    char latBuf[16], lngBuf[16];
     int32_t dlat = gpsFix.lat - centerLat1e5;
     int32_t dlng = gpsFix.lng - centerLng1e5;
-
-    if (centerValid &&
-        dlat <= 9000 && dlat >= -9000 && dlng <= 10500 && dlng >= -10500) {
-#if TX_COUNT_ENABLE
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%ld,%ld|%d|%lu|%lu|",
-               msgType, deviceName, (long)dlat, (long)dlng,
-               cachedBatteryPercent, (unsigned long)searchSec, (unsigned long)tx_count);
-#else
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%ld,%ld|%d|%lu|",
-               msgType, deviceName, (long)dlat, (long)dlng,
-               cachedBatteryPercent, (unsigned long)searchSec);
-#endif
+    if (centerValid && dlat >= -9000 && dlat <= 9000 &&
+        dlng >= -10500 && dlng <= 10500) {
+      snprintf(coord, sizeof(coord), "%ld,%ld", (long)dlat, (long)dlng);
     } else {
-      deg1e5ToStr(gpsFix.lat, latBuf);
-      deg1e5ToStr(gpsFix.lng, lngBuf);
-#if TX_COUNT_ENABLE
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s,%s|%d|%lu|%lu|",
-               msgType, deviceName, latBuf, lngBuf,
-               cachedBatteryPercent, (unsigned long)searchSec, (unsigned long)tx_count);
-#else
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s,%s|%d|%lu|",
-               msgType, deviceName, latBuf, lngBuf,
-               cachedBatteryPercent, (unsigned long)searchSec);
-#endif
+      char lat[16], lng[16];
+      deg1e5ToStr(gpsFix.lat, lat);
+      deg1e5ToStr(gpsFix.lng, lng);
+      snprintf(coord, sizeof(coord), "%s,%s", lat, lng);
     }
   } else {
-    char bytesBuf[12];
-    if (rxBytes < 1024u) {
-      snprintf(bytesBuf, sizeof(bytesBuf), "%luB", (unsigned long)rxBytes);
-    } else if (rxBytes < 1024u * 1024u) {
-      snprintf(bytesBuf, sizeof(bytesBuf), "%lu.%02luK",
-               (unsigned long)(rxBytes / 1024u),
-               (unsigned long)((rxBytes % 1024u) * 100u / 1024u));
-    } else {
-      snprintf(bytesBuf, sizeof(bytesBuf), "%lu.%02luM",
-               (unsigned long)(rxBytes / (1024u * 1024u)),
-               (unsigned long)((rxBytes % (1024u * 1024u)) * 100u / (1024u * 1024u)));
-    }
-#if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|0.0,0.0|%d|%s|%lu|",
-             msgType, deviceName, cachedBatteryPercent, bytesBuf, (unsigned long)tx_count);
-#else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|0.0,0.0|%d|%s|",
-             msgType, deviceName, cachedBatteryPercent, bytesBuf);
-#endif
+    fmtRxBytes(rxBytes, bytes, sizeof(bytes));
   }
-
+  int n = snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s|%u|%s%s%lu|%s|%s",
+                   msgType, deviceName, coord, (unsigned)cachedBatteryPercent,
+                   bytes, hasFix ? "" : "|", (unsigned long)searchSec, status, counter);
+  if (n < 0 || (size_t)n >= sizeof(tx_msg)) {
+    Serial.printf("[GPS] invalid frame length %d\r\n", n);
+    return;
+  }
   loraTx(tx_msg, useGpsType);
   if (useGpsType) markPeriodicReport();
 }
@@ -1397,55 +1439,136 @@ static uint8_t gpsSearchAndReport(uint8_t useGpsType) {
   gpsRxCount = 0;
 
   t0 = millis();
+  gpsSearchStart = t0;
+  char status[GPS_STATUS_SIZE];
+  char reason = 0;
   hasFix = gpsWaitForFix(GPS_WAIT_MIN_MS, gpsSearchMaxMs);
+  if (!hasFix && !gpsContTotalMin && gpsPromising(&gpsSignal, millis())) {
+    gpsExtStart = millis();
+    gpsExtLimit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
+    if (gpsExtLimit) hasFix = gpsFinishExtension(0);
+    else if (gpsExtendMin && cachedBatteryPercent < 40u) reason = 'B';
+  }
   searchSec = (millis() - t0 + 999u) / 1000u;
 
-  sendGpsPositionMessage(hasFix, useGpsType, searchSec, gpsRxCount);
+  if (hasFix)
+    gpsSuccessStatus(status, gpsContTotalMin ? 'T' : 'U', gpsFix.sats);
+  else
+    gpsFailureStatus(status, &gpsSignal, millis(), gpsRxCount, gpsNoSignalStop ? 'N' : reason);
+  sendGpsPositionMessage(hasFix, useGpsType, searchSec, gpsRxCount, status);
 
   gpsPrintEn = savedPrint;
   Serial.printf("[GPS] 完成 %s\r\n", hasFix ? "(已定位)" : "(未定位)");
   return hasFix;
 }
 
-static void gpsPreSearch(void) {
-  uint32_t nowTs = getCurrentTimestamp();
-  uint32_t deadline = (nextTxTimestamp > RADIO_WAKE_LEAD_SEC) ?
-                      nextTxTimestamp - RADIO_WAKE_LEAD_SEC : nowTs;
-  uint32_t availMs = (deadline > nowTs) ? ((deadline - nowTs) * 1000u) : 0u;
-  uint32_t maxMs, minMs, t0;
-  uint8_t hasFix, savedPrint;
-
-  if (!gpsBatteryOk()) return;
-
-  gpsPreSearched = 1;
-  gpsPreFixOk = 0;
-  gpsPreSec = 0;
-  gpsPreBytes = 0;
-
-  if (availMs < GPS_WAIT_MIN_MS) {
-    Serial.printf("[GPS] 预搜窗口过短(%lums)，本轮不搜\r\n", (unsigned long)availMs);
-    return;
+static void gpsPumpRadio(void)
+{
+  if (gpsExtLimit && gpsPowerState && !gpsLatched) {
+    if (millis() - gpsExtStart >= gpsExtLimit) {
+      gpsPowerOff();
+      return;
+    }
+    gpsTask();
+    if (gpsLatched) gpsPowerOff(); /* lat/lng remain available until the report */
   }
+}
 
-  maxMs = (availMs > gpsSearchMaxMs) ? gpsSearchMaxMs : availMs;
-  minMs = (maxMs > GPS_WAIT_MIN_MS) ? GPS_WAIT_MIN_MS : maxMs;
+static void gpsRadioDelay(uint32_t ms)
+{
+  while (ms && gpsExtLimit && gpsPowerState) {
+    uint32_t part = ms > 50u ? 50u : ms;
+    gpsPumpRadio();
 
-  savedPrint = gpsPrintEn;
+    delay(part);
+    ms -= part;
+  }
+  if (ms) delay(ms);
+}
+
+/* Budget starts at the end of normal search. Radio preparation, TX and RX
+ * count toward it. Do not move the next periodic slot for a supplemental fix. */
+static uint8_t gpsFinishExtension(uint8_t periodic)
+{
+  uint32_t limit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
+  uint32_t nextCheck = GPS_STEP_MS;
+  uint32_t lastLog = gpsExtStart;
+  if (limit > gpsExtLimit) limit = gpsExtLimit;
+  while (!gpsLatched && gpsPowerState) {
+    uint32_t now = millis();
+    uint32_t elapsed = now - gpsExtStart;
+    if (elapsed >= limit) break;
+    if (periodic && nextTxTimestamp <= getCurrentTimestamp() + 10u) break;
+    gpsPumpRadio();
+    if (gpsLatched) break;
+    if (gpsSignal.empty && millis() - gpsSignal.emptySince >= GPS_LOST_MS) {
+      gpsNoSignalStop = 1;
+      Serial.printf("[GPS] extension stopped: no signal for 30s\r\n");
+      break;
+    }
+    if (now - lastLog >= GPS_SAMPLE_MS) {
+      gpsPrintSearchStatus(now - gpsSearchStart);
+      lastLog = now;
+    }
+    if (elapsed >= nextCheck) {
+      if (!gpsPromising(&gpsSignal, millis())) break;
+      nextCheck += GPS_STEP_MS;
+      Serial.printf("[GPS] signal still promising, extend another 60s\r\n");
+    }
+    delay(50);
+  }
+  if (gpsPowerState) gpsPowerOff();
+  gpsExtLimit = 0;
+  Serial.printf("[GPS] extension fix=%u extra=%lums\r\n", gpsLatched,
+      (unsigned long)(millis() - gpsExtStart));
+  return gpsLatched;
+}
+
+static void gpsPreSearch(void)
+{
+  if (!gpsBatteryOk()) return;
+  uint32_t now = getCurrentTimestamp();
+  gpsPreSearched = 1;
+  gpsPreFixOk = gpsLatched = 0;
+  gpsPreSec = gpsPreBytes = gpsExtLimit = 0;
+  gpsFailureStatus(gpsPreStatus, NULL, 0, 0, 'S');
+  if (nextTxTimestamp <= now + RADIO_WAKE_LEAD_SEC +
+      (GPS_WAIT_MIN_MS + GPS_PWR_ON_DELAY_MS - 1u) / 1000u) return;
+
+  uint8_t saved = gpsPrintEn;
   gpsPrintEn = 1;
   gpsRxCount = 0;
-
   gpsPowerOn();
-  t0 = millis();
-  hasFix = gpsWaitForFix(minMs, maxMs);
-  gpsPreSec = (millis() - t0 + 999u) / 1000u;
+  gpsSearchStart = millis();
+  uint32_t deadline = nextTxTimestamp - RADIO_WAKE_LEAD_SEC;
+  now = getCurrentTimestamp();
+  uint32_t available = deadline > now ? (deadline - now) * 1000u : 0;
+  uint32_t limit = available < gpsSearchMaxMs ? available : gpsSearchMaxMs;
+  if (limit < GPS_WAIT_MIN_MS) {
+    gpsPowerOff();
+    gpsPrintEn = saved;
+    return;
+  }
+  gpsPreFixOk = gpsWaitForFix(GPS_WAIT_MIN_MS, limit);
+  gpsPreSec = (millis() - gpsSearchStart + 999u) / 1000u;
   gpsPreBytes = gpsRxCount;
-  gpsPowerOff();
-
-  gpsPrintEn = savedPrint;
-  gpsPreFixOk = hasFix;
-  Serial.printf("[GPS] 预搜完成: %s %lus 收%luB\r\n",
-                hasFix ? "已定位" : "未定位", (unsigned long)gpsPreSec,
-                (unsigned long)gpsPreBytes);
+  gpsPrintEn = saved;
+  if (!gpsPreFixOk && gpsPromising(&gpsSignal, millis())) {
+    gpsExtStart = millis();
+    gpsExtLimit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
+  }
+  if (gpsPreFixOk) {
+    gpsSuccessStatus(gpsPreStatus, 'A', gpsFix.sats);
+  } else {
+    char reason = gpsNoSignalStop ? 'N' : 0;
+    if (gpsExtLimit) reason = 'E';
+    else if (gpsExtendMin && cachedBatteryPercent < 40u && gpsPromising(&gpsSignal, millis()))
+      reason = 'B';
+    gpsFailureStatus(gpsPreStatus, &gpsSignal, millis(), gpsPreBytes, reason);
+  }
+  if (!gpsExtLimit) gpsPowerOff();
+  Serial.printf("[GPS] pre fix=%u sec=%lu extend_max=%lus\r\n", gpsPreFixOk,
+      (unsigned long)gpsPreSec, (unsigned long)(gpsExtLimit / 1000u));
 }
 
 static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType) {
@@ -1520,10 +1643,13 @@ static void syncStateToRtc(void) {
   rtcRxOk = rxOkCount;
   rtcRxCrc = rxCrcErrCount;
   rtcTxFail = txFailCount;
+  rtcPreLat = gpsFix.lat;
+  rtcPreLng = gpsFix.lng;
   rtcPreSearched = gpsPreSearched;
   rtcPreFixOk = gpsPreFixOk;
   rtcPreSec = gpsPreSec;
   rtcPreBytes = gpsPreBytes;
+  memcpy(rtcPreStatus, gpsPreStatus, sizeof(rtcPreStatus));
   rtcBootRstPending = bootRstPending;
 }
 
@@ -1553,10 +1679,13 @@ static void restoreStateFromRtc(void) {
   rxOkCount = rtcRxOk;
   rxCrcErrCount = rtcRxCrc;
   txFailCount = rtcTxFail;
+  gpsFix.lat = rtcPreLat;
+  gpsFix.lng = rtcPreLng;
   gpsPreSearched = rtcPreSearched;
   gpsPreFixOk = rtcPreFixOk;
   gpsPreSec = rtcPreSec;
   gpsPreBytes = rtcPreBytes;
+  memcpy(gpsPreStatus, rtcPreStatus, sizeof(gpsPreStatus));
   bootRstPending = rtcBootRstPending;
 }
 
@@ -1934,13 +2063,41 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
             ESP.restart();
           }
         }
+        /* 9|device|extendtime|minutes, optional trailing delimiter. */
+        else if (strcmp(fields[2], "extendtime") == 0 && field_count >= 4) {
+          if (cmdIsForMe(fields)) {
+            uint32_t minutes;
+            if ((field_count != 4 && !(field_count == 5 && !fields[4][0])) ||
+                !gpsParseExtension(fields[3], &minutes)) {
+              Serial.printf("[CMD] extendtime: expected 0..%u minutes\r\n", GPS_EXT_MAX_MIN);
+              break;
+            }
+            if (minutes != gpsExtendMin && !saveUInt("extendtime", minutes)) {
+              Serial.printf("[CMD] extendtime save failed\r\n");
+              break;
+            }
+            gpsExtendMin = minutes;
+            /* Apply to a running search without resetting its elapsed time.
+             * A completed fix remains eligible for its single supplemental TX. */
+            if (gpsExtLimit && gpsPowerState && !gpsLatched) {
+              gpsExtLimit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
+              if (!gpsExtLimit) gpsPowerOff();
+            }
+            Serial.printf("[CMD] extendtime=%lu min\r\n", (unsigned long)minutes);
+            if (debugEnabled) {
+              snprintf(comAckCmd, sizeof(comAckCmd), "extendtime");
+              snprintf(comAckVal, sizeof(comAckVal), "%lu", (unsigned long)minutes);
+              comAckNeedReport = 1;
+            }
+          }
+        }
         else if (strcmp(fields[2], "searchtime") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int newMin = atoi(fields[3]);
             if (newMin >= GPS_SEARCH_MIN_MIN && newMin <= GPS_SEARCH_MAX_MIN) {
               gpsSearchMaxMs = (uint32_t)newMin * 60000UL;
               saveUInt("search", gpsSearchMaxMs);
-              Serial.printf("[CMD] 最大搜星时间: %d 分钟\r\n", newMin);
+              Serial.printf("[CMD] 常规搜星时间: %d 分钟\r\n", newMin);
               if (debugEnabled) {
                 snprintf(comAckCmd, sizeof(comAckCmd), "searchtime");
                 snprintf(comAckVal, sizeof(comAckVal), "%u", newMin);
@@ -2007,85 +2164,98 @@ static void scheduleAfterSync(void) {
 }
 
 /* ============================== 主流程 ============================== */
-static void OnMaster(void) {
+static void OnMaster(void)
+{
   char tx_msg[TX_LEN];
   uint32_t today_sec = getTodaySecond();
-
+  uint8_t gpsSlot = nextTxTimestamp ? isInGpsWorkWindowAt(nextTxTimestamp) : isInGpsWorkWindow();
   cachedBatteryPercent = getBatteryPercent();
   loraInit();
-
-  uint8_t skipTimeFrame = (gpsBatteryOk() && isInGpsWorkWindow()) ? 1U : 0U;
-
-  if (!skipTimeFrame) {
+  if (gpsSlot) {
+    /* The scheduled type 1 is mandatory even when battery protection,
+     * a short wake interval or no signal prevented a usable presearch. */
+    gpsPumpRadio();
+    if (gpsLatched) {
+      gpsPreFixOk = 1;
+      gpsPreSec = gpsLatchedSec;
+      gpsSuccessStatus(gpsPreStatus, 'A', gpsFix.sats);
+      gpsExtLimit = 0;
+    }
+    /* Use the stored snapshot after early shutdown/deep sleep. Refresh only
+     * a live extension; never reuse a previous round's sky for skipped GPS. */
+    if (!gpsPreSearched) {
+      gpsFailureStatus(gpsPreStatus, NULL, 0, 0, gpsBatteryOk() ? 'S' : 'B');
+    } else if (gpsExtLimit && !gpsPreFixOk) {
+      uint32_t now = millis();
+      gpsPreSec = (now - gpsSearchStart + 999u) / 1000u;
+      gpsPreBytes = gpsRxCount;
+      gpsFailureStatus(gpsPreStatus, &gpsSignal, now, gpsPreBytes,
+                       gpsBudget(cachedBatteryPercent, gpsExtendMin) ? 'E' : 'B');
+    }
+    if (!gpsBatteryOk() || !gpsBudget(cachedBatteryPercent, gpsExtendMin)) {
+      gpsExtLimit = 0;
+      if (gpsPowerState) gpsPowerOff();
+    }
+    if (gpsExtLimit) {
+      uint32_t allowed = gpsBudget(cachedBatteryPercent, gpsExtendMin);
+      if (allowed < gpsExtLimit) gpsExtLimit = allowed;
+    }
+    sendGpsPositionMessage(gpsPreSearched && gpsPreFixOk, 1u, gpsPreSec, gpsPreBytes, gpsPreStatus);
+  } else {
+    if (gpsPowerState) gpsPowerOff();
+    gpsExtLimit = 0;
     txCountNext();
 #if TX_COUNT_ENABLE
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|%lu|",
-             MSG_TYPE_TIME, deviceName, (unsigned long)today_sec,
-             cachedBatteryPercent, (unsigned long)tx_count);
+             MSG_TYPE_TIME, deviceName, (unsigned long)today_sec, cachedBatteryPercent,
+             (unsigned long)tx_count);
 #else
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|",
-             MSG_TYPE_TIME, deviceName, (unsigned long)today_sec,
-             cachedBatteryPercent);
+             MSG_TYPE_TIME, deviceName, (unsigned long)today_sec, cachedBatteryPercent);
 #endif
     loraTx(tx_msg, 1u);
     markPeriodicReport();
-    openRxWindow();
-    reportPendingMessages();
   }
+  gpsPreSearched = gpsPreFixOk = 0;
+  gpsPreStatus[0] = 0;
+  gpsPreSec = gpsPreBytes = 0;
+  openRxWindow();
+  reportPendingMessages();
 
-  {
-    uint8_t inGpsWin = isInGpsWorkWindow();
-
-    if (!gpsBatteryOk()) {
-      Serial.printf("[GPS] 电量低(%d%%)，跳过\r\n", (int)cachedBatteryPercent);
-      gpsWaitReport = 0u;
-      gpsContTotalMin = 0u;
-      gpsPreSearched = 0u;
-      gpsPreFixOk = 0u;
+  if (!gpsBatteryOk()) {
+    gpsWaitReport = gpsContTotalMin = 0;
+    gpsExtLimit = 0;
+    if (gpsPowerState) gpsPowerOff();
+  }
+  if (gpsWaitReport && (!gpsExtLimit || gpsContTotalMin)) {
+    /* Explicit tracking takes over any ongoing acquisition without cycling power. */
+    gpsWaitReport = 0;
+    gpsExtLimit = 0;
+    if (!gpsPowerState) gpsPowerOn();
+    if (gpsContTotalMin) {
+      gpsRunContinuous(gpsContTotalMin, 0u);
+      linkLastRtc = rtcRead();
+      gpsContTotalMin = 0;
+    } else {
+      gpsSearchAndReport(0u);
     }
-
-    if (gpsBatteryOk() && (gpsWaitReport || inGpsWin)) {
-      uint8_t firstCmd = gpsWaitReport;
-      uint8_t useType1 = firstCmd ? 0U : 1U;
-
-      gpsWaitReport = 0;
-
-      if (firstCmd && gpsPreSearched) {
-        gpsPreSearched = 0;
-        gpsPreFixOk = 0;
-      }
-
-      if (gpsPreSearched) {
-        uint8_t preOk = gpsPreFixOk;
-        Serial.printf("[GPS] 预搜: %s(%lus)\r\n", preOk ? "已定位" : "未定位",
-                      (unsigned long)gpsPreSec);
-        sendGpsPositionMessage(preOk, useType1, gpsPreSec, gpsPreBytes);
-        gpsPreSearched = 0;
-        gpsPreFixOk = 0;
-        gpsPowerOff();
-      } else {
-        gpsPowerOn();
-        if (gpsContTotalMin > 0) {
-          gpsRunContinuous(gpsContTotalMin, useType1);
-          linkLastRtc = rtcRead();
-          gpsContTotalMin = 0;
-          Serial.printf("[GPS] 跟踪结束\r\n");
-        } else {
-          gpsSearchAndReport(useType1);
-        }
-        gpsPowerOff();
-      }
-
-      if (useType1) {
-        openRxWindow();
-        reportPendingMessages();
-      }
-    }
+    if (gpsPowerState) gpsPowerOff();
   }
 
   if (fastStartRounds > 0) fastStartRounds--;
 
   calcNextTxTime();
+  if (gpsExtLimit) {
+    /* An upgps|0 received in this window shares the scheduled acquisition. */
+    gpsWaitReport = 0;
+    if (gpsFinishExtension(1u) && nextTxTimestamp > getCurrentTimestamp() + 8u) {
+      delay(200u + esp_random() % 801u);
+      char status[GPS_STATUS_SIZE];
+      gpsSuccessStatus(status, 'R', gpsFix.sats);
+      sendGpsPositionMessage(1u, 0u, gpsLatchedSec, gpsRxCount, status);
+    }
+  }
+  gpsLatched = 0;
   syncStateToRtc();
 
   /* 深睡前的提示（真正入睡在 loop 末端） */
@@ -2171,6 +2341,9 @@ void setup(void) {
   } else {
     restoreStateFromRtc();
     if (esp_reset_reason() != ESP_RST_DEEPSLEEP) {
+      gpsPreStatus[0] = 0;
+      gpsPreSearched = gpsPreFixOk = 0; /* discard stale presearch on reset */
+      gpsPreSec = gpsPreBytes = 0;
       fillBootCause();
       bootRstPending = 1;
     } else {
@@ -2193,72 +2366,38 @@ void setup(void) {
 }
 
 void loop(void) {
-  uint32_t nowTs = getCurrentTimestamp();
-
   linkSilenceCheck();
-
-  if (nowTs >= nextTxTimestamp) {
+  uint32_t now = getCurrentTimestamp();
+  if (now >= nextTxTimestamp) {
     OnMaster();
-
-    uint32_t after = getCurrentTimestamp();
-    uint32_t waitSec = (nextTxTimestamp > after) ? (nextTxTimestamp - after) : 0;
-    if (waitSec > 10) {
-      syncStateToRtc();
-      enterSleepUntil(rtcForTimestamp(nextTxTimestamp));
-    } else {
-      while (getCurrentTimestamp() < nextTxTimestamp) {
-        gpsTask();
-        delay(50);
-      }
-    }
+    return; /* recompute wake lead with the new slot and any new configuration */
+  }
+  uint32_t lead = RADIO_WAKE_LEAD_SEC;
+  if (!gpsPreSearched && !gpsContTotalMin && gpsNeededTimelyAt(nextTxTimestamp)) {
+    uint32_t interval = getConfigIntervalSec();
+    uint32_t maxLead = interval - RADIO_WAKE_LEAD_SEC;
+    uint32_t wanted = (gpsSearchMaxMs + GPS_PWR_ON_DELAY_MS) / 1000u + RADIO_WAKE_LEAD_SEC;
+    lead = wanted < maxLead ? wanted : maxLead;
+  }
+  if (nextTxTimestamp - now > lead) {
+    syncStateToRtc();
+    enterSleepUntil(rtcForTimestamp(nextTxTimestamp - lead));
+    delay(20);
     return;
   }
-
-  /* 未到点：判断是否需要提前搜星，以及深睡到何时 */
-  {
-    uint8_t  timelyGps = gpsNeededTimelyAt(nextTxTimestamp);
-    uint8_t  doPreSearch = (timelyGps && !gpsPreSearched && !gpsContTotalMin) ? 1U : 0U;
-    uint32_t leadSec = RADIO_WAKE_LEAD_SEC;
-    uint32_t wakeTs;
-
-    if (doPreSearch) {
-      uint32_t intervalSec = getConfigIntervalSec();
-      uint32_t maxLead = (intervalSec > RADIO_WAKE_LEAD_SEC) ?
-                         intervalSec - RADIO_WAKE_LEAD_SEC : RADIO_WAKE_LEAD_SEC;
-      uint32_t preLead = (gpsSearchMaxMs / 1000u) + RADIO_WAKE_LEAD_SEC;
-      leadSec = (preLead < maxLead) ? preLead : maxLead;
-      if (leadSec < RADIO_WAKE_LEAD_SEC) leadSec = RADIO_WAKE_LEAD_SEC;
-    }
-
-    wakeTs = (nextTxTimestamp > leadSec) ? (nextTxTimestamp - leadSec) : 0u;
-
-    if (nowTs >= wakeTs) {
-      /* 已到提前唤醒点：预搜星 + 初始化射频，然后等到上报点 */
-      doPreSearch = gpsNeededTimelyAt(nextTxTimestamp) &&
-                    !gpsPreSearched && !gpsContTotalMin;
-      if (doPreSearch) {
-        cachedBatteryPercent = getBatteryPercent();
-        gpsPreSearch();
-        syncStateToRtc();
-      }
-      loraInit();
-      while (getCurrentTimestamp() < nextTxTimestamp) {
-        gpsTask();
-        delay(50);
-      }
-      OnMaster();
-
-      {
-        uint32_t after = getCurrentTimestamp();
-        uint32_t waitSec = (nextTxTimestamp > after) ? (nextTxTimestamp - after) : 0;
-        if (waitSec > 10) {
-          syncStateToRtc();
-          enterSleepUntil(rtcForTimestamp(nextTxTimestamp));
-        }
-      }
-    } else {
+  if (lead > RADIO_WAKE_LEAD_SEC) {
+    cachedBatteryPercent = getBatteryPercent();
+    gpsPreSearch();
+    now = getCurrentTimestamp();
+    if (!gpsExtLimit && nextTxTimestamp > now + RADIO_WAKE_LEAD_SEC) {
       syncStateToRtc();
-      enterSleepUntil(rtcForTimestamp(wakeTs));
+      enterSleepUntil(rtcForTimestamp(nextTxTimestamp - RADIO_WAKE_LEAD_SEC));
     }
   }
+  loraInit();
+  while (getCurrentTimestamp() < nextTxTimestamp) {
+    gpsPumpRadio();
+    delay(50);
+  }
+  OnMaster();
 }

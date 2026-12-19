@@ -36,6 +36,7 @@
 #include "reliability.h"
 #include "nvstore.h"
 #include "low_power.h"
+#include "gps_signal.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -45,7 +46,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER     "V2.18"
+#define DEMO_VER     "V2.22"
 #define GPS_MIN_BATTERY_PCT 30u /* below this: GPS off; LoRa remains available */
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
@@ -108,7 +109,7 @@ static uint8_t debugEnabled = 1;   /* debug 指令值（0/1，Flash 持久化，
 #define SENDMODE_MAGIC      0xA5A55A61  /* change to invalidate flash data */
 #define DEBUG_FLASH_ADDR    0x0800D800  /* debug flag storage (10th page from end) */
 #define DEBUG_MAGIC         0xA5A55A62  /* change to invalidate flash data */
-#define APP_VERSION         28u          /* bump on EVERY new program: if it differs
+#define APP_VERSION         32u          /* bump on EVERY new program: if it differs
                                        * from the Flash marker, the first cycle
                                        * reports all readinfo items once, then
                                        * the new version is stored */
@@ -174,7 +175,8 @@ static char     comAckVal[16] = "";   /* 确认帧 8|dev|cmd|val| 的 val 段 */
  * 7=configured max GPS search time (SRCH, searchtime cmd);
  * 8=txrx 帧（窗口开启/成功收到计数，rxstat cmd 也用 8 并连带 9）
  * 9=errstat 帧（CRC错误/带窗上行发送失败计数）;
- * 0 (default/missing/garbled) or >9 (out of range) = report all (1..7) back
+ * 10=extendtime in minutes, requested separately;
+ * 0 (default/missing/garbled) or >10 (out of range) = report all (1..7) back
  * to back, in order */
 static uint8_t  lastRxRssi = 0;        /* 最近一次接收窗口收到的 RSSI 原??上报??-256) */
 static uint8_t  lastRxSnr  = 0;        /* 最近一次接收窗口收到的 SNR */
@@ -199,11 +201,19 @@ static uint8_t linkPollReady, linkWasEnabled, linkRecoveryStep;
 static uint8_t clockFallback;
 
 /* 提前搜星结果（需??GPS 的上报轮，唤醒后先搜星再等到点上报，保证时间点不后移??*/
+/* gpsExtLimit != 0 keeps GNSS alive through the scheduled TX and RX.
+ * A latched fix belongs only to this power cycle. Deadlines use elapsed ticks. */
+static GpsSignal gpsSignal;
+static char gpsPreStatus[GPS_STATUS_SIZE];
+static uint8_t gpsNoSignalStop;
+static uint32_t gpsSearchStart, gpsExtStart, gpsExtLimit, gpsLatchedSec;
+static uint8_t gpsLatched;
 static uint8_t  gpsPreSearched = 0;    /* 1=本轮已提前搜过星，OnMaster 直接取结果上??*/
+static uint32_t gpsExtendMin = GPS_EXT_DEFAULT_MIN;
 static uint32_t gpsSearchMaxMs = GPS_SEARCH_DEFAULT_MIN * 60000UL; /* GPS search max ms; searchtime cmd 1~10 min, flash-saved */
 static uint8_t  gpsPreFixOk    = 0;    /* 预搜结果??=拿到有效坐标 */
-static uint32_t gpsPreSec      = 0;    /* 预搜耗时（秒），上报帧第 4 段用 */
-static uint32_t gpsPreBytes    = 0;    /* 预搜期间 GPS 串口字节数，无定位时上报帧第 4 段用 */
+static uint32_t gpsPreSec = 0;
+static uint32_t gpsPreBytes = 0;
 #define TX_COUNT_MAX   999             /* 上报帧计数上限：超过后回绕到 1
                                         * 好处是帧里这一字段恒为 1~3 位数字，
                                         * 帧长稳定，也不用担心 uint32 溢出(??49 天后) */
@@ -246,7 +256,7 @@ static uint8_t  cachedBatteryPercent = BATTERY_VAL;  /* 缓存电量百分比（
  * @note  电源??PB15/PB1 双脚控制（gpsPowerOn/Off），中断里只??
  *        "塞入环形缓冲"这个最轻的动作，解析和打印全放主循??
  */
-#define GPS_RING_LEN   512   /* 环形缓冲：主循环??LoRa 收发阻塞时先攒着 */
+#define GPS_RING_LEN   1536   /* 环形缓冲：主循环??LoRa 收发阻塞时先攒着 */
 #define GPS_LINE_LEN   128   /* 单条 NMEA 语句上限 */
 #define GPS_FIX_TTL_MS 60000 /* 定位有效??ms)：超过这么久没刷新就算失??*/
 #define GPS_SEARCH_DEFAULT_MIN_MS (GPS_SEARCH_DEFAULT_MIN * 60000UL) /* was GPS_WAIT_TIMEOUT_MS, now runtime var gpsSearchMaxMs */
@@ -274,7 +284,7 @@ static uint8_t  cachedBatteryPercent = BATTERY_VAL;  /* 缓存电量百分比（
 #define RADIO_WAKE_LEAD_SEC 3u /* wake 3s early: TCXO warm-up before TX
                                           * (fix: relay missed frames when TX
                                           * started right after cold init) */
-#define GPS_PRESEARCH_LEAD_SEC ((gpsSearchMaxMs / 1000u) + RADIO_WAKE_LEAD_SEC)
+#define GPS_PRESEARCH_LEAD_SEC ((gpsSearchMaxMs + GPS_PWR_ON_DELAY_MS) / 1000u + RADIO_WAKE_LEAD_SEC)
 #define GPS_PWR_ON_DELAY_MS  1000  /* PB15 上电后等待模块输??NMEA 的时??ms)
                                     * @note 电源冷启动（不用 WAKE_UP 休眠模式），
                                     *       比Standby热唤醒慢，给??1 ??*/
@@ -326,7 +336,7 @@ static GpsFix_t     gpsFix;
 static uint8_t      gpsFixValid = 0;   /* 最近一??GGA 是否有效定位 */
 static volatile uint8_t gpsPowerState = 0; /* 当前 PB15 状态：1=上电搜星, 0=断电
                                         * （断电诊断用：断电时不该有串口数据） */
-static uint32_t     gpsRxCount = 0;    /* 收到的字节数（诊断用??*/
+static volatile uint32_t gpsRxCount = 0;    /* 收到的字节数（诊断用??*/
 static uint32_t     gpsFixTick = 0;    /* 最近一次拿到有效定位的时刻（HAL_GetTick??*/
 static uint8_t      gpsPrintEn = 0;    /* GPS 打印总开关（1=打印, 0=静默??
                                         * 默认 0：正常启??运行不打任何 GPS 日志??
@@ -391,7 +401,8 @@ static uint8_t bootRstPending  = 0;       /* 1 = send the reset report frame */
 static void sendCenterMessage(void);
 static void sendReadInfoMessage(void);  /* 设备信息上报 8|设备|设备数量|发射功率|保留| */
 static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
-                                   uint32_t searchSec, uint32_t rxBytes);
+                                   uint32_t searchSec, uint32_t rxBytes,
+                                   const char *status);
 static uint8_t gpsSearchAndReport(uint8_t useGpsType);
 static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType);
 static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs);
@@ -408,6 +419,9 @@ static void markPeriodicReport(void);
 static void calcNextTxTime(void);
 static void MX_USART3_UART_Init(void);
 static void gpsTask(void);
+static void gpsPumpRadio(void);
+static void gpsRadioDelay(uint32_t ms);
+static uint8_t gpsFinishExtension(uint8_t periodic);
 static void gpsTrySyncFromSat(void);        /* 卫星授时兜底（本机未对时时用一次） */
 static void parseNmeaLine(char *line);
 static uint8_t nmeaField(const char *line, uint8_t n, char *dst, uint8_t dstLen);
@@ -427,7 +441,7 @@ static uint8_t isInGpsWorkWindowAt(uint32_t ts);  /* 指定时刻是否??GPS 时
 static uint8_t gpsBatteryOk(void);
 static uint8_t gpsNeededTimelyAt(uint32_t ts);    /* 该时刻是??必须准点"??GPS ??类型1) */
 static void    gpsPreSearch(void);                /* 提前搜星（到点前必须完成??*/
-static void    openRxWindow5000(void);    /* open 5s RX window and parse (repeatable) */
+static void    openRxWindow5000(void);    /* open RX window and parse (repeatable) */
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart);
 static void gpsPowerOn(void);               /* GPS 唤醒：PB1(WAKE_UP) 置高 ??Full on */
 static void gpsUartOff(void);
@@ -583,24 +597,33 @@ static void saveDebugToFlash(uint8_t enabled)
 }
 
 
-/**
-  * @brief  Load GPS search max time from flash (searchtime cmd)
-  */
+/* Share the existing journaled search page. V2.19 stored only the first word.
+ * Legacy pages without a footer have an erased (0xffffffff) second word. */
+typedef struct {
+  uint32_t searchMs;
+  uint32_t extendMin;
+} GpsSearchSettings;
+
 static void loadSearchTimeFromFlash(void)
 {
-  uint32_t value;
-  if (NvStore_Load(SRCHTM_FLASH_ADDR, SRCHTM_MAGIC, &value, sizeof(value), 0u) &&
-      value >= GPS_SEARCH_MIN_MIN * 60000u && value <= GPS_SEARCH_MAX_MIN * 60000u)
-    gpsSearchMaxMs = value;
+  GpsSearchSettings cfg;
+  if (!NvStore_Load(SRCHTM_FLASH_ADDR, SRCHTM_MAGIC, &cfg, sizeof(cfg), 0u)) {
+    cfg.extendMin = GPS_EXT_DEFAULT_MIN;
+    if (!NvStore_Load(SRCHTM_FLASH_ADDR, SRCHTM_MAGIC, &cfg.searchMs,
+                      sizeof(cfg.searchMs), 0u)) return;
+  }
+  if (cfg.searchMs >= GPS_SEARCH_MIN_MIN * GPS_STEP_MS &&
+      cfg.searchMs <= GPS_SEARCH_MAX_MIN * GPS_STEP_MS)
+    gpsSearchMaxMs = cfg.searchMs;
+  if (cfg.extendMin <= GPS_EXT_MAX_MIN) gpsExtendMin = cfg.extendMin;
 }
 
-/**
-  * @brief  Save GPS search max time to flash
-  */
-static void saveSearchTimeToFlash(uint32_t ms)
+static void saveGpsSearchSettings(uint32_t searchMs, uint32_t extendMin)
 {
-  nvSaveOrReset(SRCHTM_FLASH_ADDR, SRCHTM_MAGIC, &ms, sizeof(ms));
+  GpsSearchSettings cfg = { searchMs, extendMin };
+  nvSaveOrReset(SRCHTM_FLASH_ADDR, SRCHTM_MAGIC, &cfg, sizeof(cfg));
 }
+
 /**
  * @brief  ??Flash 读出一个以 '\0' 结尾的字符串
  */
@@ -755,7 +778,7 @@ static void loraTx(const char *msg, uint8_t withRx)
 
   /* debug=0：裁掉帧尾计数段（"...|计数|" → "...|"），省空口字节。
    * 计数仍在 tx_count 内部递增，仅不上空中帧；debug=1 保持原样 */
-  if (!debugEnabled) {
+  if (TX_COUNT_ENABLE && !debugEnabled) {
     size_t n;
     strncpy(frame, msg, sizeof(frame) - 1u);
     frame[sizeof(frame) - 1u] = '\0';
@@ -781,7 +804,8 @@ static void loraTx(const char *msg, uint8_t withRx)
   uint8_t txFail = 0u;
   if (len > LORA_TX_MAX - 3u)
     len = LORA_TX_MAX - 3u;
-  memcpy(txbuf, out, len + 1u);
+  memcpy(txbuf, out, len);
+  txbuf[len] = 0;
   crc = loraCrc16(txbuf, (uint16_t)(len + 1u));
   txbuf[len + 1u] = (uint8_t)(crc & 0xFFu);
   txbuf[len + 2u] = (uint8_t)(crc >> 8);
@@ -791,6 +815,7 @@ static void loraTx(const char *msg, uint8_t withRx)
   if (rf_single_tx_data(txbuf, (uint8_t)(len + 3u), &tx_time) != RF_OK)
     Safety_Reset(RESET_TX);
   while (rf_get_transmit_flag() == RADIO_FLAG_IDLE) {
+    gpsPumpRadio();
     if ((uint32_t)(HAL_GetTick() - start) >= TX_DONE_WAIT_MS) {
       txFail = 1u;
       break;
@@ -887,6 +912,12 @@ static void sendReadInfoMessage(void)
   char tx_msg[TX_LEN];
 
   /* out-of-range value (9+): clamp to 0 = report all 7 kinds, in order */
+  if (readInfoValue == 10u) {
+    char minutes[12];
+    snprintf(minutes, sizeof(minutes), "%lu", (unsigned long)gpsExtendMin);
+    sendComAckMessage("extendtime", minutes);
+    return;
+  }
   if (readInfoValue > 8u)
     readInfoValue = 0;
 
@@ -904,7 +935,7 @@ static void sendReadInfoMessage(void)
       wdg_feed();   /* 7 frames x (tx~1s + 2s gap) = ~17s total, must feed */
       sendReadInfoMessage();
       if (v < 7)
-        HAL_Delay(2000);
+        gpsRadioDelay(2000);
     }
     readInfoValue = 0;
     return;
@@ -1025,7 +1056,7 @@ static void sendReadInfoMessage(void)
   /* rxstat 连发第二条：errstat 帧（延迟 2 秒，与 reportPendingMessages 队列间隔一致） */
   if (rxStatBothNeeded) {
     rxStatBothNeeded = 0u;
-    HAL_Delay(2000u);
+    gpsRadioDelay(2000u);
     txCountNext();
 #if TX_COUNT_ENABLE
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|%lu|",
@@ -1064,105 +1095,55 @@ static void sendCenterMessage(void)
   loraTx(tx_msg, 0u);
 }
 
-/**
- * @brief  串口字节????紧凑可读格式（用于无定位时的上报帧第 4 段）
- * @param  bytes: 本轮搜星期间 GPS 串口收到的字节数
- * @param  buf:   输出缓冲（≥9 字节：最??"999.99M\0" = 8??
- * @retval 格式??1024 ??"NByte"??1M ??"X.XXK"；≥1M ??"X.XXM"
- * @note   两位小数用整数运算（×100/1024）实现，不引入浮点库??
- *         长度上限：uint32 最??4G ??"4095.99M" ??8 字符，buf 12 足够
- */
-static void fmtRxBytes(uint32_t bytes, char *buf, uint8_t len)
+/* GPS telemetry only. The C command's type-1 center echo stays unchanged. */
+static void fmtRxBytes(uint32_t bytes, char *buf, size_t len)
 {
   if (bytes < 1024u) {
-    snprintf(buf, len, "%lu字节", (unsigned long)bytes);
-  } else if (bytes < 1024u * 1024u) {
-    snprintf(buf, len, "%lu.%02luK",
-             (unsigned long)(bytes / 1024u),
-             (unsigned long)((bytes % 1024u) * 100u / 1024u));
+    snprintf(buf, len, "%luB", (unsigned long)bytes);
   } else {
-    snprintf(buf, len, "%lu.%02luM",
-             (unsigned long)(bytes / (1024u * 1024u)),
-             (unsigned long)((bytes % (1024u * 1024u)) * 100u / (1024u * 1024u)));
+    uint32_t unit = bytes < 1048576u ? 1024u : 1048576u;
+    snprintf(buf, len, "%lu.%02lu%c", (unsigned long)(bytes / unit),
+             (unsigned long)((bytes % unit) * 100u / unit), unit == 1024u ? 'K' : 'M');
   }
 }
 
-/**
- * @brief  发送当??GPS 实时定位坐标??
- * @param  hasFix: 1=有有效定位（发实测坐标）, 0=搜星失败（发 "0.0,0.0"??
- * @param  useGpsType: 0=MSG_TYPE_UP_GPS(5), 1=MSG_TYPE_GPS(1)
- * @note   两种帧类型的用法（云端按帧类??+ 上报时机区分??
- *           MSG_TYPE_UP_GPS(5) = 收到 upgps 指令后的跟踪上报，上报后不开接收窗口
- *           MSG_TYPE_GPS(1)    = GPS 工作时间段内的自动上报、以及搜星失败后??
- *                                重试上报，上报后开启最多5秒接收窗口。
- *         1 同时??C 指令的农场中心坐标回显使用，但那是另一条指令路??
- *         （收??C 才发一次），与本函数的实时坐标不冲??
- *         搜星失败时也必须发帧，第 3 段填 "0.0,0.0"??
- *         保证云端 split('|') 拿到的段数固定，可直接判定为"无坐??
- */
 static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
-                                   uint32_t searchSec, uint32_t rxBytes)
+                                   uint32_t searchSec, uint32_t rxBytes,
+                                   const char *status)
 {
-  char tx_msg[TX_LEN];
-  int      msgType = useGpsType ? MSG_TYPE_GPS : MSG_TYPE_UP_GPS;
-
-  txCountNext();   /* 每发一??LoRa 计数 +1（类??1/5 都算一帧） */
-
+  /* Worst case including count: 45 ASCII bytes for either layout.
+   * Keep the count last so debug=0 strips only that field. */
+  char tx_msg[LORA_TX_MAX - 2u];
+  char coord[32] = "0.0,0.0";
+  char bytes[12] = "";
+  char counter[12] = "";
+  int msgType = useGpsType ? MSG_TYPE_GPS : MSG_TYPE_UP_GPS;
+  txCountNext();
+#if TX_COUNT_ENABLE
+  snprintf(counter, sizeof(counter), "%lu|", (unsigned long)tx_count);
+#endif
   if (hasFix) {
-    char latBuf[16], lngBuf[16];
-    /* ????????????e-5 ??? 1e5 ????????? 1.1m ????????
-     * ????????????????????? 10km ??Χ?? -> ?????????????С????
-     * ?м????ж?"?軹?"??????????????????????????????
-     * ??Χ??????Σ?lat ??0.09??(~10km)??lng ??0.105??(31??γ?????? ~10km) */
     int32_t dlat = gpsFix.lat - centerLat1e5;
     int32_t dlng = gpsFix.lng - centerLng1e5;
-
-    if (centerValid &&
-        dlat <= 9000 && dlat >= -9000 && dlng <= 10500 && dlng >= -10500) {
-#if TX_COUNT_ENABLE
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%ld,%ld|%d|%lu|%lu|",
-               msgType, deviceName, (long)dlat, (long)dlng,
-               cachedBatteryPercent, (unsigned long)searchSec,
-               (unsigned long)tx_count);
-#else
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%ld,%ld|%d|%lu|",
-               msgType, deviceName, (long)dlat, (long)dlng,
-               cachedBatteryPercent, (unsigned long)searchSec);
-#endif
+    if (centerValid && dlat >= -9000 && dlat <= 9000 &&
+        dlng >= -10500 && dlng <= 10500) {
+      snprintf(coord, sizeof(coord), "%ld,%ld", (long)dlat, (long)dlng);
     } else {
-      /* С?????? 5 λ?????? ~1.1m??????????????? */
-      deg1e5ToStr(gpsFix.lat, latBuf);
-      deg1e5ToStr(gpsFix.lng, lngBuf);
-      /* ?ж?λ: ????|?豸??|lat,lng|????????[|????|] */
-#if TX_COUNT_ENABLE
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s,%s|%d|%lu|%lu|",
-               msgType, deviceName, latBuf, lngBuf,
-               cachedBatteryPercent, (unsigned long)searchSec,
-               (unsigned long)tx_count);
-#else
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s,%s|%d|%lu|",
-               msgType, deviceName, latBuf, lngBuf,
-               cachedBatteryPercent, (unsigned long)searchSec);
-#endif
+      char lat[16], lng[16];
+      deg1e5ToStr(gpsFix.lat, lat);
+      deg1e5ToStr(gpsFix.lng, lng);
+      snprintf(coord, sizeof(coord), "%s,%s", lat, lng);
     }
   } else {
-    char bytesBuf[12];
-
-    /* 无定?? 类型|设备名|0.0,0.0|串口字节数[|计数|]
-     * @note  ??4 ??本轮搜星期间 GPS 模块吐到 MCU 的字节数??
-     *        诊断"模块没输??(0 或极??还是"有输出但没定??(数值正????
-     *        格式化为紧凑可读形式: 1Byte / 0.32K / 34.22M（两位小数） */
-    fmtRxBytes(rxBytes, bytesBuf, sizeof(bytesBuf));
-#if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|0.0,0.0|%d|%s|%lu|",
-             msgType, deviceName, cachedBatteryPercent, bytesBuf,
-             (unsigned long)tx_count);
-#else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|0.0,0.0|%d|%s|",
-             msgType, deviceName, cachedBatteryPercent, bytesBuf);
-#endif
+    fmtRxBytes(rxBytes, bytes, sizeof(bytes));
   }
-
+  int n = snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s|%u|%s%s%lu|%s|%s",
+                   msgType, deviceName, coord, (unsigned)cachedBatteryPercent,
+                   bytes, hasFix ? "" : "|", (unsigned long)searchSec, status, counter);
+  if (n < 0 || (size_t)n >= sizeof(tx_msg)) {
+    printf("[GPS] invalid frame length %d\r\n", n);
+    return;
+  }
   loraTx(tx_msg, useGpsType);
   if (useGpsType) markPeriodicReport();
 }
@@ -1184,11 +1165,24 @@ static uint8_t gpsSearchAndReport(uint8_t useGpsType)
 
   /* 搜星：最??GPS_WAIT_MIN_MS(给中继留准备时间), 上限 GPS_WAIT_TIMEOUT_MS */
   t0 = HAL_GetTick();
+  gpsSearchStart = t0;
+  char status[GPS_STATUS_SIZE];
+  char reason = 0;
   hasFix = gpsWaitForFix(GPS_WAIT_MIN_MS, gpsSearchMaxMs);
+  if (!hasFix && !gpsContTotalMin && gpsPromising(&gpsSignal, HAL_GetTick())) {
+    gpsExtStart = HAL_GetTick();
+    gpsExtLimit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
+    if (gpsExtLimit) hasFix = gpsFinishExtension(0);
+    else if (gpsExtendMin && cachedBatteryPercent < 40u) reason = 'B';
+  }
   searchSec = (HAL_GetTick() - t0 + 999u) / 1000u;   /* 搜星耗时，秒（向上取整） */
 
   /* 无论是否定位成功都上报：失败时坐标段??"0.0,0.0"，参数段填串口字节数 */
-  sendGpsPositionMessage(hasFix, useGpsType, searchSec, gpsRxCount);
+  if (hasFix)
+    gpsSuccessStatus(status, gpsContTotalMin ? 'T' : 'U', gpsFix.sats);
+  else
+    gpsFailureStatus(status, &gpsSignal, HAL_GetTick(), gpsRxCount, gpsNoSignalStop ? 'N' : reason);
+  sendGpsPositionMessage(hasFix, useGpsType, searchSec, gpsRxCount, status);
 
   /* 打印状态恢复成本轮进来看之前的样子（默认回到静默） */
   gpsPrintEn = savedPrint;
@@ -1198,53 +1192,117 @@ static uint8_t gpsSearchAndReport(uint8_t useGpsType)
   return hasFix;
 }
 
-/* Automatic GPS search ends before the radio preparation deadline.
- * If less than the minimum search window remains, report no fix on schedule.
- * Successful presearch powers GPS off and keeps the result for its TX slot. */
+/* Keep draining the UART during TX, RX and delayed command replies. */
+static void gpsPumpRadio(void)
+{
+  if (gpsExtLimit && gpsPowerState && !gpsLatched) {
+    if (HAL_GetTick() - gpsExtStart >= gpsExtLimit) {
+      gpsPowerOff();
+      return;
+    }
+    gpsTask();
+    if (gpsLatched) gpsPowerOff(); /* lat/lng remain available until the report */
+  }
+}
+
+static void gpsRadioDelay(uint32_t ms)
+{
+  while (ms && gpsExtLimit && gpsPowerState) {
+    uint32_t part = ms > 50u ? 50u : ms;
+    gpsPumpRadio();
+    wdg_feed();
+    HAL_Delay(part);
+    ms -= part;
+  }
+  if (ms) HAL_Delay(ms);
+}
+
+/* Budget starts at the end of normal search. Radio preparation, TX and RX
+ * count toward it. Do not move the next periodic slot for a supplemental fix. */
+static uint8_t gpsFinishExtension(uint8_t periodic)
+{
+  uint32_t limit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
+  uint32_t nextCheck = GPS_STEP_MS;
+  uint32_t lastLog = gpsExtStart;
+  if (limit > gpsExtLimit) limit = gpsExtLimit;
+  Safety_Begin(STAGE_GPS, limit + 3000u);
+  while (!gpsLatched && gpsPowerState) {
+    uint32_t now = HAL_GetTick();
+    uint32_t elapsed = now - gpsExtStart;
+    if (elapsed >= limit) break;
+    if (periodic && nextTxTimestamp <= getCurrentTimestamp() + 10u) break;
+    gpsPumpRadio();
+    if (gpsLatched) break;
+    if (gpsSignal.empty && HAL_GetTick() - gpsSignal.emptySince >= GPS_LOST_MS) {
+      gpsNoSignalStop = 1;
+      printf("[GPS] extension stopped: no signal for 30s\r\n");
+      break;
+    }
+    if (now - lastLog >= GPS_SAMPLE_MS) {
+      gpsPrintSearchStatus(now - gpsSearchStart);
+      lastLog = now;
+    }
+    if (elapsed >= nextCheck) {
+      if (!gpsPromising(&gpsSignal, HAL_GetTick())) break;
+      nextCheck += GPS_STEP_MS;
+      printf("[GPS] signal still promising, extend another 60s\r\n");
+    }
+    wdg_feed();
+    HAL_Delay(50);
+  }
+  if (gpsPowerState) gpsPowerOff();
+  gpsExtLimit = 0;
+  Safety_Begin(STAGE_MAIN, 15000u);
+  printf("[GPS] extension fix=%u extra=%lums\r\n", gpsLatched,
+      (unsigned long)(HAL_GetTick() - gpsExtStart));
+  return gpsLatched;
+}
+
 static void gpsPreSearch(void)
 {
-  uint32_t nowTs    = getCurrentTimestamp();
-  uint32_t deadline = (nextTxTimestamp > RADIO_WAKE_LEAD_SEC) ?
-                      nextTxTimestamp - RADIO_WAKE_LEAD_SEC : nowTs;
-  uint32_t availMs  = (deadline > nowTs) ? ((deadline - nowTs) * 1000u) : 0u;
-  uint32_t maxMs, minMs, t0;
-  uint8_t  hasFix, savedPrint;
-
   if (!gpsBatteryOk()) return;
+  uint32_t now = getCurrentTimestamp();
+  gpsPreSearched = 1;
+  gpsPreFixOk = gpsLatched = 0;
+  gpsPreSec = gpsPreBytes = gpsExtLimit = 0;
+  gpsFailureStatus(gpsPreStatus, NULL, 0, 0, 'S');
+  if (nextTxTimestamp <= now + RADIO_WAKE_LEAD_SEC +
+      (GPS_WAIT_MIN_MS + GPS_PWR_ON_DELAY_MS - 1u) / 1000u) return;
 
-  gpsPreSearched = 1;      /* 无论搜不搜，都标记本轮预搜已处理 */
-  gpsPreFixOk    = 0;
-  gpsPreSec      = 0;
-  gpsPreBytes    = 0;
-
-  if (availMs < GPS_WAIT_MIN_MS) {
-    printf("[GPS] 预搜窗口过短(%lums<%lums)，本轮不搜\r\n",
-           (unsigned long)availMs, (unsigned long)GPS_WAIT_MIN_MS);
+  uint8_t saved = gpsPrintEn;
+  gpsPrintEn = 1;
+  gpsRxCount = 0;
+  gpsPowerOn();
+  gpsSearchStart = HAL_GetTick();
+  uint32_t deadline = nextTxTimestamp - RADIO_WAKE_LEAD_SEC;
+  now = getCurrentTimestamp();
+  uint32_t available = deadline > now ? (deadline - now) * 1000u : 0;
+  uint32_t limit = available < gpsSearchMaxMs ? available : gpsSearchMaxMs;
+  if (limit < GPS_WAIT_MIN_MS) {
+    gpsPowerOff();
+    gpsPrintEn = saved;
     return;
   }
-
-  maxMs = (availMs > gpsSearchMaxMs) ? gpsSearchMaxMs : availMs;
-  minMs = (maxMs > GPS_WAIT_MIN_MS) ? GPS_WAIT_MIN_MS : maxMs;
-
-  printf("[GPS] 预搜 %lus(上限 %lus)\r\n",
-         (unsigned long)(availMs / 1000u), (unsigned long)(maxMs / 1000u));
-
-  savedPrint = gpsPrintEn;
-  gpsPrintEn = 1;          /* 搜星期间打开 GPS 打印 */
-  gpsRxCount = 0;
-
-  gpsPowerOn();
-  t0 = HAL_GetTick();
-  hasFix = gpsWaitForFix(minMs, maxMs);
-  gpsPreSec   = (HAL_GetTick() - t0 + 999u) / 1000u;
+  gpsPreFixOk = gpsWaitForFix(GPS_WAIT_MIN_MS, limit);
+  gpsPreSec = (HAL_GetTick() - gpsSearchStart + 999u) / 1000u;
   gpsPreBytes = gpsRxCount;
-  gpsPowerOff();           /* 搜完立即断电，等上报点时再发??*/
-
-  gpsPrintEn = savedPrint;
-  gpsPreFixOk = hasFix;
-  printf("[GPS] 预搜完成: %s，%lus，收%luB\r\n",
-         hasFix ? "(已定?? 到点直接上报缓存坐标)" : "(未定?? 到点上报 0.0,0.0)",
-         (unsigned long)gpsPreSec, (unsigned long)gpsPreBytes);
+  gpsPrintEn = saved;
+  if (!gpsPreFixOk && gpsPromising(&gpsSignal, HAL_GetTick())) {
+    gpsExtStart = HAL_GetTick();
+    gpsExtLimit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
+  }
+  if (gpsPreFixOk) {
+    gpsSuccessStatus(gpsPreStatus, 'A', gpsFix.sats);
+  } else {
+    char reason = gpsNoSignalStop ? 'N' : 0;
+    if (gpsExtLimit) reason = 'E';
+    else if (gpsExtendMin && cachedBatteryPercent < 40u && gpsPromising(&gpsSignal, HAL_GetTick()))
+      reason = 'B';
+    gpsFailureStatus(gpsPreStatus, &gpsSignal, HAL_GetTick(), gpsPreBytes, reason);
+  }
+  if (!gpsExtLimit) gpsPowerOff();
+  printf("[GPS] pre fix=%u sec=%lu extend_max=%lus\r\n", gpsPreFixOk,
+      (unsigned long)gpsPreSec, (unsigned long)(gpsExtLimit / 1000u));
 }
 
 /**
@@ -2249,12 +2307,17 @@ static uint8_t nmeaField(const char *line, uint8_t n, char *dst, uint8_t dstLen)
  */
 static void parseNmeaLine(char *line)
 {
+  if (strlen(line) < 10u || line[6] != ',' || !gpsChecksum(line)) return;
+  if (!strncmp(line + 3, "GSV", 3) || !strncmp(line + 3, "GSA", 3)) {
+    gpsObserve(&gpsSignal, line, HAL_GetTick());
+    return;
+  }
   /* @note 不再打印 NMEA 原始语句：搜星期间的观察改由 gpsPrintSearchStatus()
    *       每秒输出一行状态（坐标/年份/可靠??卫星??已搜时长/时间??*/
 
   /* ---- GGA: 时间、定位质量、经纬度、海拔、卫星数 ---- */
   if (!strncmp(line, "$GPGGA", 6) || !strncmp(line, "$GNGGA", 6) ||
-      !strncmp(line, "$GBGGA", 6)) {
+      !strncmp(line, "$GBGGA", 6) || !strncmp(line, "$BDGGA", 6)) {
     char utc[12], lat[16], latDir[4], lng[16], lngDir[4];
     char qual[4], sats[4];
 
@@ -2267,11 +2330,12 @@ static void parseNmeaLine(char *line)
     nmeaField(line, 7, sats, sizeof(sats));
 
     /* qual: 0=无效, 1=单点定位, 2=差分, 4=RTK固定, 5=RTK浮点 */
-    if (atoi(qual) > 0 && lat[0] != '\0' && lng[0] != '\0') {
+    gpsFix.sats = (uint8_t)atoi(sats);
+    if (qual[0] && !qual[1] && strchr("1245", qual[0]) &&
+        gpsCoordinate(lat, latDir, 0) && gpsCoordinate(lng, lngDir, 1)) {
       gpsFix.lat   = nmeaToDeg(lat, latDir[0]);
       gpsFix.lng   = nmeaToDeg(lng, lngDir[0]);
-      gpsFix.sats  = (uint8_t)atoi(sats);
-      gpsFixValid  = 1;
+      gpsFixValid = (gpsFix.lat != 0 || gpsFix.lng != 0);
       gpsFixTick   = HAL_GetTick();   /* 刷新定位时间戳，供新鲜度判断 */
       (void)utc;                      /* 时间统一??RMC 的，这里不用 */
     } else {
@@ -2347,6 +2411,11 @@ static void gpsTask(void)
         gpsLine[gpsLineLen] = '\0';
         parseNmeaLine(gpsLine);
         gpsLineLen = 0;
+        if (gpsExtLimit && gpsFixValid) {
+          gpsLatchedSec = (gpsFixTick - gpsSearchStart + 999u) / 1000u;
+          gpsLatched = 1;
+          break;
+        }
       }
     } else if (b != '\r') {
       if (gpsLineLen < GPS_LINE_LEN - 1)
@@ -2362,6 +2431,7 @@ static void gpsTask(void)
   /* 卫星授时兜底：本机还没对时且 GPS 给出可信日期 ??用一次卫星时??
    * （能走到这里必然处于搜星窗口，授时天然只发生在搜星过程中??*/
   gpsTrySyncFromSat();
+  gpsSample(&gpsSignal, HAL_GetTick());
 }
 
 /**
@@ -2452,6 +2522,10 @@ static void gpsTrySyncFromSat(void)
  */
 static void gpsPrintSearchStatus(uint32_t elapsedMs)
 {
+  Sky sky;
+  int valid = gpsSky(&gpsSignal, HAL_GetTick(), &sky);
+  printf("[SKY] GSV=%d view=%u track=%u cn25=%u best=%u GSA=%u\r\n",
+      valid, sky.visible, sky.tracked, sky.strong, sky.best, gpsSignal.gsaMode);
   char rtcBuf[24], latBuf[16], lngBuf[16];
   formatTimestamp(getCurrentTimestamp(), rtcBuf, sizeof(rtcBuf));
   deg1e5ToStr(gpsFix.lat, latBuf);
@@ -2464,6 +2538,7 @@ static void gpsPrintSearchStatus(uint32_t elapsedMs)
 static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs)
 {
   if (!gpsBatteryOk()) return 0u;
+  gpsNoSignalStop = 0;
   uint32_t startTick  = HAL_GetTick();
   Safety_Begin(STAGE_GPS, timeoutMs + 3000u);
   uint32_t elapsed;
@@ -2494,6 +2569,14 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs)
       return 1;
     }
 
+    if (!gpsContTotalMin && gpsSignal.empty &&
+        HAL_GetTick() - gpsSignal.emptySince >= GPS_EMPTY_MS) {
+      gpsNoSignalStop = 1;
+      printf("[GPS] no tracked satellite for 120s, stop early\r\n");
+      return 0;
+    }
+    if (gpsPreSearched &&
+        getCurrentTimestamp() + RADIO_WAKE_LEAD_SEC >= nextTxTimestamp) break;
     if (elapsed >= timeoutMs)
       break;
 
@@ -2730,7 +2813,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               printf("[CMD] upgps: 连续%d分钟，每轮>=%us\r\n",
                      mins, (unsigned int)GPS_CONT_INTERVAL_SEC);
             else
-              printf("[CMD] upgps: 单次(0，上限%lus)\r\n",
+              printf("[CMD] upgps: 单次(0，常规%lus)\r\n",
                      (unsigned long)(gpsSearchMaxMs / 1000u));
 
             /* debug=1：收到即回 8|dev|upgps|N|计数|，不必等搜完星的类型5 */
@@ -2927,6 +3010,31 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
             Safety_Reset(RESET_REMOTE);
           }
         }
+        /* 9|device|extendtime|minutes, optional trailing delimiter. */
+        else if (strcmp(fields[2], "extendtime") == 0 && field_count >= 4) {
+          if (cmdIsForMe(fields)) {
+            uint32_t minutes;
+            if ((field_count != 4 && !(field_count == 5 && !fields[4][0])) ||
+                !gpsParseExtension(fields[3], &minutes)) {
+              printf("[CMD] extendtime: expected 0..%u minutes\r\n", GPS_EXT_MAX_MIN);
+              break;
+            }
+            saveGpsSearchSettings(gpsSearchMaxMs, minutes);
+            gpsExtendMin = minutes;
+            /* Apply to a running search without resetting its elapsed time.
+             * A completed fix remains eligible for its single supplemental TX. */
+            if (gpsExtLimit && gpsPowerState && !gpsLatched) {
+              gpsExtLimit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
+              if (!gpsExtLimit) gpsPowerOff();
+            }
+            printf("[CMD] extendtime=%lu min\r\n", (unsigned long)minutes);
+            if (debugEnabled) {
+              snprintf(comAckCmd, sizeof(comAckCmd), "extendtime");
+              snprintf(comAckVal, sizeof(comAckVal), "%lu", (unsigned long)minutes);
+              comAckNeedReport = 1;
+            }
+          }
+        }
         /* searchtime: 9|dev|searchtime|N - GPS search max N minutes (1~10),
          * saved to flash, applied immediately (presearch/tracking follow it) */
         else if (strcmp(fields[2], "searchtime") == 0 && field_count >= 4) {
@@ -2935,8 +3043,8 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
 
             if (newMin >= GPS_SEARCH_MIN_MIN && newMin <= GPS_SEARCH_MAX_MIN) {
               gpsSearchMaxMs = (uint32_t)newMin * 60000UL;
-              saveSearchTimeToFlash(gpsSearchMaxMs);
-              printf("[CMD] 最大搜星时间: %d分钟\r\n", newMin);
+              saveGpsSearchSettings(gpsSearchMaxMs, gpsExtendMin);
+              printf("[CMD] 常规搜星时间: %d分钟\r\n", newMin);
               if (debugEnabled) {
                 snprintf(comAckCmd, sizeof(comAckCmd), "searchtime");
                 snprintf(comAckVal, sizeof(comAckVal), "%u", newMin);
@@ -2988,10 +3096,11 @@ static void openRxWindow5000(void)
     }
     armed = 0u;
     if (!windowPrintOff)
-      printf("[RX] 开5秒接收窗(第%lu轮)\r\n", (unsigned long)bootTxRounds);
+      printf("[RX] 开%lu毫秒接收窗(第%lu轮)\r\n", (unsigned long)RX_WINDOW_MS, (unsigned long)bootTxRounds);
 
     /* wait done/timeout/err; SW guard: reset self-heal if chip IRQ lost */
     while (rf_get_recv_flag() == RADIO_FLAG_IDLE) {
+      gpsPumpRadio();
       wdg_feed();
       if (HAL_GetTick() - rxStart > RX_IRQ_GUARD_MS) {
         Safety_Reset(RESET_RX);
@@ -3119,7 +3228,7 @@ static void reportPendingMessages(void)
   /* Both periodic paths call here only after their RX window has ended. */
   uint32_t delayMs = 5000u; /* 首条回帧延后5秒（加空口约1秒 → 收到指令约6秒后）；后续队列间隔2秒 */
   if (txTimeoutNeedReport) {
-    HAL_Delay(delayMs);
+    gpsRadioDelay(delayMs);
     delayMs = 2000u;  /* 后续队列间隔 2 秒 */
     sendTxTimeoutWarning();
   }
@@ -3127,14 +3236,14 @@ static void reportPendingMessages(void)
   /* 配置需要上报时，延??1 秒发送配置消息（开机首次或收到配置更新指令??*/
   /* reboot report: 8|dev|RST|rst:CAUSE|cnt| (once per boot) */
   if (bootRstPending) {
-    HAL_Delay(delayMs);
+    gpsRadioDelay(delayMs);
     delayMs = 2000u;  /* 后续队列间隔 2 秒 */
     sendResetInfoMessage();
     bootRstPending = 0;
   }
 
   if (configNeedReport) {
-    HAL_Delay(delayMs);
+    gpsRadioDelay(delayMs);
     delayMs = 2000u;  /* 后续队列间隔 2 秒 */
     sendConfigMessage();
     configNeedReport = 0;  /* 标记已上??*/
@@ -3142,7 +3251,7 @@ static void reportPendingMessages(void)
 
   /* 收到 readinfo 指令后，延迟 1 秒上报设备信??8|deviceName|台数|功率|保留| */
   if (readInfoNeedReport) {
-    HAL_Delay(delayMs);
+    gpsRadioDelay(delayMs);
     delayMs = 2000u;  /* 后续队列间隔 2 秒 */
     sendReadInfoMessage();
     readInfoNeedReport = 0;  /* 标记已上??*/
@@ -3150,7 +3259,7 @@ static void reportPendingMessages(void)
 
   /* 收到 C 指令后，延迟 1 秒上报农场中心坐??1|deviceName|lat,lng| */
   if (centerNeedReport) {
-    HAL_Delay(delayMs);
+    gpsRadioDelay(delayMs);
     delayMs = 2000u;  /* 后续队列间隔 2 秒 */
     sendCenterMessage();
     centerNeedReport = 0;  /* 标记已上??*/
@@ -3158,7 +3267,7 @@ static void reportPendingMessages(void)
 
   /* debug=1 时无回帧指令的确认帧 8|dev|指令名|val|计数| */
   if (comAckNeedReport) {
-    HAL_Delay(delayMs);
+    gpsRadioDelay(delayMs);
     sendComAckMessage(comAckCmd, comAckVal);
     comAckNeedReport = 0;
   }
@@ -3168,163 +3277,95 @@ static void OnMaster(void)
 {
   char tx_msg[TX_LEN];
   uint32_t today_sec = getTodaySecond();
+  uint8_t gpsSlot = nextTxTimestamp ? isInGpsWorkWindowAt(nextTxTimestamp) : isInGpsWorkWindow();
   cachedBatteryPercent = GetBatteryPercent();
-
-  /* 上轮失败的重试只??工作时间段内"继续：已离开工作时间段就放弃重试??
-   * 否则会出??跳过定时帧、又不搜??的空转轮次，设备整轮什么都不上??
-   * @note 未对??timeSynced=0)时两个时段判断都恒为 0，此??*不能**放弃重试??
-   *       否则一开机没对时就会把重试标记清掉，永远拿不到坐标??
-   *       未对时一律继续重试，等到对上时间后再按时段判??*/
-
-  /* 下列两种情况不发定时??MSG_TYPE_TIME，把这一轮让??GPS??
-   *   1) 上轮无坐标要重试(gpsNeedRetry)
-   *   2) 当前??GPS 工作时间段内
-   *      —??本轮改由末尾??MSG_TYPE_GPS 上报，并在它上报后开接收窗口??
-   *         对时与接收下发指令都在那个窗口完成（故本处不再开窗口??
-   * @note 本轮已收??upgps 指令(gpsWaitReport=1)时不跳过：末尾走的是 UP_GPS
-   *       老逻辑（上报后不开窗口），必须靠定时后这个窗口收指??对时 */
-  uint8_t skipTimeFrame = (gpsBatteryOk() && isInGpsWorkWindow()) ? 1U : 0U;
-
-  if (skipTimeFrame) {
-    /* GPS work window: the MSG_TYPE_GPS at the end replaces the time frame */
+  if (gpsSlot) {
+    /* The scheduled type 1 is mandatory even when battery protection,
+     * a short wake interval or no signal prevented a usable presearch. */
+    gpsPumpRadio();
+    if (gpsLatched) {
+      gpsPreFixOk = 1;
+      gpsPreSec = gpsLatchedSec;
+      gpsSuccessStatus(gpsPreStatus, 'A', gpsFix.sats);
+      gpsExtLimit = 0;
+    }
+    /* Use the stored snapshot after early shutdown/deep sleep. Refresh only
+     * a live extension; never reuse a previous round's sky for skipped GPS. */
+    if (!gpsPreSearched) {
+      gpsFailureStatus(gpsPreStatus, NULL, 0, 0, gpsBatteryOk() ? 'S' : 'B');
+    } else if (gpsExtLimit && !gpsPreFixOk) {
+      uint32_t now = HAL_GetTick();
+      gpsPreSec = (now - gpsSearchStart + 999u) / 1000u;
+      gpsPreBytes = gpsRxCount;
+      gpsFailureStatus(gpsPreStatus, &gpsSignal, now, gpsPreBytes,
+                       gpsBudget(cachedBatteryPercent, gpsExtendMin) ? 'E' : 'B');
+    }
+    if (!gpsBatteryOk() || !gpsBudget(cachedBatteryPercent, gpsExtendMin)) {
+      gpsExtLimit = 0;
+      if (gpsPowerState) gpsPowerOff();
+    }
+    if (gpsExtLimit) {
+      uint32_t allowed = gpsBudget(cachedBatteryPercent, gpsExtendMin);
+      if (allowed < gpsExtLimit) gpsExtLimit = allowed;
+    }
+    sendGpsPositionMessage(gpsPreSearched && gpsPreFixOk, 1u, gpsPreSec, gpsPreBytes, gpsPreStatus);
   } else {
-    /* 组包??|v0-0|当天秒数|电量[|计数]
-     * 周期上报固定发时间帧，不管有没有定位 —??定位??UPGPS 流程单独触发上报 */
-    txCountNext();   /* 每发一??LoRa 计数 +1 */
+    if (gpsPowerState) gpsPowerOff();
+    gpsExtLimit = 0;
+    txCountNext();
 #if TX_COUNT_ENABLE
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|%lu|",
-             MSG_TYPE_TIME, deviceName,
-             (unsigned long)today_sec, cachedBatteryPercent, (unsigned long)tx_count);
+             MSG_TYPE_TIME, deviceName, (unsigned long)today_sec, cachedBatteryPercent,
+             (unsigned long)tx_count);
 #else
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|",
-             MSG_TYPE_TIME, deviceName,
-             (unsigned long)today_sec, cachedBatteryPercent);
+             MSG_TYPE_TIME, deviceName, (unsigned long)today_sec, cachedBatteryPercent);
 #endif
-
     loraTx(tx_msg, 1u);
     markPeriodicReport();
   }
-
-  /* ---- 5 秒接收窗口（single 模式，最多只收一条） ----
-   * 只在本轮发了定时帧时在这里开；跳过定时帧的轮次改为在末尾 MSG_TYPE_GPS
-   * 上报之后再开（见下面 GPS 块），避免没发帧还白等5秒。 */
-  if (!skipTimeFrame)
-    openRxWindow5000();
-
-  /* 窗口里收到的 A/C 等设置指令，本轮就回??*/
+  gpsPreSearched = gpsPreFixOk = 0;
+  gpsPreStatus[0] = 0;
+  gpsPreSec = gpsPreBytes = 0;
+  openRxWindow5000();
   reportPendingMessages();
 
-  /* ---- GPS 上报流程 ----
-   * 规则（GPS 工作时间段一定落在工作时间段之内??
-   *   (1) upgps 指令(gpsWaitReport) —??任何时间收到都立刻搜星，
-   *       ??MSG_TYPE_UP_GPS(5) 上报，上报后**不开**接收窗口
-   *   (2) 上轮 MSG_TYPE_UP_GPS 没拿到正确坐??gpsNeedRetry) ??
-   *       之后每个上报点都??MSG_TYPE_GPS(1) 重试并开接收窗口??
-   *       直到拿到正确坐标为止
-   *       （仅 GPS 工作时段内重试，离开 GPS 时段即放弃，??OnMaster 开头）
-   *   (3) GPS 工作时间??config ??3 ?? ??—??正常??MSG_TYPE_GPS(1) 上报
-   *       并开接收窗口；已有新鲜坐标就直接发缓存坐标，没有坐标才临时搜??
-   * 放在 calcNextTxTime() 之前 —??等待可能耗时几十秒，
-   * 之后必须重新计算下次上报时间，不能用本轮算出的旧值??*/
-  {
-    uint8_t inGpsWin = isInGpsWorkWindow();
-
-    if (!gpsBatteryOk()) {
-      printf("[GPS] 电量低(%d%%)，跳过搜星\r\n", (int)cachedBatteryPercent);
-      gpsWaitReport = 0u;
-      gpsContTotalMin = 0u;
-      gpsPreSearched = 0u;
-      gpsPreFixOk = 0u;
+  if (!gpsBatteryOk()) {
+    gpsWaitReport = gpsContTotalMin = 0;
+    gpsExtLimit = 0;
+    if (gpsPowerState) gpsPowerOff();
+  }
+  if (gpsWaitReport && (!gpsExtLimit || gpsContTotalMin)) {
+    /* Explicit tracking takes over any ongoing acquisition without cycling power. */
+    gpsWaitReport = 0;
+    gpsExtLimit = 0;
+    if (!gpsPowerState) gpsPowerOn();
+    if (gpsContTotalMin) {
+      gpsRunContinuous(gpsContTotalMin, 0u);
+      linkLastRtc = rtc_read_counter();
+      gpsContTotalMin = 0;
+    } else {
+      gpsSearchAndReport(0u);
     }
-    if (gpsBatteryOk() && (gpsWaitReport || inGpsWin)) {
-      uint8_t firstCmd = gpsWaitReport;        /* upgps 指令触发的第一??*/
-      uint8_t useType1 = firstCmd ? 0U : 1U;   /* 0=UP_GPS(5), 1=GPS(1) */
-
-      gpsWaitReport = 0;  /* 先清零，避免异常路径残留导致每轮都在这儿??*/
-
-
-
-      /* 类型5(upgps) 不受时间约束：一律现场搜星，搜完再发（时间可后移）??
-       * 万一有残留的预搜标志（例如上一轮被指令打断），在这里清掉，避免误用 */
-      if (firstCmd && gpsPreSearched) {
-        gpsPreSearched = 0;
-        gpsPreFixOk    = 0;
-      }
-
-      if (gpsPreSearched) {
-        /* 【提前搜星】本轮在唤醒时已预先搜完（搜????窗口不足被跳过）??
-         * 直接取结果上报，绝不再现场搜??—??上报时间点因此不会后移??
-         * 预搜成功??GPS 已断电，坐标暂存??gpsFix 里（gpsPowerOff 不清坐标??*/
-        uint8_t preOk = gpsPreFixOk;
-
-        /* 中文值不要写进三元表达式：ARMCC5 ??GBK 解析会吞掉引??*/
-        if (preOk)
-          printf("[GPS] 预搜: 已定位(%lus)\r\n", (unsigned long)gpsPreSec);
-        else
-          printf("[GPS] 预搜: 未定位(%lus)\r\n", (unsigned long)gpsPreSec);
-
-        sendGpsPositionMessage(preOk, useType1, gpsPreSec, gpsPreBytes);
-
-        gpsPreSearched = 0;
-        gpsPreFixOk    = 0;
-        gpsPowerOff();   /* 确保断电（预搜里已断电，重复调用安全??*/
-      } else {
-
-        /* 兜底路径（未走预搜，如运行中被现场触发）??
-         * 这一轮要??GPS：PB15 置低上电，用完立刻置高断??
-         * @note 一律重新搜星，不发缓存坐标??
-         *       缓存里的坐标可能是很久之前某一轮拿到的，不能代表当前位置，
-         *       所以即??gpsFixFresh() 为真也要重新搜一遍再上报 */
-        gpsPowerOn();
-
-        /* GPS 打印的开关与恢复??gpsSearchAndReport() 内部逐轮处理 */
-        if (gpsContTotalMin > 0) {
-          /* 连续定位模式（upgps|N 跟踪）：时长内不休眠??
-           * ??GPS_CONT_INTERVAL_SEC 秒上报一次坐标；
-           * 无坐标时跟踪期限自动保底延长??60 分钟（定位成功导向）??
-           * 跟踪结束：成????恢复定时上报；失????只保??*一??*
-           * 类型 1 重试机会（下轮对时点搜星上报一次），这次仍无坐??
-           * 就彻底清零不再延??—??60 分钟+1 次重试都失败说明环境
-           * 真无信号，无限延续只是每轮白??4 分钟搜星??*/
-          (void)gpsRunContinuous(gpsContTotalMin, useType1);
-
-          linkLastRtc = rtc_read_counter();
-          gpsContTotalMin = 0;
-          printf("[GPS] 跟踪结束\r\n");
-        } else {
-          /* 单次搜星上报（参数为 0 ??upgps 指令，或失败后的自动重试??*/
-          (void)gpsSearchAndReport(useType1);   /* one search, one report - done either way */
-        }
-
-        /* GPS 用完：PB15 置高断电
-         * （连续定位模式是整段结束才断电，避免反复上电/断电??*/
-        gpsPowerOff();
-      }
-
-      /* MSG_TYPE_GPS(1) 上报后开接收窗口（对??+ 收下发指令）??
-       * MSG_TYPE_UP_GPS(5) 的首次跟踪上报不开窗口，保持老逻辑 */
-      if (useType1) {
-        openRxWindow5000();
-
-        /* 这个窗口里收到的指令照常处理：upgps ????gpsWaitReport 下一轮执行；
-         * A/C 等设????本轮立即回包，不等下一??*/
-        reportPendingMessages();
-      }
-
-      /* 注意：分支提示不要写??one-liner 三元 + 中文值，
-       * 中文紧贴闭合引号会被 ARMCC5 ??GBK 吞掉那个引号（missing closing quote），
-       * 故改??if/else + ??\r\n 收尾（与文件其它 printf 风格一致） */
-
-    }
+    if (gpsPowerState) gpsPowerOff();
   }
 
-  /* 开机前 5 轮快速上报：本轮已上报完成，消耗一次配??
-   * （先递减再算下次时间：轮1~?? 都是 5 分钟，轮6 起恢复配置周期） */
   if (fastStartRounds > 0)
     fastStartRounds--;
 
   /* 计算下次上报时间（配置更新后间隔可能变化??*/
   calcNextTxTime();
+  if (gpsExtLimit) {
+    /* An upgps|0 received in this window shares the scheduled acquisition. */
+    gpsWaitReport = 0;
+    if (gpsFinishExtension(1u) && nextTxTimestamp > getCurrentTimestamp() + 8u) {
+      HAL_Delay(200u + (HAL_GetUIDw0() ^ HAL_GetTick() ^ HAL_GetUIDw2()) % 801u);
+      char status[GPS_STATUS_SIZE];
+      gpsSuccessStatus(status, 'R', gpsFix.sats);
+      sendGpsPositionMessage(1u, 0u, gpsLatchedSec, gpsRxCount, status);
+    }
+  }
+  gpsLatched = 0;
 
   /* 判断是否需要进入深度休??*/
   {
@@ -3496,14 +3537,14 @@ if (doPreSearch)
           uint32_t now2 = getCurrentTimestamp();
           uint32_t wake2 = (nextTxTimestamp > RADIO_WAKE_LEAD_SEC) ?
                            nextTxTimestamp - RADIO_WAKE_LEAD_SEC : now2;
-          if (wake2 > now2 + RADIO_WAKE_LEAD_SEC) {
+          if (!gpsExtLimit && wake2 > now2 + RADIO_WAKE_LEAD_SEC) {
             /* Also wait asleep if battery/window checks skipped the GPS search. */
             printf("[SCHED] %lus后进入发送准备\r\n", (unsigned long)(wake2 - now2));
             enterStopUntil(wake2);
             SystemClock_Config(); /* STOP returns on HSI; restore UART/SPI clocks. */
           }
         }
-        /* Prepare radio only after GPS is off and the TX preparation time is due. */
+        /* A promising search stays powered during radio preparation. */
         loraInitFirstTime();
       } else if (!gpsContTotalMin) {
         /* Idle radio is asleep; keep the MCU in STOP until preparation time. */
@@ -3515,7 +3556,7 @@ if (doPreSearch)
 
     /* GPS: 取出环形缓冲里的 NMEA 语句并打??解析 */
     wdg_feed();   /* main loop spin (continuous-tracking idle) keeps dog happy */
-    gpsTask();
+    if (gpsExtLimit) gpsPumpRadio(); else gpsTask();
 
     HAL_Delay(100);
 
@@ -3922,6 +3963,14 @@ static void gpsUartOff(void)
   LowPower_GpsPinsOff();
 }
 
+static void gpsResetSession(void)
+{
+  memset(&gpsSignal, 0, sizeof(gpsSignal));
+  memset(&gpsFix, 0, sizeof(gpsFix));
+  gpsFixValid = gpsLatched = 0;
+  gpsExtLimit = 0;
+}
+
 static void gpsPowerOn(void)
 {
   if (!gpsBatteryOk()) return;
@@ -3938,6 +3987,7 @@ static void gpsPowerOn(void)
    *   - 模块此前??Standby(PB1=低保??：拉高即完成唤醒（热启动 ~2 秒） */
   HAL_GPIO_WritePin(GNSS_WAKE_GPIO_Port, GNSS_WAKE_Pin, GPIO_PIN_SET); /* ??= Full on */
   HAL_GPIO_WritePin(GPS_PWR_GPIO_Port, GPS_PWR_Pin, GPIO_PIN_RESET);   /* ??= 上电 */
+  gpsResetSession();
   gpsPowerState = 1;
   MX_USART3_UART_Init(); /* Arm RX before the module starts NMEA output. */
   HAL_Delay(GPS_PWR_ON_DELAY_MS);

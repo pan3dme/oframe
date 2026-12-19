@@ -2,7 +2,8 @@
  * No flashing/debugger actions. */
 const fs=require('fs'),path=require('path'),cp=require('child_process'),crypto=require('crypto');
 const root=path.resolve(__dirname,'..'), mdk=path.join(root,'MDK-ARM');
-const out=path.join(mdk,'watchdog_build');fs.mkdirSync(out,{recursive:true});
+const gpsTest=process.argv.includes('--gps-test');
+const out=path.join(mdk,gpsTest?'gps_test_build':'watchdog_build');fs.mkdirSync(out,{recursive:true});
 const project=fs.readFileSync(path.join(mdk,'STM32_ONLY_SEND.uvprojx'),'utf8');
 const ac6=/<uAC6>1<\/uAC6>/.test(project);
 const bin=ac6 ? (process.env.ARMCLANG_BIN || 'D:/Keil_v5/ARM/ARMCLANG/bin') :
@@ -21,7 +22,7 @@ function run(exe,args){
 for(const file of paths){
   const obj=path.join(out,path.basename(file).replace(/\.[^.]+$/,'.o'));objects.push(obj);
   if(file.endsWith('.s'))run('armasm',['--cpu','Cortex-M3','--apcs=interwork','--pd','__MICROLIB SETA 1','-g','-o',obj,file]);
-  else if(ac6) run('armclang',['--target=arm-arm-none-eabi','-mcpu=cortex-m3','-mthumb','-c','-std=c99','-Oz','-g','-ffunction-sections','-fdata-sections','-funsigned-char','-fshort-enums','-fshort-wchar','-Wno-invalid-source-encoding','-D__MICROLIB','-DUSE_HAL_DRIVER','-DSTM32F103xB',...inc,'-o',obj,file]);
+  else if(ac6) run('armclang',['--target=arm-arm-none-eabi','-mcpu=cortex-m3','-mthumb','-c','-std=c99','-Oz',...(gpsTest?['-fno-inline-functions']:[]),'-g','-ffunction-sections','-fdata-sections','-funsigned-char','-fshort-enums','-fshort-wchar','-Wno-invalid-source-encoding','-D__MICROLIB','-DUSE_HAL_DRIVER','-DSTM32F103xB',...inc,'-o',obj,file]);
   else run('armcc',['-c','--c99','--no_multibyte_chars','--cpu','Cortex-M3','--apcs=interwork','--library_type=microlib','--split_sections','-O3','-Ospace','-g','-DUSE_HAL_DRIVER','-DSTM32F103xB',...inc,'-o',obj,file]);
 }
 const axf=path.join(out,'STM32_ONLY_SEND.axf');

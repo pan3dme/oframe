@@ -5,6 +5,7 @@ const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'latin1');
 const low = read('Core/Src/low_power.c'), main = read('Core/Src/main.c');
 const msp = read('Core/Src/stm32f1xx_hal_msp.c');
+const ringLength = Number(main.match(/#define GPS_RING_LEN\s+(\d+)/)[1]);
 let passed = 0;
 function check(value, message) { assert(value, message); passed++; }
 function body(src, name) {
@@ -38,7 +39,8 @@ function environment(options = {}) {
     GPIO_PIN_SET:1,GPIO_PIN_RESET:0,HAL_OK:0,RESET_INIT:17,
     USART3_IRQn:39,uartClock:false,irq:false,armed:false,pending:false,uartEnabled:false,
     gpsPowerState:0,gpsRd:0,gpsWr:3,gpsLineLen:9,gpsRxCount:15,gpsFixValid:1,gpsByte:0,
-    GPS_RING_LEN:512,gpsRing:new Array(512).fill(0),
+    GPS_RING_LEN:ringLength,gpsRing:new Array(ringLength).fill(0),
+    gpsResetSession:()=>{state.gpsFixValid=0;},
     GPS_PWR_ON_DELAY_MS:1000,UART_WORDLENGTH_8B:0,UART_STOPBITS_1:0,UART_PARITY_NONE:0,
     UART_MODE_RX:4,UART_HWCONTROL_NONE:0,UART_OVERSAMPLING_16:0,
     huart3:{Instance:null,Init:{}}, USART3:{name:'UART3'},
@@ -127,7 +129,7 @@ function offState(e) {
     const wr=e.state.gpsWr;
     e.state.gpsByte=0x42;e.state.armed=false;
     e.run('HAL_UART_RxCpltCallback(huart3);');
-    check(e.state.gpsRing[wr]===0x42 && e.state.gpsWr===(wr+1)%512 && e.state.armed,'active RX stores bytes and rearms');
+    check(e.state.gpsRing[wr]===0x42 && e.state.gpsWr===(wr+1)%ringLength && e.state.armed,'active RX stores bytes and rearms');
     e.state.armed=false;e.run('HAL_UART_ErrorCallback(huart3);');
     check(e.state.armed,'active UART error recovers reception');
     e.run('MX_USART3_UART_Init();');

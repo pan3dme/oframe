@@ -32,6 +32,7 @@ Page({
     upgpsIndex: 0,     // 上报GPS循环取值索引（0→1→10→59→0 循环）
     readinfoIndex: 0,  // 获取信息循环取值索引（"0"→"1"→…→"10"→"0" 循环）
   searchtimeValue: 1, // 搜星时间：下一次点击将发送的 value（1→2→…→10，到顶回1）
+    extendtimeValue: 0, // 延长搜星时间：下一次点击将发送的 value（0→1→…→10→0 循环，单位分钟）
     relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
     debugValue: 0,     // debug：下一次点击将发送的 value（0↔1 切换）
     loraHzValue: 433,  // LoRa 频段：433↔915 切换（点击发当前值，再翻转）
@@ -238,6 +239,15 @@ Page({
       cmdText: JSON.stringify({ cmd: 'searchtime', value: val, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 23,
       searchtimeValue: val >= 10 ? 1 : val + 1
+    })
+  },
+  // 延长搜星时间：每点一次 value +1（0→1→…→10），到 10 再点回 0；参数即分钟数(0-10)
+  onQuickExtendTime() {
+    const val = this.data.extendtimeValue
+    this.setData({
+      cmdText: JSON.stringify({ cmd: 'extendtime', value: val, time: Number(this.data.cmdTime) || 0 }),
+      quickSelected: 29,
+      extendtimeValue: val >= 10 ? 0 : val + 1
     })
   },
 
