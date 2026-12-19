@@ -504,6 +504,57 @@ class WxApi:
                                Condition(RowExistenceExpectation.IGNORE))
         return {'status': 'success'}
 
+    def insertlog_cloud(self, device_id, lorastr, up_date_device='v3-106',
+                        rssi=0, snr=0, time_str=None):
+        """通过 HTTP 云函数 insertlog 上报日志（同时更新实时表）"""
+        ts = time_str or time.strftime('%Y/%m/%d %H:%M:%S')
+        try:
+            snr_out = int(round(float(snr)))
+        except (TypeError, ValueError):
+            snr_out = 0
+        body = {
+            'action': 'insertlog',
+            'info': {
+                'deviceId': str(device_id),
+                'lorastr': str(lorastr),
+                'upDateDevice': str(up_date_device or 'v3-106'),
+                'time': ts,
+                'rssi': str(_to_int(rssi)),
+                'snr': str(snr_out),
+                'wechatid': str(self.wechatid or ''),
+            },
+            'time': ts,
+        }
+        resp = requests.post(API_DEVICE_URL, json=body, timeout=SEND_CMD_TIMEOUT)
+        # 云端现有 insertlog 的 type=1 分支在写入 devicelog001 后更新旧 LOT 表时进程崩溃(502)；
+        # 日志实际已入库，若按失败重试会不断重复插入并堵住整个队列，这里按已上报处理。
+        if resp.status_code == 502 and str(lorastr).startswith('1|'):
+            try:
+                err_data = resp.json()
+            except ValueError:
+                err_data = {}
+            err_msg = str(err_data.get('errorMessage', '')) if isinstance(err_data, dict) else ''
+            if 'Process exited unexpectedly' in err_msg:
+                return {'status': 'success',
+                        'warning': 'type1 日志已写入（云端关联表更新异常已忽略）'}
+        resp.raise_for_status()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise RuntimeError(f'insertlog 返回非 JSON: {resp.text[:200]}') from exc
+        if not isinstance(data, dict):
+            raise RuntimeError(f'insertlog 返回格式异常: {data!r}')
+        status = str(data.get('status', '')).strip().lower()
+        if status == 'warning':
+            # 日志表已插入成功，仅实时表更新失败；不再重试避免重复写日志
+            return data
+        if status not in ('success', 'ok', '200', '0'):
+            msg = data.get('msg') or data.get('error') or f'status={status}'
+            raise RuntimeError(f'insertlog 失败: {msg}')
+        if data.get('error'):
+            raise RuntimeError(f'insertlog 失败: {data.get("error")}')
+        return data
+
     def addDevice(self, device_id):
         """新增设备（不存在则建，存在则不动）"""
         from tablestore import Row, Condition, RowExistenceExpectation, UpdateType

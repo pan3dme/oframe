@@ -65,7 +65,7 @@ class MainWindow(QMainWindow):
         self.serial_page = SerialPage()
         self.tabs.addTab(self.serial_page, "串口")
         # LoRa 页：PAN3029 只接收，显示收到的 LoRa 帧
-        self.lora_page = LoRaPage(notify=notify)
+        self.lora_page = LoRaPage(api=self.api, notify=notify)
         self.tabs.addTab(self.lora_page, "LoRa")
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.tabs.setCurrentIndex(1)  # 默认进设备中心（登录页）

@@ -2,6 +2,10 @@
 """LoRa 接收页签：PAN3029 只接收，显示收到的原始帧、HEX、RSSI/SNR。"""
 
 import datetime
+import json
+import os
+import queue
+import threading
 import traceback
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
@@ -17,6 +21,130 @@ from crowui.pan3029 import Pan3029, Pan3029Error, decode_payload, parse_frame
 
 LORA_FREQ_SETTING_KEY = 'lora_freq_hz'
 LORA_FREQS = (433000000, 915000000)
+LORA_UPLOAD_DEVICE = 'v3-106'
+# 上报到 devicelog001 的设备日志类型；type 4 是对时广播（第2段是时间戳，不是设备ID）
+LORA_UPLOAD_TYPES = ('1', '2', '3', '5', '6', '8', '9')
+_UPLOAD_QUEUE_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    'res', 'local_cache', 'lora_upload_queue.json')
+_BEIJING_TZ = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def normalize_type2_lorastr(lorastr, now=None):
+    """type=2 对时帧第3段为当天秒时，补成完整北京时间戳（同 CENTEN common_replaceTimeSegment）。
+    返回 (lorastr, 是否替换)。完整时间戳(>=10位)和非数字字段保持原样。
+    """
+    text = str(lorastr or '')
+    parts = text.split('|')
+    if len(parts) < 4 or parts[0] != '2':
+        return text, False
+    seg = parts[2].strip()
+    if not seg.isdigit() or len(seg) >= 10:
+        return text, False
+    if now is None:
+        now = datetime.datetime.now(_BEIJING_TZ)
+    if now.tzinfo is not None:
+        now = now.astimezone(_BEIJING_TZ)
+    days = (now.date() - datetime.date(1970, 1, 1)).days
+    parts[2] = str(days * 86400 + int(seg))
+    return '|'.join(parts), True
+
+
+class _UploadWorker(threading.Thread):
+    """后台串行上报 LoRa 日志；失败自动退避重试，待传队列落盘。"""
+
+    def __init__(self, api, queue_path, result_cb):
+        super().__init__(name='lora-upload', daemon=True)
+        self.api = api
+        self.queue_path = queue_path
+        self.result_cb = result_cb
+        self._queue = queue.Queue()
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._pending = self._load_pending()
+        for item in self._pending:
+            self._queue.put(item)
+
+    def _load_pending(self):
+        try:
+            with open(self.queue_path, encoding='utf-8') as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return [x for x in data
+                        if isinstance(x, dict) and x.get('deviceId') and x.get('lorastr')]
+        except (OSError, ValueError):
+            pass
+        return []
+
+    def _save_locked(self):
+        try:
+            os.makedirs(os.path.dirname(self.queue_path), exist_ok=True)
+            tmp = self.queue_path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(self._pending, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self.queue_path)
+        except OSError:
+            pass
+
+    def pending_count(self):
+        with self._lock:
+            return len(self._pending)
+
+    def enqueue(self, item):
+        with self._lock:
+            self._pending.append(item)
+            self._save_locked()
+            pending = len(self._pending)
+        self._queue.put(item)
+        return pending
+
+    def stop(self):
+        self._stop_event.set()
+
+    def _emit(self, payload):
+        try:
+            self.result_cb(payload)
+        except Exception:
+            pass
+
+    def _send(self, item):
+        if self.api is None:
+            raise RuntimeError('服务器接口未初始化')
+        return self.api.insertlog_cloud(
+            item['deviceId'], item['lorastr'],
+            up_date_device=item.get('upDateDevice', LORA_UPLOAD_DEVICE),
+            rssi=item.get('rssi', 0), snr=item.get('snr', 0),
+            time_str=item.get('time'))
+
+    def run(self):
+        while not self._stop_event.is_set():
+            try:
+                item = self._queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            retry_delay = 1
+            fail_notified = False
+            while not self._stop_event.is_set():
+                try:
+                    self._send(item)
+                except Exception as exc:
+                    if not fail_notified:
+                        fail_notified = True
+                        self._emit({'ok': False, 'item': item,
+                                    'error': str(exc), 'pending': self.pending_count()})
+                    if self._stop_event.wait(retry_delay):
+                        return
+                    retry_delay = min(retry_delay * 2, 30)
+                    continue
+                with self._lock:
+                    try:
+                        self._pending.remove(item)
+                    except ValueError:
+                        pass
+                    self._save_locked()
+                    pending = len(self._pending)
+                self._emit({'ok': True, 'item': item, 'pending': pending})
+                break
 
 
 class _Receiver(QThread):
@@ -87,13 +215,25 @@ class _Card(QFrame):
 
 
 class LoRaPage(QWidget):
-    def __init__(self, notify=None, parent=None):
+    upload_result = pyqtSignal(dict)
+
+    def __init__(self, api=None, notify=None, parent=None):
         super().__init__(parent)
+        self.api = api
         self.notify = notify
         self._receiver = None
         self._count = 0
         self._freq_hz = self._load_freq_hz()
+        self._upload_ok = 0
+        self._upload_pending = 0
+        self._upload_worker = None
         self._setup_ui()
+        self.upload_result.connect(self._on_upload_result)
+        self._upload_worker = _UploadWorker(
+            self.api, _UPLOAD_QUEUE_PATH, self.upload_result.emit)
+        self._upload_pending = self._upload_worker.pending_count()
+        self._update_upload_label()
+        self._upload_worker.start()
 
     @staticmethod
     def _load_freq_hz():
@@ -134,6 +274,10 @@ class LoRaPage(QWidget):
         self.last_label.setStyleSheet('color: #667085;')
         self.last_label.setMinimumWidth(0)
         info.addWidget(self.last_label, stretch=1)
+        self.upload_label = QLabel('上报：成功 0')
+        self.upload_label.setFont(theme.font(7))
+        self.upload_label.setStyleSheet('color: #667085;')
+        info.addWidget(self.upload_label)
         params = QLabel('SF11 · BW125 · 软件SPI · 只接收')
         params.setFont(theme.font(7))
         params.setStyleSheet('color: #98A2B3;')
@@ -250,6 +394,53 @@ class LoRaPage(QWidget):
         self.status_label.setText(text)
         self.status_label.setStyleSheet(f'color: {color};')
 
+    def _update_upload_label(self):
+        if self._upload_pending:
+            text = f'上报：成功 {self._upload_ok} · 待传 {self._upload_pending}'
+            color = '#F0A020'
+        else:
+            text = f'上报：成功 {self._upload_ok}'
+            color = '#07C160' if self._upload_ok else '#667085'
+        self.upload_label.setText(text)
+        self.upload_label.setStyleSheet(f'color: {color};')
+
+    def _on_upload_result(self, res):
+        if res.get('ok'):
+            self._upload_ok += 1
+        else:
+            item = res.get('item') or {}
+            err = res.get('error') or '未知错误'
+            self._append(f'[上报失败] {item.get("deviceId", "")}: {err}', '#FF8A80')
+        self._upload_pending = int(res.get('pending', self._upload_pending))
+        self._update_upload_label()
+
+    def _enqueue_upload(self, info, text, rssi, snr):
+        if self._upload_worker is None or not info:
+            return
+        if str(info.get('type', '')) not in LORA_UPLOAD_TYPES:
+            return
+        device_id = str(info.get('device', '') or '').strip()
+        if not device_id:
+            return
+        try:
+            rssi_val = int(round(float(rssi)))
+        except (TypeError, ValueError):
+            rssi_val = 0
+        try:
+            snr_val = int(round(float(snr)))
+        except (TypeError, ValueError):
+            snr_val = 0
+        item = {
+            'deviceId': device_id,
+            'lorastr': str(text),
+            'upDateDevice': LORA_UPLOAD_DEVICE,
+            'rssi': rssi_val,
+            'snr': snr_val,
+            'time': datetime.datetime.now().strftime('%Y/%m/%d %H:%M:%S'),
+        }
+        self._upload_pending = self._upload_worker.enqueue(item)
+        self._update_upload_label()
+
     def start_receive(self):
         if self._receiver is not None and self._receiver.isRunning():
             return
@@ -324,10 +515,20 @@ class LoRaPage(QWidget):
                 '#FFD54F')
             if info['parts']:
                 self._append('  字段: ' + ' | '.join(info['parts']), '#B0BEC5')
+            upload_text, time_fixed = normalize_type2_lorastr(text)
+            if time_fixed:
+                self._append(f'  上报补全: {upload_text}', '#B0BEC5')
+            self._enqueue_upload(info, upload_text, rssi, snr)
         self._append('', '#667085')
         self._set_status(f'接收中 · 已收到 {self._count} 帧', '#07C160')
 
     def cleanup(self):
+        worker = self._upload_worker
+        if worker is not None:
+            worker.stop()
+            if worker.is_alive():
+                worker.join(timeout=1.0)
+            self._upload_worker = None
         receiver = self._receiver
         if receiver is None:
             return
