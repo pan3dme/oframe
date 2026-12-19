@@ -700,6 +700,10 @@ static void dtu_query(const char *cmd, uint8_t stage) {
 }
 
 static void service_dtu_queries(void) {
+    /* ESP32 中继无 DTU：不发 config,get,nettime/iccid/csq 查询，
+     * 也不做 netFail 网络检查/重启判断，避免无意义的轮询和重启。
+     * 原逻辑保留在 #if 0 中供以后需要 DTU 时恢复。 */
+#if 0
     uint32_t now = millis();
     if (!CENTEN_DTU_ENABLE || !gDtu) return;
     if (gQueryPending && now - gQueryTick >= 5000UL) {
@@ -740,6 +744,7 @@ static void service_dtu_queries(void) {
         gCsqTick = now;
         dtu_query("config,get,csq", 1);
     }
+#endif
 }
 
 /* ---------------------------- LoRa frames ------------------------------ */
@@ -1350,6 +1355,8 @@ static void service_sync_report(void) {
 }
 
 static void service_ping_watchdog(void) {
+    /* ESP32 中继无 DTU：不做 PING 超时检查/重启。原逻辑见 #if 0。 */
+#if 0
     uint32_t now = millis();
     if (!CENTEN_DTU_ENABLE) return; /* no DTU -> no PING->reboot watchdog */
     if (now - gPingGraceStart < 180000UL) return;
@@ -1358,6 +1365,7 @@ static void service_ping_watchdog(void) {
     if (gPingGot && now - gLastPingTick > gPingWinMs) {
         soft_reset_dtu(CENTEN_RST_REASON_PING);
     }
+#endif
 }
 
 static void execute_command(CentenCommand *cmd) {
