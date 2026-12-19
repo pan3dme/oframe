@@ -1,0 +1,13 @@
+#!/bin/sh
+# Raspberry Pi labwc autostart (user level).
+# 用户级文件会取代 /etc/xdg/labwc/autostart，所以这里保留系统原有启动项。
+/usr/bin/lwrespawn /usr/bin/pcmanfm-pi &
+/usr/bin/lwrespawn /usr/bin/wf-panel-pi &
+/usr/bin/kanshi &
+/usr/bin/lxsession-xdg-autostart
+
+# demo001：每次 labwc 会话（开机自登录 / 重启）自动启动项目
+sleep 2
+if ! pgrep -f 'venv/bin/python main.py' >/dev/null 2>&1; then
+    /usr/bin/lwrespawn /home/pan/demo001/start.sh &
+fi

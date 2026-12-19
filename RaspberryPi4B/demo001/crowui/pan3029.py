@@ -2,7 +2,7 @@
 """PAN3029ATR4-GC receive-only driver for Raspberry Pi.
 
 Ported from D:/oframesrc/wechat/STM32_LORA_CENTEN/Common/RadioF103:
-433MHz / SF11 / BW125 / CR4-8 / CRC ON / CHIRPILOT / continuous RX.
+433MHz / SF11 / BW125 / CR4-8 / CRC OFF (software CRC16) / standard LoRa / continuous RX.
 """
 
 import math
@@ -48,6 +48,15 @@ REG_AGC_FREQ400 = (
     0x14, 0xc0, 0xf9, 0x14, 0x22, 0xd4,
     0xf9, 0x22, 0x30, 0xd8, 0xf9, 0x30, 0x3e, 0xde, 0xf9, 0x3e,
     0x0e, 0xff, 0x80, 0x4f, 0x12, 0x80,
+    0x38, 0x01,
+)
+
+REG_AGC_FREQ800 = (
+    0x09, 0x80, 0xf3, 0x09, 0x09, 0x80,
+    0xf3, 0x09, 0x09, 0x80, 0xf3, 0x09, 0x09, 0x80, 0xf3, 0x09,
+    0x14, 0x06, 0xf0, 0x14, 0x22, 0xc6,
+    0xf1, 0x22, 0x31, 0x73, 0xf0, 0x31, 0x3f, 0xde, 0xf1, 0x3f,
+    0x0e, 0xff, 0xe0, 0x32, 0x29, 0x80,
     0x38, 0x01,
 )
 
@@ -460,6 +469,7 @@ class Pan3029:
             self.write_page_reg_bits(PAGE0_SEL, 0x3d, 1, BIT6 | BIT5 | BIT4)
             tmp = freq * 4.0 / 32000000.0
         else:
+            self.write_spec_page_regs(PAGE2_SEL, 0x0a, REG_AGC_FREQ800)
             self.write_page_reg_bits(PAGE0_SEL, 0x3d, 0, BIT6 | BIT5 | BIT4)
             tmp = freq * 2.0 / 32000000.0
         param = None
@@ -481,8 +491,17 @@ class Pan3029:
         self.write_spec_page_regs(PAGE3_SEL, 0x09,
                                   tuple((freq >> (8 * i)) & 0xff for i in range(4)))
 
+    def set_test_mode1_reg(self):
+        """切换为通用 LoRa 模式（对应 STM32_ONLY_SEND 的 set_test_mode1_reg）。"""
+        tempreg = self.read_spec_page_reg(PAGE3_SEL, 0x12)
+        self.write_spec_page_reg(PAGE1_SEL, 0x25, 0x48)
+        self.write_spec_page_reg(PAGE3_SEL, 0x12, 0x02 | (tempreg & 0x08))
+
     def set_default_para(self):
-        self.set_crc(True)
+        # PAN3029 通用 LoRa 模式，不用 ChirpIoT 专有格式
+        self.set_test_mode1_reg()
+        # 与 STM32_ONLY_SEND 一致：硬件 CRC 关闭，帧尾自带软件 CRC16
+        self.set_crc(False)
         self.set_freq(self.freq_hz)
         self.set_code_rate(4)
         self.set_bw(7)
@@ -601,15 +620,39 @@ class Pan3029:
         return packet
 
 
+def crc16_ccitt(data):
+    """CRC16-CCITT（poly 0x1021，初值 0xFFFF），与 ESP32 发送端一致。"""
+    crc = 0xFFFF
+    for byte in bytes(data):
+        crc ^= byte << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc
+
+
 def decode_payload(payload):
+    """解析发送端空口帧：帧文本 + '\\0' + CRC16(lo) + CRC16(hi)。
+
+    返回 (text, hex, crc_ok)；帧内没有 NUL+CRC 结构时 crc_ok 为 None。
+    """
     data = bytes(payload)
-    if data.endswith(b'\x00'):
-        data = data[:-1]
+    idx = data.find(b'\x00')
+    crc_ok = None
+    if idx >= 0 and len(data) >= idx + 3:
+        body = data[:idx + 1]
+        rx_crc = data[idx + 1] | (data[idx + 2] << 8)
+        crc_ok = (rx_crc == crc16_ccitt(body))
+        text_bytes = data[:idx]
+    else:
+        text_bytes = data[:-1] if data.endswith(b'\x00') else data
     try:
-        text = data.decode('utf-8')
+        text = text_bytes.decode('utf-8')
     except UnicodeDecodeError:
-        text = data.decode('gbk', errors='replace')
-    return text, data.hex(' ')
+        text = text_bytes.decode('gbk', errors='replace')
+    return text, data.hex(' '), crc_ok
 
 
 def parse_frame(text):

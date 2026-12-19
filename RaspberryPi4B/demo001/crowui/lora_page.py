@@ -12,7 +12,11 @@ from PyQt6.QtWidgets import (
 )
 
 from crowui import theme
+from crowui.ots_sync import load_ui_setting, save_ui_setting
 from crowui.pan3029 import Pan3029, Pan3029Error, decode_payload, parse_frame
+
+LORA_FREQ_SETTING_KEY = 'lora_freq_hz'
+LORA_FREQS = (433000000, 915000000)
 
 
 class _Receiver(QThread):
@@ -46,7 +50,8 @@ class _Receiver(QThread):
             radio.open()
             radio.init()
             self.log.emit(
-                'PAN3029 初始化完成：433MHz / SF11 / BW125 / CR4-8 / CRC ON / 连续接收')
+                f'PAN3029 初始化完成：{self.freq_hz / 1e6:g}MHz / '
+                'SF11 / BW125 / CR4-8 / 硬件CRC OFF / 连续接收')
             self.log.emit('LoRa 只接收模式已启动，等待数据 ...')
             while self._running:
                 pkt = radio.poll_once()
@@ -87,7 +92,16 @@ class LoRaPage(QWidget):
         self.notify = notify
         self._receiver = None
         self._count = 0
+        self._freq_hz = self._load_freq_hz()
         self._setup_ui()
+
+    @staticmethod
+    def _load_freq_hz():
+        try:
+            saved = int(load_ui_setting(LORA_FREQ_SETTING_KEY, 433000000))
+        except (TypeError, ValueError):
+            saved = 433000000
+        return saved if saved in LORA_FREQS else 433000000
 
     def _setup_ui(self):
         root = QVBoxLayout(self)
@@ -145,6 +159,18 @@ class LoRaPage(QWidget):
             lab.setStyleSheet('color: #475467;')
             cl.addWidget(lab)
             cl.addWidget(widget)
+        self.freq_btn = QPushButton()
+        self.freq_btn.setFixedHeight(30)
+        self.freq_btn.setMinimumWidth(112)
+        self.freq_btn.setFont(theme.font(10, True))
+        self.freq_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.freq_btn.setToolTip('点击切换 433MHz / 915MHz')
+        self.freq_btn.setStyleSheet(
+            'QPushButton{background:#EAF2FE;color:#1A73E8;border:1px solid #BBD4FB;'
+            'border-radius:6px;padding:4px 10px;font-weight:600;}'
+            'QPushButton:pressed{background:#D6E6FD;}')
+        self._update_freq_btn()
+        cl.addWidget(self.freq_btn)
         cl.addStretch(1)
         self.start_btn = QPushButton('开始接收')
         self.stop_btn = QPushButton('停止')
@@ -179,6 +205,39 @@ class LoRaPage(QWidget):
         self.start_btn.clicked.connect(self.start_receive)
         self.stop_btn.clicked.connect(self.stop_receive)
         self.clear_btn.clicked.connect(self.clear_log)
+        self.freq_btn.clicked.connect(self.toggle_freq)
+
+    def _update_freq_btn(self):
+        self.freq_btn.setText(f'频点 {self._freq_hz / 1e6:g}MHz')
+
+    def toggle_freq(self):
+        new_freq = 915000000 if self._freq_hz == 433000000 else 433000000
+        was_running = self._receiver is not None and self._receiver.isRunning()
+        self._freq_hz = new_freq
+        save_ui_setting(LORA_FREQ_SETTING_KEY, self._freq_hz)
+        self._update_freq_btn()
+        suffix = '，正在重新启动接收 ...' if was_running else ''
+        self._append(f'[频点] 已切换为 {new_freq / 1e6:g}MHz{suffix}', '#B0BEC5')
+        if not was_running:
+            return
+        old = self._receiver
+        self._receiver = None
+        old.stop()
+        if old.isRunning():
+            old.wait(2000)
+        for sig in (old.log, old.failed, old.packet, old.finished):
+            try:
+                sig.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+        if old.isRunning():
+            self._append('[错误] 旧接收线程停止超时，未切换频点', '#FF8A80')
+            self._set_status('切换失败', '#EF5350')
+            return
+        self.start_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        self._set_status('切换频点中 ...', '#F0A020')
+        self.start_receive()
 
     def _append(self, text, color='#D8F3DC'):
         self.log_view.appendPlainText(text)
@@ -200,7 +259,7 @@ class LoRaPage(QWidget):
         except ValueError:
             self._set_status('参数错误：请输入数字', '#EF5350')
             return
-        self._receiver = _Receiver(0, 0, irq, rst, 4500000, 433000000, self)
+        self._receiver = _Receiver(0, 0, irq, rst, 4500000, self._freq_hz, self)
         self._receiver.log.connect(self._append)
         self._receiver.failed.connect(self._on_failed)
         self._receiver.packet.connect(self._on_packet)
@@ -223,28 +282,41 @@ class LoRaPage(QWidget):
         self.last_label.setText('--')
 
     def _on_failed(self, msg):
+        if self.sender() is not None and self.sender() is not self._receiver:
+            return
         self._append(f'[错误] {msg}', '#FF8A80')
         self._set_status('启动失败', '#EF5350')
         if self.notify:
             self.notify(f'LoRa 启动失败：{msg}')
 
     def _on_finished(self):
+        if self.sender() is not None and self.sender() is not self._receiver:
+            return
         self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         if self.status_label.text() == '启动中 ...':
             self._set_status('已停止', '#667085')
 
     def _on_packet(self, pkt):
+        if self.sender() is not None and self.sender() is not self._receiver:
+            return
         self._count += 1
         payload = pkt.get('payload', b'')
-        text, _ = decode_payload(payload)
+        text, _, crc_ok = decode_payload(payload)
         rssi = pkt.get('rssi', 0)
         snr = pkt.get('snr', 0.0)
         now = datetime.datetime.now().strftime('%H:%M:%S')
         self.count_label.setText(f'收到帧数：{self._count}')
         self.last_label.setText(f'{now}  RSSI {rssi}  SNR {snr:.1f}')
-        self._append(f'[{now}] LoRa RX  RSSI={rssi}dBm  SNR={snr:.1f}dB', '#A7F0BA')
+        crc_tag = 'CRC OK' if crc_ok else ('CRC 错误' if crc_ok is False else '无软件CRC')
+        crc_color = '#FF8A80' if crc_ok is False else '#A7F0BA'
+        self._append(f'[{now}] LoRa RX  RSSI={rssi}dBm  SNR={snr:.1f}dB  {crc_tag}', crc_color)
         self._append(f'  文本: {text}', '#FFFFFF')
+        if crc_ok is False:
+            self._append('  CRC 校验失败，已丢弃', '#FF8A80')
+            self._append('', '#667085')
+            self._set_status(f'接收中 · 已收到 {self._count} 帧（CRC错误）', '#EF5350')
+            return
         info = parse_frame(text)
         if info:
             self._append(
