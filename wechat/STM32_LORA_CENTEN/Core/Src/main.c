@@ -17,6 +17,7 @@
 #include "centen_support.h"
 #include "centen_uart.h"
 #include "centen_recovery.h"
+#include "centen_relay.h"
   #include "common_test.h"  /* device-name/msg-type helpers (project-local Common/) */
 #include "pan3029_port.h" // PAN3029 硬件端口适配层头文件
 #include "pan3029_rf.h"   // PAN3029 LoRa 射频驱动头文�?
@@ -520,6 +521,8 @@ static void serviceRadio(void) {
     radioTxActive = 0;
     radioTxPendingSlot = -1;
     rf_set_transmit_flag(RADIO_FLAG_IDLE);
+    /* Yield to UART/DTU work between fragments without rearming RX mid-batch. */
+    if (centen_relay_active()) return;
     radioEnterRx();
   }
   if (radioPowerDirty) {
@@ -532,7 +535,16 @@ static void serviceRadio(void) {
     if (selected < 0 || (int32_t)(loraJobs[i].due - loraJobs[selected].due) < 0)
       selected = i;
   }
-  if (selected < 0) return;
+  if (centen_relay_active() || selected < 0) {
+    int replaying = centen_relay_active();
+    len = centen_relay_next(txData, deviceName, now);
+    if (len > 0 && len < (int)CENTEN_RELAY_FRAME_SIZE) {
+      startLoraTx((uint8_t *)txData, len, -1);
+    } else if (replaying && !centen_relay_active()) {
+      radioEnterRx(); /* Last record exceeded the ESP32 reassembly limit. */
+    }
+    return;
+  }
   /* An old wake window must never produce a late reply to the wrong uplink. */
   if (now - loraJobs[selected].due > 1000u) {
     loraJobs[selected].used = 0;
@@ -561,6 +573,7 @@ static void OnSlave(void) {
   char loraDevId[32];
   char reportBuf[RX_LEN + 32u];
   const char *p1, *p2;
+  const char *report = (const char *)local_buf;
   size_t idLen;
   if (!loraSwOn || radioTxActive) return;
   if (rf_get_recv_flag() == RADIO_FLAG_RXDONE) {
@@ -593,6 +606,10 @@ static void OnSlave(void) {
     local_snr = RxDoneParams.Snr;
     memcpy(local_buf, RxDoneParams.Payload, local_size);
     local_buf[local_size] = 0;
+    if (centen_relay_control(report, deviceName, HAL_GetTick())) {
+      loraLastRxTick = HAL_GetTick();
+      return;
+    }
     if (local_buf[0] < '1' || local_buf[0] > '9' || local_buf[1] != '|') {
       radioRxRejected++; return;
     }
@@ -605,17 +622,20 @@ static void OnSlave(void) {
     printf("[LoRa RX] rssi=%d snr=%d len=%u %s\r\n",
            local_rssi - 256, (int)local_snr, local_size, local_buf);
     loraLastRxTick = HAL_GetTick();  // 静默看门狗：收到有效 LoRa 帧，刷新基准
-    if (msgType == MSG_TYPE_TIME) {
-      if (common_replaceTimeSegment((char *)local_buf, reportBuf, sizeof(reportBuf),
-                                    getCurrentTimestamp(), NULL) == 0)
-        sendToDtu(reportBuf, local_rssi - 256, (int)local_snr);
-      else sendToDtu((char *)local_buf, local_rssi - 256, (int)local_snr);
-    } else if (msgType == MSG_TYPE_GPS || msgType == MSG_TYPE_UP_GPS) {
-      if (restoreRelCoord((char *)local_buf, reportBuf, sizeof(reportBuf)))
-        sendToDtu(reportBuf, local_rssi - 256, (int)local_snr);
-      else sendToDtu((char *)local_buf, local_rssi - 256, (int)local_snr);
-    } else if (msgType == MSG_TYPE_CONFIG || msgType == MSG_TYPE_READINFO)
-      sendToDtu((char *)local_buf, local_rssi - 256, (int)local_snr);
+    /* Cache only real uplinks. Never echo type 3 relay fragments or downlinks. */
+    if (msgType == MSG_TYPE_TIME || msgType == MSG_TYPE_GPS ||
+        msgType == MSG_TYPE_UP_GPS || msgType == MSG_TYPE_CONFIG ||
+        msgType == MSG_TYPE_READINFO) {
+      uint32_t epoch = getCurrentTimestamp();
+      if (msgType == MSG_TYPE_TIME &&
+          common_replaceTimeSegment(report, reportBuf, sizeof(reportBuf), epoch, NULL) == 0)
+        report = reportBuf;
+      else if ((msgType == MSG_TYPE_GPS || msgType == MSG_TYPE_UP_GPS) &&
+               restoreRelCoord(report, reportBuf, sizeof(reportBuf)))
+        report = reportBuf;
+      centen_relay_cache(report, epoch);
+      sendToDtu(report, local_rssi - 256, (int)local_snr);
+    }
     if (msgType == MSG_TYPE_GPS || msgType == MSG_TYPE_TIME) {
       uint8_t kind = checkPendingCommand(loraDevId) ? 1u :
           (gpstmActive && HAL_GetTick() - gpstmRecvTick < gpstmTimeoutMin * 60000u ? 2u : 0u);
@@ -646,6 +666,7 @@ static void OnSlave(void) {
  *          都跑在主循环里，不在被门禁挡住的 OnSlave() 内，休眠期间照常运行
  * ===================================================================== */
 static void lora_rf_sleep(void) {
+  centen_relay_cancel();
   memset(loraJobs, 0, sizeof(loraJobs));
   radioTxActive = 0;
   radioTxPendingSlot = -1;
@@ -669,6 +690,7 @@ static void scheduleRadioRecovery(void) {
   radioRecoverTick = HAL_GetTick();
   radioProbeGood = loraSwOn = radioTxActive = radioIrqPending = 0;
   radioTxPendingSlot = -1;
+  centen_relay_cancel();
   memset(loraJobs, 0, sizeof(loraJobs));
 }
 
@@ -676,6 +698,7 @@ static uint8_t lora_rf_wake(void) {
   int retry;
   radioTxActive = radioIrqPending = radioProbeGood = 0;
   radioTxPendingSlot = -1;
+  centen_relay_cancel();
   memset(loraJobs, 0, sizeof(loraJobs));
   HAL_GPIO_WritePin(LORA_CSN_GPIO_Port, LORA_CSN_Pin, GPIO_PIN_SET);
   /* Rebuild the MCU peripheral too, not just the RF driver's error latch. */
@@ -2801,6 +2824,7 @@ int main(void) {
       /* Check the stored frequency AND RX mode every 30s. These are local
        * register probes, not proof that an over-the-air packet can arrive. */
       if (inLoraWin && loraSwOn && !radioTxActive && !radioRecoverPending &&
+          !centen_relay_active() &&
           HAL_GetTick() - rfChkTick >= RF_CHK_INTERVAL_MS) {
         uint32_t freq = rf_read_freq();
         uint8_t mode = rf_get_mode();

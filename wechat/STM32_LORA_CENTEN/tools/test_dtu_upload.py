@@ -1,9 +1,10 @@
 """Execute the real firmware's uplink/DTU queue path in an ARM CPU.
 
-Only ticks, GPIO writes and UART hardware are replaced. This checks bytes
+Only ticks, RTC sync, GPIO writes and UART hardware are replaced. This checks bytes
 passed to USART3, not modem forwarding or a server-side acknowledgement.
 """
 from pathlib import Path
+import binascii
 import json
 import struct
 import sys
@@ -46,6 +47,9 @@ uart3_output = []
 diagnostics = bytearray()
 checks = 0
 
+def wire(payload):
+    return payload + struct.pack('<H', binascii.crc_hqx(payload, 0xffff))
+
 def check(condition, detail):
     global checks
     checks += 1
@@ -79,6 +83,8 @@ def hook(uc, address, size, user):
         char = cpu.reg_read(UC_ARM_REG_R0)
         diagnostics.append(char & 255)
         return_value(char)
+    elif address == (symbols['rtc_sync_from_unix'] & ~1):
+        return_value(1)
     elif address == (symbols['HAL_GPIO_WritePin'] & ~1):
         return_value(0)
 
@@ -92,6 +98,10 @@ def call(name, *args):
     cpu.emu_start(symbols[name] | 1, 0x0800fff0, timeout=3_000_000, count=3_000_000)
     check(cpu.reg_read(UC_ARM_REG_PC) == 0x0800fff0, name + ' did not return')
 
+# Run the image's C runtime initialization up to the first instruction of main.
+cpu.reg_write(UC_ARM_REG_SP, symbols['__initial_sp'])
+cpu.emu_start(symbols['__main'] | 1, symbols['main'] & ~1, count=100000)
+assert cpu.reg_read(UC_ARM_REG_PC) == symbols['main'] & ~1
 cpu.mem_write(symbols['deviceName'], b'v3-108\0')
 # ArmClang may invert private boolean storage to save initialized RAM.
 # Use its compiled startup value rather than guessing its representation.
@@ -100,7 +110,7 @@ write_value('radioTxPendingSlot', 0xffffffff)
 # Real OnSlave: reproduce the user's exact first uplink, including optional NUL.
 # RxDoneMsg is packed: 255 payload, 16 PLHD, 10 test, uint16 PLHD/Size/index,
 # 1024 mapm, int8 RSSI, float SNR. Match Common/RadioF103/inc/pan3029_rf.h.
-payload = b'2|v3-0|63000|78|130\0'
+payload = wire(b'2|v3-0|63000|78|130\0')
 cpu.mem_write(symbols['RxDoneParams'], payload)
 cpu.mem_write(symbols['RxDoneParams'] + 283, struct.pack('<H', len(payload)))
 cpu.mem_write(symbols['RxDoneParams'] + 1311, struct.pack('<Bf', 201, 14.0))
@@ -124,7 +134,7 @@ check(b'[DTU Q]' in diagnostics and b'[DTU Q TX]' in diagnostics, 'missing queue
 
 # A radio command (type 9) must not be uploaded as if it were telemetry.
 uart3_output.clear()
-payload = b'9|v3-0|upgps|0\0'
+payload = wire(b'9|v3-0|upgps|0\0')
 cpu.mem_write(symbols['RxDoneParams'], payload)
 cpu.mem_write(symbols['RxDoneParams'] + 283, struct.pack('<H', len(payload)))
 call('rf_set_recv_flag', 2)
@@ -132,7 +142,7 @@ call('OnSlave')
 check(read_value('dtuQueueCount', 1) == 0, 'radio command incorrectly queued as telemetry')
 
 # A failed send retains the message and throttles only the actual attempt.
-scratch = 0x20004600
+scratch = symbols['RxDoneParams']
 cpu.mem_write(scratch, b'1|v3-0|30.12345,109.39087|\0')
 call('sendToDtu', scratch, 0xffffffc9, 14)
 now = 7000

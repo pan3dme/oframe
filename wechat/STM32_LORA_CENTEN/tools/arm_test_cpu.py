@@ -41,6 +41,12 @@ class ArmCPU:
         self.on('HAL_Delay', self._delay)
         self.on('fputc', self._print)
 
+    def init_runtime(self):
+        # The Keil image stores RAM initializers in Flash. Run the scatter loader.
+        self.cpu.reg_write(UC_ARM_REG_SP, self.address('__initial_sp'))
+        self.cpu.emu_start(self.address('__main') | 1, self.address('main') & ~1, count=100000)
+        assert self.cpu.reg_read(UC_ARM_REG_PC) == self.address('main') & ~1
+
     def on(self, name, handler):
         if name in self.symbols:
             self.handlers[self.symbols[name] & ~1] = (name, handler)

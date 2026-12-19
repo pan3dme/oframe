@@ -1,0 +1,145 @@
+#include "centen_relay.h"
+#include "centen_support.h"
+#include "stm32f1xx_hal.h"
+#include <stdio.h>
+#include <string.h>
+
+/* STM32F103C8 has 20 KiB RAM. Pack variable-length records into a byte FIFO:
+ * one length byte, four epoch bytes, then the same text as the DTU report. */
+#define CACHE_BYTES 3200u
+#define CACHE_LIMIT 100u
+#define CHUNK 22u
+#define GAP_MS 250u
+#define RECORD_SIZE 120u  /* ESP32 RelayReasm.text, including its terminator */
+
+static uint8_t cache[CACHE_BYTES];
+static uint16_t head, used;
+static uint8_t count;
+static uint32_t nameDue, nextTx;
+static uint8_t namePending, remaining, sid, rec, offset, length;
+static char record[RECORD_SIZE];
+static const char codes[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+static void append(const void *data, unsigned n)
+{
+    const uint8_t *p = data;
+    unsigned tail = (head + used) % CACHE_BYTES;
+    unsigned first = CACHE_BYTES - tail;
+    if (first > n) first = n;
+    memcpy(cache + tail, p, first);
+    memcpy(cache, p + first, n - first);
+    used += n;
+}
+
+static void take(void *out, unsigned n)
+{
+    unsigned first = CACHE_BYTES - head;
+    if (first > n) first = n;
+    if (out) {
+        memcpy(out, cache + head, first);
+        memcpy((uint8_t *)out + first, cache, n - first);
+    }
+    head = (head + n) % CACHE_BYTES;
+    used -= n;
+}
+
+void centen_relay_cache(const char *text, uint32_t epoch)
+{
+    size_t n = strlen(text);
+    uint8_t size;
+    if (!n || n >= RECORD_SIZE) return;
+    size = (uint8_t)n;
+    while (count >= CACHE_LIMIT || used + 1u + sizeof(epoch) + n > CACHE_BYTES) {
+        take(NULL, 1u + sizeof(epoch) + cache[head]);
+        --count;
+        if (remaining) --remaining;
+    }
+    append(&size, 1);
+    append(&epoch, sizeof(epoch));
+    append(text, n);
+    ++count;
+}
+
+int centen_relay_active(void)
+{
+    return remaining || offset;
+}
+
+void centen_relay_cancel(void)
+{
+    /* Keep queued records across RF sleep/recovery, discard the in-flight one. */
+    namePending = remaining = offset = 0;
+}
+
+int centen_relay_control(const char *text, const char *name, uint32_t now)
+{
+    size_t n = strlen(name);
+    if (!strcmp(text, "callname")) {
+        /* Mix the chip ID and tick so simultaneous listeners spread replies. */
+        uint32_t x = HAL_GetUIDw0() ^ HAL_GetUIDw1() ^ HAL_GetUIDw2() ^ now;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        nameDue = now + 2000u + x % 3001u;
+        namePending = 1;
+        printf("[CALL] reply in %lums\r\n", (unsigned long)(nameDue - now));
+        return 1;
+    }
+    if (n && !strncmp(text, name, n) && !strcmp(text + n, "|onebyone")) {
+        if (!centen_relay_active()) {
+            namePending = 0;
+            sid = (sid + 1u) % 36u;
+            rec = 0;
+            remaining = count;
+            nextTx = now;
+            printf("[ONE] sid=%c count=%u\r\n", codes[sid], remaining);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* Called only with the radio idle. Consume one attempt per fragment, including
+ * timeouts. The radio owner serializes TX and restores RX after the last one. */
+int centen_relay_next(char *out, const char *name, uint32_t now)
+{
+    unsigned part, parts, bytes;
+    if (!centen_relay_active()) {
+        if (!namePending || !centen_due(now, nameDue)) return 0;
+        namePending = 0;
+        return snprintf(out, CENTEN_RELAY_FRAME_SIZE, "name|%s", name);
+    }
+    if (!centen_due(now, nextTx)) return 0;
+    if (!offset) {
+        uint32_t epoch;
+        uint8_t n;
+        int suffix;
+        take(&n, 1);
+        take(&epoch, sizeof(epoch));
+        take(record, n);
+        --count;
+        --remaining;
+        suffix = snprintf(record + n, sizeof(record) - n, " dev=%s t=%lu",
+                          name, (unsigned long)epoch);
+        if (suffix < 0 || (size_t)suffix >= sizeof(record) - n) {
+            printf("[ONE] skip oversized record\r\n");
+            return 0;
+        }
+        length = n + suffix;
+    }
+    part = offset / CHUNK + 1u;
+    parts = (length + CHUNK - 1u) / CHUNK;
+    bytes = length - offset;
+    if (bytes > CHUNK) bytes = CHUNK;
+    /* Fixed 10-byte header. Up to six parts, with decimal one-digit indices. */
+    snprintf(out, CENTEN_RELAY_FRAME_SIZE, "3|%c|%c|%u/%u|", codes[sid], codes[rec], part, parts);
+    memcpy(out + 10, record + offset, bytes);
+    out[10 + bytes] = 0;
+    offset += bytes;
+    if (offset == length) {
+        offset = 0;
+        rec = (rec + 1u) % 36u;
+    }
+    nextTx = now + GAP_MS;
+    return (int)(10u + bytes);
+}

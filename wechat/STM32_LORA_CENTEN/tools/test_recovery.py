@@ -1,6 +1,6 @@
 """Fault injection into the real ARM firmware; no board access or programming.
 
-Run tools/build.ps1 -TestImage first. Only tick, UART transmission, RF hardware
+Run tools/build.ps1 -TestImage first. Only tick, RTC writes, UART transmission, RF hardware
 and flash operations are mocked. UART init/abort/receive and boot code execute.
 """
 from pathlib import Path
@@ -22,12 +22,12 @@ def check(value, message):
     checks += 1
     assert value, message
 
-def settings(seq, cfg='30,0M', name='v3-108', power=7, center='30.12345,109.39087'):
+def settings(seq, cfg='30,0M,0M', name='v3-108', power=7, center='30.12345,109.39087'):
     body = struct.pack('<III32s32s16sI', 0x43454e54, 2, seq,
                        cfg.encode(), center.encode(), name.encode(), power)
     return body + struct.pack('<II', zlib.crc32(body), 0x434f4d54)
 
-def legacy(seq, cfg='20,0M', name='v3-107', power=8, complete=True):
+def legacy(seq, cfg='20,0M,0M', name='v3-107', power=8, complete=True):
     body = struct.pack('<III32s32s', 0x43454e54, 1, seq, cfg.encode(), b'')
     page = bytearray(b'\xff' * 1024)
     page[:84] = body + struct.pack('<II', zlib.crc32(body), 0x434f4d54)
@@ -39,11 +39,13 @@ def legacy(seq, cfg='20,0M', name='v3-107', power=8, complete=True):
 
 def cpu():
     c = ArmCPU(IMAGE)
+    c.init_runtime()
+    c.on('rtc_write_counter', lambda: c.ret(1))
     c.on('HAL_UART_Transmit', lambda: c.ret())
     return c
 
 def load(c):
-    c.text('configStr', '30,0M')
+    c.text('configStr', '30,0M,0M')
     c.text('centerStr', '')
     c.text('deviceName', 'v0-100')
     c.write('localTxPower', 10, 1)
@@ -91,13 +93,13 @@ class Flash:
 
 # Cut after erase and EVERY halfword, including each half of the final commit.
 for active, inactive in ((A, B), (B, A)):
-    for cut in range(53):
+    for cut in range(61):
         c = cpu()
         c.cpu.mem_write(A, b'\xff' * 2048)
-        c.cpu.mem_write(active, settings(10, '20,0M', 'v3-107', 8))
+        c.cpu.mem_write(active, settings(10, '20,0M,0M', 'v3-107', 8))
         c.write('configActiveAddr', active)
         c.write('configSequence', 10)
-        c.text('configStr', '30,0M')
+        c.text('configStr', '30,0M,0M')
         c.text('centerStr', '30.12345,109.39087')
         c.text('deviceName', 'v3-108')
         c.write('localTxPower', 7, 1)
@@ -105,63 +107,63 @@ for active, inactive in ((A, B), (B, A)):
         c.call('flash_save_all', stopped=True)
         check(flash.interrupted, f'cut {cut} was not reached')
         values = load(c)
-        expected = ('30,0M', 'v3-108', 7) if cut == 52 else ('20,0M', 'v3-107', 8)
+        expected = ('30,0M,0M', 'v3-108', 7) if cut == 60 else ('20,0M,0M', 'v3-107', 8)
         check(values == expected, f'mixed snapshot at page {active:x}, cut {cut}: {values}')
         check(c.call('centen_settings_valid', active), 'old snapshot erased')
-scenarios.append('106 halfword/erase power-loss cutpoints, both page directions')
+scenarios.append('122 halfword/erase power-loss cutpoints, both page directions')
 
 # The first V2 save must protect the previous V1 identity through every cut.
 for active, inactive in ((A, B), (B, A)):
-    for cut in range(53):
+    for cut in range(61):
         c = cpu()
         c.cpu.mem_write(A, b'\xff' * 2048)
         c.cpu.mem_write(active, legacy(10))
-        check(load(c) == ('20,0M', 'v3-107', 8), 'legacy precondition failed')
-        c.text('configStr', '30,0M'); c.text('deviceName', 'v3-108')
+        check(load(c) == ('20,0M,0M', 'v3-107', 8), 'legacy precondition failed')
+        c.text('configStr', '30,0M,0M'); c.text('deviceName', 'v3-108')
         c.write('localTxPower', 7, 1)
         f = Flash(c, cut=cut)
         c.call('flash_save_all', stopped=True)
-        expected = ('30,0M', 'v3-108', 7) if cut == 52 else ('20,0M', 'v3-107', 8)
+        expected = ('30,0M,0M', 'v3-108', 7) if cut == 60 else ('20,0M,0M', 'v3-107', 8)
         check(load(c) == expected, f'migration mixed identity at {active:x}/{cut}')
         check(c.call('centen_record_valid', active), 'V1 source erased during migration')
-scenarios.append('106 additional cutpoints during V1-to-V2 migration')
+scenarios.append('122 additional cutpoints during V1-to-V2 migration')
 
 # Program errors must preserve the previous active snapshot and report failure.
-for error in (1, 25, 50, 51, 52):
+for error in (1, 25, 50, 51, 52, 58, 59, 60):
     c = cpu()
     c.cpu.mem_write(A, b'\xff' * 2048)
-    c.cpu.mem_write(A, settings(1, '20,0M', 'v3-107', 8))
+    c.cpu.mem_write(A, settings(1, '20,0M,0M', 'v3-107', 8))
     c.write('configActiveAddr', A)
-    c.text('configStr', '30,0M'); c.text('deviceName', 'v3-108')
+    c.text('configStr', '30,0M,0M'); c.text('deviceName', 'v3-108')
     f = Flash(c, error=error)
     check(c.call('flash_save_all') == 0, 'program error was reported as success')
-    check(load(c) == ('20,0M', 'v3-107', 8), 'program error lost previous snapshot')
+    check(load(c) == ('20,0M,0M', 'v3-107', 8), 'program error lost previous snapshot')
 
 # Legacy migration and the V1.2 B/B fallback regression, in both directions.
 for full, partial in ((A, B), (B, A)):
     c = cpu()
     c.cpu.mem_write(full, legacy(10))
     c.cpu.mem_write(partial, legacy(11, name='v3-999', complete=False))
-    check(load(c) == ('20,0M', 'v3-107', 8), 'incomplete legacy page selected')
+    check(load(c) == ('20,0M,0M', 'v3-107', 8), 'incomplete legacy page selected')
     f = Flash(c)
     check(c.call('flash_save_all') == 1, 'V1 migration failed')
     check(c.call('centen_settings_valid', partial), 'migration did not target inactive page')
     check(c.call('centen_record_valid', full), 'migration erased source V1 page')
-    check(load(c) == ('20,0M', 'v3-107', 8), 'migration changed identity')
+    check(load(c) == ('20,0M,0M', 'v3-107', 8), 'migration changed identity')
     f.steps = f.erases = 0
     check(c.call('flash_save_all') == 1 and not f.erases, 'unchanged save caused wear')
 
 c = cpu()
 c.cpu.mem_write(A, b'\xff' * 2048)
-c.write(B, 0xa5a5a5a5); c.text(B + 4, '20,0M')
-check(load(c) == ('20,0M', 'v0-100', 10), 'original one-page format not loaded')
+c.write(B, 0xa5a5a5a5); c.text(B + 4, '20,0M,0M')
+check(load(c) == ('20,0M,0M', 'v0-100', 10), 'original one-page format not loaded')
 f = Flash(c)
 check(c.call('flash_save_all') == 1, 'original format migration failed')
 check(c.read(B) == 0xa5a5a5a5, 'original page erased before migration completed')
-c.cpu.mem_write(A, settings(0xffffffff, '20,0M', 'v3-107', 8))
+c.cpu.mem_write(A, settings(0xffffffff, '20,0M,0M', 'v3-107', 8))
 c.cpu.mem_write(B, settings(0))
-check(load(c) == ('30,0M', 'v3-108', 7), 'sequence wrap selected wrong page')
-scratch = 0x20004000
+check(load(c) == ('30,0M,0M', 'v3-108', 7), 'sequence wrap selected wrong page')
+scratch = c.symbols['RxDoneParams']
 record = settings(2)
 for index in range(len(record)):
     damaged = bytearray(record); damaged[index] ^= 1
@@ -220,7 +222,7 @@ scenarios.append('pre-runtime watchdog, IWDG/software fault streaks, corrupt BKP
 def rf_hardware(c, init_status=0):
     c.call('MX_SPI1_Init')
     c.on('rf_init', lambda: c.ret(init_status))
-    for name in ('rf_set_default_para', 'rf_set_tx_power', 'rf_enter_continous_rx'):
+    for name in ('rf_set_default_para', 'rf_set_freq', 'rf_set_tx_power', 'rf_enter_continous_rx'):
         c.on(name, lambda: c.ret())
     c.on('rf_read_freq', lambda: c.ret(433000000))
     c.on('rf_get_mode', lambda: c.ret(6))
@@ -290,7 +292,8 @@ check(not c.reset and not c.read('radioRecoverPending', 1), 'manual RF off did n
 
 # Work-window closure also suspends escalation, without discarding its budget.
 c = cpu(); rf_hardware(c, 1)
-c.text('configStr', '30,00')
+c.text('configStr', '30,00,00')
+c.now = 180000
 feed(c, 'config,nettime,ok,2026,11,26,12,0,0,0')
 for _ in range(20): c.call('scheduleRadioRecovery')
 c.call('serviceRadio')
@@ -299,7 +302,7 @@ feed(c, 'config,nettime,ok,2026,11,26,0,0,0,0')
 c.call('serviceRadio', stopped=True)
 check(c.reset, 'RF escalation budget lost across closed window')
 
-c = cpu(); scratch = 0x20004000
+c = cpu(); scratch = c.symbols['RxDoneParams']
 c.cpu.mem_write(scratch, bytes(12))
 c.call('centen_recovery_failed', scratch, 0xfffffff0)
 c.call('centen_recovery_stable', scratch, 0xfffffff0, 1)

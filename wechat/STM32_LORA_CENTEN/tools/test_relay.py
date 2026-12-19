@@ -1,0 +1,194 @@
+"""Exercise STM32 responder on compiled ARM code, replacing PAN3029 hardware and ticks."""
+from pathlib import Path
+from binascii import crc_hqx
+import struct
+import sys
+from arm_test_cpu import ArmCPU
+
+ROOT = Path(__file__).resolve().parents[1]
+IMAGE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'build/test-image/CENTEN.axf'
+NAME = 'v3-108'
+POLL = NAME + '|onebyone'
+
+
+def packet(text):
+    data = text.encode('ascii') + b'\0'
+    return data + struct.pack('<H', crc_hqx(data, 0xffff))
+
+
+class Gateway(ArmCPU):
+    def __init__(self):
+        super().__init__(IMAGE)
+        self.init_runtime()
+        self.text('deviceName', NAME)
+        self.sent = []
+        self.rx = 0
+        self.on('rf_single_tx_data', self.transmit)
+        self.on('rf_enter_continous_rx', self.listen)
+        self.on('rf_deepsleep', lambda: self.ret())
+        for i in range(3):
+            self.on('HAL_GetUIDw' + str(i), lambda: self.ret(0x12345678))
+
+    def listen(self):
+        self.rx += 1
+        self.ret()
+
+    def transmit(self):
+        data = bytes(self.cpu.mem_read(self.arg(0), self.arg(1)))
+        text = data[:-3].decode('ascii')
+        assert data == packet(text) and len(data) <= 36
+        self.sent.append(text)
+        self.ret()
+
+    def receive(self, text, bad=False):
+        data = packet(text)
+        if bad:
+            data = data[:-1] + bytes([data[-1] ^ 1])
+        p = self.address('RxDoneParams')
+        self.cpu.mem_write(p, data)
+        self.write(p + 283, len(data), 2)
+        self.call('rf_set_recv_flag', 2)
+        self.call('OnSlave')
+
+    def service(self, elapsed=0):
+        self.now = (self.now + elapsed) & 0xffffffff
+        self.call('serviceRadio')
+
+    def done(self, elapsed=1380):
+        self.call('rf_set_transmit_flag', 1)
+        self.service(elapsed)
+
+    def drain(self):
+        self.receive(POLL)
+        result = []
+        for _ in range(601):
+            before = len(self.sent)
+            self.service()
+            if len(self.sent) == before:
+                break
+            result.append(self.sent[-1])
+            self.done()
+        else:
+            raise AssertionError('replay did not finish')
+        return result
+
+
+def decode(frames, sid='1'):
+    # Same fixed offsets and one-character IDs as ESP32 relay_reasm_feed.
+    codes = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    result, body, index = [], '', 1
+    for text in frames:
+        tag, batch, rec, part, payload = text.split('|', 4)
+        i, n = map(int, part.split('/'))
+        assert (tag, batch, rec) == ('3', sid, codes[len(result) % 36])
+        assert i == index and 1 <= i <= n <= 6
+        assert 0 < len(payload) <= 22 and (i == n or len(payload) == 22)
+        body += payload
+        index += 1
+        if i == n:
+            assert len(body) < 120
+            result.append(body)
+            body, index = '', 1
+    assert not body
+    return result
+
+
+g = Gateway()
+g.now = 0xffffff00
+g.receive('callname', bad=True)
+g.receive('callname-extra')
+g.service(5001)
+assert not g.sent
+g.now = 0xffffff00
+g.receive('callname')
+g.service(1999)
+assert not g.sent
+g.receive('callname')
+g.service(1999)
+assert not g.sent
+g.service(3001)
+assert g.sent == ['name|' + NAME] and not g.read('dtuQueueCount', 1)
+g.done()
+assert g.rx == 2  # CRC drop and name TXDONE
+assert not g.drain()
+
+g = Gateway()
+g.now = 5000
+g.receive('9|dev|upgps|0')
+g.receive('3|A|B|1/1|already-forwarded')
+g.receive('name|other')
+g.receive('2|dev|77|0|', bad=True)
+rows = ['2|dev|63000|78|130|', '1|dev|30.12345,109.39087|123|456|', '8|dev|ok|']
+for row in rows:
+    g.receive(row)
+assert g.read('dtuQueueCount', 1) == len(rows)
+for other in ['v3-10|onebyone', 'other|onebyone', POLL + '|more', 'onebyone']:
+    g.receive(other)
+    g.service()
+assert not g.sent
+frames = g.drain()
+assert decode(frames) == [row + ' dev=' + NAME + ' t=0' for row in rows]
+assert g.rx == 2 and not g.drain()
+assert g.read('dtuQueueCount', 1) == len(rows)
+
+g = Gateway()
+g.now = 12000
+g.write('dtuTimeValid', 1, 1)
+g.write('dtuTimestamp', 1728000000)
+g.write('dtuSyncTick', g.now)
+g.text('centerStr', '30.12345,109.39087')
+g.call('syncRelayCenter')
+g.receive('2|dev|100|99|1|')
+g.now += 1000
+g.receive('5|dev|10,-10|1|')
+assert decode(g.drain()) == ['2|dev|1728000100|99|1| dev=v3-108 t=1728000000',
+                            '5|dev|30.12355,109.39077|1| dev=v3-108 t=1728000001']
+
+g = Gateway()
+g.now = 0xffffff80
+g.receive('8|dev|' + 'x' * 32)
+g.receive(POLL)
+g.service()
+g.done(50)
+g.service(199)
+assert len(g.sent) == 1 and not g.rx
+g.service(1)
+assert len(g.sent) == 2
+g.service(2999)
+assert len(g.sent) == 2
+g.service(1)  # timeout, no retransmission
+g.service()
+assert len(g.sent) == 3 and '3/3|' in g.sent[-1]
+g.done()
+assert g.rx == 1 and not g.drain()
+
+g = Gateway()
+for batch, size in enumerate([9, 36], 1):
+    rows = ['6|dev|%03d|%s' % (i, 'a' * size) for i in range(110)]
+    for row in rows:
+        g.receive(row)
+    kept = min(100, 3200 // (len(rows[0]) + 5))
+    assert decode(g.drain(), str(batch)) == [r + ' dev=' + NAME + ' t=0' for r in rows[-kept:]]
+
+# ESP32 has 120 bytes including NUL. Never transmit an incomplete suffix.
+g = Gateway()
+g.write('dtuTimeValid', 1, 1)
+g.write('dtuTimestamp', 1728000000)
+suffix = ' dev=' + NAME + ' t=1728000000'
+row = '8|dev|' + 'x' * (119 - len(suffix) - 6)
+g.receive(row)
+g.receive(row + 'x')
+assert decode(g.drain()) == [row + suffix] and g.rx == 1
+assert g.read('dtuQueueCount', 1) == 2
+
+g = Gateway()
+g.receive('8|dev|first')
+g.receive('8|dev|second')
+g.receive(POLL)
+g.service()
+g.call('lora_rf_sleep')
+assert not g.call('centen_relay_active')
+g.service(10000)
+assert len(g.sent) == 1
+print('PASS: ARM callname, targeted replay, CRC, DTU isolation, coordinates, time, FIFO wrap, TX timing, timeout and sleep.')
+
