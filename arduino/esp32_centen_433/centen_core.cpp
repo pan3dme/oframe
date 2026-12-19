@@ -1218,6 +1218,17 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     if (frame[0] < '1' || frame[0] > '9' || frame[1] != '|') return;
     if (!seg[1][0] || strlen(seg[1]) >= sizeof(gJobs[0].dev)) return;
     int type = frame[0] - '0';
+    /* 4 类型(SYN_TIME)对时帧：本机无有效时间时，用帧里的时间设置本机。
+     * 只在 !gTimeValid 时学，避免本机已有正确时间时被别的设备对时覆盖。
+     * 帧格式 "4|<ts>|<dev>|"，seg[1] 为 Unix 秒。 */
+    if (type == CENTEN_MSG_SYN_TIME && !gTimeValid && seg[1][0]) {
+        uint32_t ts = (uint32_t)strtoul(seg[1], NULL, 10);
+        if (ts > 1577836800UL) {   /* 晚于 2020-01-01，滤掉 0/非法值 */
+            apply_nettime(ts);
+            centen_debug_printf("[TIME] sync from lora %s -> %lu\r\n",
+                                frame, (unsigned long)ts);
+        }
+    }
     if (type == CENTEN_MSG_GPS || type == CENTEN_MSG_UP_GPS) restore_rel_coord(seg, count);
     if (type == CENTEN_MSG_TIME) replace_time_segment(seg, count);
     char rebuilt[CENTEN_LORA_RX_MAX];

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PAN3029ATR4-GC receive-only driver for Raspberry Pi.
+"""PAN3029ATR4-GC driver for Raspberry Pi (RX/TX).
 
 Ported from D:/oframesrc/wechat/STM32_LORA_CENTEN/Common/RadioF103:
 433MHz / SF11 / BW125 / CR4-8 / CRC OFF (software CRC16) / standard LoRa / continuous RX.
@@ -31,12 +31,60 @@ RF_MODE_TX = 5
 RF_MODE_RX = 6
 
 RF_RX_CONTINOUS = 2
+RF_TX_SINGLE = 0
 
 BIT0, BIT1, BIT2, BIT3, BIT4, BIT5, BIT6, BIT7 = (1 << i for i in range(8))
 
-IRQ_RX_DONE = 0x08
-IRQ_CRC_ERR = 0x04
+IRQ_TX_DONE = 0x01
 IRQ_RX_TIMEOUT = 0x02
+IRQ_CRC_ERR = 0x04
+IRQ_RX_DONE = 0x08
+
+RF_MIN_RAMP = 1
+RF_MAX_RAMP = 22
+
+# power_ramp_cfg_t (405~565MHz) 索引 = tx_power - 1: (ramp, pa_ldo, pa_duty)
+POWER_RAMP_CFG = (
+    (0x01, 0x01, 0x00), (0x03, 0x01, 0x01), (0x03, 0xf0, 0x30),
+    (0x05, 0x01, 0x81), (0x05, 0xa1, 0x81), (0x05, 0xf0, 0x81),
+    (0x07, 0x01, 0x81), (0x05, 0x01, 0x80), (0x05, 0x31, 0x80),
+    (0x07, 0x01, 0x80), (0x07, 0x21, 0x80), (0x0b, 0x11, 0x80),
+    (0x0b, 0x21, 0x80), (0x0b, 0x41, 0x80), (0x0b, 0x61, 0x80),
+    (0x0b, 0x91, 0x80), (0x0b, 0xb1, 0x80), (0x0d, 0xb1, 0x80),
+    (0x0f, 0xb1, 0x80), (0x11, 0x50, 0x80), (0x15, 0x30, 0x20),
+    (0x15, 0x50, 0x70), (0x15, 0x60, 0x70),
+)
+
+# power_ramp_t[ramp-1][table]: (ramp, pa_trim, pa_ldo, pa_duty)
+# table 0=810~890MHz, 1=890~1080MHz（与驱动数组第 2/3 列一致）
+POWER_RAMP_810 = (
+    (0x01, 0x07, 0x01, 0xff), (0x01, 0x0b, 0x00, 0xff),
+    (0x03, 0x00, 0x01, 0xff), (0x03, 0x06, 0x01, 0xff),
+    (0x03, 0x0b, 0x00, 0xff), (0x05, 0x00, 0x01, 0xff),
+    (0x05, 0x03, 0x01, 0xff), (0x05, 0x0b, 0x01, 0xff),
+    (0x07, 0x00, 0x01, 0xff), (0x07, 0x02, 0x01, 0xff),
+    (0x09, 0x00, 0x01, 0xff), (0x09, 0x02, 0x01, 0xff),
+    (0x09, 0x05, 0x01, 0xff), (0x0b, 0x03, 0x01, 0xff),
+    (0x0b, 0x06, 0x01, 0xff), (0x0b, 0x0b, 0x01, 0xff),
+    (0x0d, 0x08, 0x01, 0xff), (0x15, 0x06, 0x01, 0xff),
+    (0x15, 0x08, 0x01, 0xff), (0x15, 0x02, 0x00, 0xff),
+    (0x15, 0x05, 0x00, 0xff), (0x15, 0x05, 0x00, 0xff),
+    (0x15, 0x06, 0x00, 0xff),
+)
+POWER_RAMP_890 = (
+    (0x01, 0x06, 0x01, 0xff), (0x01, 0x0b, 0x01, 0xff),
+    (0x01, 0x0b, 0x00, 0xff), (0x03, 0x01, 0x01, 0xff),
+    (0x03, 0x07, 0x01, 0xff), (0x03, 0x0b, 0x00, 0xff),
+    (0x05, 0x00, 0x01, 0xff), (0x05, 0x05, 0x01, 0xff),
+    (0x07, 0x00, 0x01, 0xff), (0x07, 0x04, 0x01, 0xff),
+    (0x07, 0x0b, 0x01, 0xff), (0x09, 0x03, 0x01, 0xff),
+    (0x0b, 0x02, 0x01, 0xff), (0x0b, 0x04, 0x01, 0xff),
+    (0x0d, 0x04, 0x01, 0xff), (0x0d, 0x07, 0x01, 0xff),
+    (0x15, 0x05, 0x01, 0xff), (0x15, 0x07, 0x01, 0xff),
+    (0x15, 0x09, 0x01, 0xff), (0x15, 0x03, 0x00, 0xff),
+    (0x15, 0x05, 0x00, 0xff), (0x15, 0x05, 0x00, 0xff),
+    (0x15, 0x06, 0x00, 0xff),
+)
 
 MODULE_GPIO_TX = 0
 MODULE_GPIO_TCXO = 3
@@ -266,10 +314,11 @@ class _GpioBackend:
 
 class Pan3029:
     def __init__(self, bus=0, device=0, irq_pin=17, rst_pin=27,
-                 speed_hz=4500000, freq_hz=433000000):
+                 speed_hz=4500000, freq_hz=433000000, tx_power=10):
         self.bus = int(bus)
         self.device = int(device)
         self.freq_hz = int(freq_hz)
+        self.tx_power = int(tx_power)
         self.spi = None
         self.gpio = _GpioBackend(irq_pin, rst_pin)
         self.speed_hz = int(speed_hz)
@@ -379,6 +428,18 @@ class Pan3029:
         self.gpio_state(MODULE_GPIO_TX, 0)
         self.gpio_state(MODULE_GPIO_RX, 1)
 
+    def antenna_tx(self):
+        self.gpio_state(MODULE_GPIO_RX, 0)
+        self.gpio_state(MODULE_GPIO_TX, 1)
+
+    def antenna_close(self):
+        self.gpio_state(MODULE_GPIO_TX, 0)
+        self.gpio_state(MODULE_GPIO_RX, 0)
+
+    def tcxo_close(self):
+        self.gpio_output(MODULE_GPIO_TCXO)
+        self.gpio_state(MODULE_GPIO_TCXO, 0)
+
     def efuse_on(self):
         self.reset_page_reg_bits(PAGE2_SEL, 0x3e, BIT3)
 
@@ -430,6 +491,62 @@ class Pan3029:
 
     def set_rx_mode(self, mode):
         self.write_page_reg_bits(PAGE3_SEL, 0x06, mode, BIT1 | BIT0)
+
+    def set_tx_mode(self, mode):
+        self.write_page_reg_bits(PAGE3_SEL, 0x06, mode, BIT2)
+
+    def set_ldo_pa_on(self):
+        self.set_page_reg_bits(PAGE0_SEL, 0x4F, BIT3)
+
+    def set_ldo_pa_off(self):
+        self.reset_page_reg_bits(PAGE0_SEL, 0x4F, BIT3)
+
+    def set_tx_power(self, tx_power):
+        """按 CENTEN pan3029_rf.c rf_set_tx_power 配置发射功率（1..23 / 1..22）。"""
+        p = int(tx_power)
+        if p < RF_MIN_RAMP:
+            p = RF_MIN_RAMP
+        freq = self.freq_hz
+        if 405000000 <= freq <= 565000000:
+            if p > RF_MAX_RAMP + 1:
+                p = RF_MAX_RAMP
+            ramp, pa_ldo, pa_duty = POWER_RAMP_CFG[p - 1]
+            self.write_page_reg_bits(PAGE0_SEL, 0x1E, ramp, 0x3F)
+            self.write_page_reg_bits(PAGE0_SEL, 0x4B, pa_ldo >> 4, 0x0F)
+            self.write_page_reg_bits(PAGE3_SEL, 0x22, pa_ldo & 0x01, BIT0)
+            if pa_duty != 0x70:
+                self.set_page_reg_bits(PAGE0_SEL, 0x46, BIT2)
+            else:
+                self.reset_page_reg_bits(PAGE0_SEL, 0x46, BIT2)
+            self.efuse_on()
+            pa_bias = self.efuse_read_encry_byte(0x3b, 0x5aa5, 0x0d + 19)
+            self.efuse_off()
+            if pa_bias == 0:
+                pa_bias = 8
+            tmp1 = (pa_bias - (pa_duty & 0x0F)) & 0xFF
+            tmp2 = ((pa_duty & 0xF0) | tmp1) & 0xFF
+            self.write_spec_page_reg(PAGE0_SEL, 0x45, tmp2)
+            self.tx_power = p
+            return True
+        if 810000000 <= freq <= 890000000:
+            table = POWER_RAMP_810
+        elif 890000000 <= freq <= 1080000000:
+            table = POWER_RAMP_890
+        else:
+            return False
+        if p > RF_MAX_RAMP:
+            p = RF_MAX_RAMP
+        ramp, pa_trim, pa_ldo, pa_duty = table[p - 1]
+        self.write_page_reg_bits(PAGE0_SEL, 0x1E, ramp, 0x3F)
+        self.write_page_reg_bits(PAGE0_SEL, 0x4B, pa_trim, 0x0F)
+        self.write_page_reg_bits(PAGE3_SEL, 0x22, pa_ldo, BIT0)
+        if pa_duty != 0xFF:
+            self.set_page_reg_bits(PAGE0_SEL, 0x46, BIT2)
+            self.write_page_reg_bits(PAGE0_SEL, 0x45, pa_duty, BIT6 | BIT5 | BIT4)
+        else:
+            self.reset_page_reg_bits(PAGE0_SEL, 0x46, BIT2)
+        self.tx_power = p
+        return True
 
     def set_ldr(self, enabled):
         self.write_page_reg_bits(PAGE3_SEL, 0x12, 1 if enabled else 0, BIT3)
@@ -565,7 +682,79 @@ class Pan3029:
         self.set_agc(True)
         self.antenna_init()
         self.set_default_para()
+        self.set_tx_power(self.tx_power)
         self.enter_continuous_rx()
+
+    def hardware_reset(self):
+        self.gpio.reset_pulse()
+        time.sleep(0.01)
+        self._page = None
+
+    def reinit(self):
+        self.hardware_reset()
+        self.init()
+
+    def start_single_tx(self, frame):
+        data = bytes(frame)
+        if not data or len(data) > 255:
+            raise Pan3029Error(f'发射长度非法：{len(data)}')
+        self.set_mode(RF_MODE_STB3)
+        self.set_ldo_pa_on()
+        self.antenna_tx()
+        self.set_tx_mode(RF_TX_SINGLE)
+        self.write_spec_page_reg(PAGE1_SEL, 0x0C, len(data))
+        self.set_mode(RF_MODE_TX)
+        self.write_regs(REG_FIFO_ACC_ADDR, list(data))
+
+    def poll_tx_done(self):
+        if not self.gpio.irq_level():
+            return False
+        irq = self.get_irq()
+        if irq & IRQ_TX_DONE:
+            self.set_ldo_pa_off()
+            self.clear_irq(IRQ_TX_DONE)
+            other = irq & ~IRQ_TX_DONE
+            if other:
+                if other & IRQ_RX_TIMEOUT:
+                    self.refresh()
+                self.clear_irq(other)
+            return True
+        if irq & IRQ_RX_DONE:
+            self.clear_irq(IRQ_RX_DONE)
+        if irq & IRQ_CRC_ERR:
+            self.clear_irq(IRQ_CRC_ERR)
+        if irq & IRQ_RX_TIMEOUT:
+            self.refresh()
+            self.clear_irq(IRQ_RX_TIMEOUT)
+        unknown = irq & ~(IRQ_TX_DONE | IRQ_RX_DONE | IRQ_CRC_ERR | IRQ_RX_TIMEOUT)
+        if unknown:
+            self.clear_irq(unknown)
+        return False
+
+    def deepsleep(self):
+        """对应 CENTEN rf_deepsleep：关天线 -> STB3/2/1 -> 关 TCXO -> SLEEP -> DEEP_SLEEP。"""
+        self.antenna_close()
+        time.sleep(0.00001)
+        self.set_mode(RF_MODE_STB3)
+        time.sleep(0.00015)
+        self.set_mode(RF_MODE_STB2)
+        time.sleep(0.00001)
+        self.set_mode(RF_MODE_STB1)
+        time.sleep(0.00001)
+        self.tcxo_close()
+        self.write_reg(0x04, 0x06)
+        time.sleep(0.00001)
+        self.set_mode(RF_MODE_SLEEP)
+        time.sleep(0.00001)
+        self.reset_page_reg_bits(PAGE3_SEL, 0x06, BIT5)
+        time.sleep(0.00001)
+        self.write_spec_page_reg(PAGE3_SEL, 0x26, 0x0f)
+        time.sleep(0.00001)
+        self.set_mode(RF_MODE_DEEP_SLEEP)
+        self._page = None
+
+    def clear_all_irq(self):
+        self.clear_irq(0x7F)
 
     def get_irq(self):
         return self.read_spec_page_reg(PAGE0_SEL, 0x6c) & 0x7f
