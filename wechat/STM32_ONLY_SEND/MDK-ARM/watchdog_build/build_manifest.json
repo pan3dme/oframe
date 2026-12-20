@@ -2,7 +2,7 @@
   "compiler": "ARMCLANG6",
   "sources": {
     "MDK-ARM\\startup_stm32f103xb.s": "8d4376c0bb1d0e3128cb31d709606d3a08fb5b05ff0578983bb206689cdf2afe",
-    "Core\\Src\\main.c": "473e5d2109fae90436eddde7606a21352b2e33d451d31bf287ced5e93b04c7e8",
+    "Core\\Src\\main.c": "8a952e0c8a0bdedd7be5d46811c566246f98b867d288eb1d5464bdf95dddfc09",
     "Core\\Src\\stm32f1xx_it.c": "e4ad232533ebeafa8c15a6f5303f51f1d7742ad0ef0df1ab3f7f76831d9687de",
     "Core\\Src\\stm32f1xx_hal_msp.c": "413bcfd17ae9092c1254bf39311472b92c0a4876df389a1adee90b98720aba5a",
     "Core\\Src\\reliability.c": "95b5b5c949d71f5a2b4eb03035568bd674442f4e0f08daa18556fa130c5bea54",
@@ -23,7 +23,8 @@
     "Drivers\\STM32F1xx_HAL_Driver\\Src\\stm32f1xx_hal_spi.c": "74c20012ae5e579f6f720b941e66cae7b39ca47d80d873dc53d2274519795802",
     "Core\\Src\\system_stm32f1xx.c": "6f13b57054f33b4dcb8f3f23fa05b2942d9dca8abd9a2a08ecde6f99693505a5",
     "Radio\\src\\pan3029_port.c": "032be24428b4f9464e7c2613df7acfab41b75c08c8b20bba80d48bc3b544a6b3",
-    "Radio\\src\\pan3029_rf.c": "d20863cd621962ddb1aa74726d50b8ef3a7d8b8cc1aa1f0465a8d559780d5db1",
+    "Radio\\src\\pan3029_rf.c": "8c32d0767d2eb955d96c6f572e42f5798b81e719c79ba7dc22110772b29b1015",
+    "Core\\Inc\\gps_signal.h": "e61a8191982b0573a8620c7e8779660c61c22777b350c9ab12013148e6baddc7",
     "Core\\Inc\\low_power.h": "c5e80aa20091b51601352a38d5387265d43dca4b4c4e5d2fa53817fe5d3d0f70",
     "Core\\Inc\\main.h": "2301d2158cdb7e1552267eb3bd102552ef1a7c9d9c4973c7174f93f6375b9691",
     "Core\\Inc\\nvstore.h": "5a63766da2a5ed622a069643714cfbf9b4678d0572d9e16592f7319e54afe866",
@@ -87,16 +88,16 @@
     "Drivers\\CMSIS\\Device\\ST\\STM32F1xx\\Include\\stm32f103xb.h": "d9c7c613d9fea74220892b4fbc3e80617493acad82a04bafadab2b4a7198399c",
     "Drivers\\CMSIS\\Device\\ST\\STM32F1xx\\Include\\stm32f1xx.h": "05e93fa3ddefb2e83d762b9ca4de36e3bba9cd8e9690400fe9f2c11fc0a3cef5",
     "Drivers\\CMSIS\\Device\\ST\\STM32F1xx\\Include\\system_stm32f1xx.h": "a54dfbb3480c672f532d472a6e84bcf34df6551771d2e9966c5a3503c676b6ab",
-    "tools\\build_watchdog.cjs": "ebd27aa5b280192ae52e27f7ecb84bdac98940dee9029a32cb11608f7130a7df",
-    "tools\\test_watchdog.cjs": "6efc19d55c3cb98e8eb8d2bfaff2afa382acf9028c4ec354fa9596c82c9020b8",
+    "tools\\build_watchdog.cjs": "ede529de0e681bfd911a959c821588d86ea5be63f262e001941fb25860d3978d",
+    "tools\\test_watchdog.cjs": "12a5c9e3670a4589d37a7aa1882394cc58cf440ecf727158f13f85e20b6c0a41",
     "tools\\test_low_power.cjs": "508155869a1bccc01f1c5481d49c70ec05396aebfdbb6c216cded09f127f3677",
-    "tools\\test_gpio_low_power.cjs": "906c47e531aec9b242edeb4557542950132053c15b8b6dd6ef755cfc1c9b1393",
-    "MDK-ARM\\STM32_ONLY_SEND.uvprojx": "4fdda9589cddd39aa80dc3bedd3d29b6289fc26c9a0bb853a710790c50427d42",
+    "tools\\test_gpio_low_power.cjs": "70ea21f0c463ffc5ecd2862a4fa034fb5cc6b6a29eabea5c3c24f1ca5c3594fb",
+    "MDK-ARM\\STM32_ONLY_SEND.uvprojx": "7b95d4b4a09ec247474cf30111117e2e7388a22205b1356b5360e13858aa4834",
     "MDK-ARM\\LY-020-software\\LY-020-software.sct": "4d875cf0c49546bd6ea6003f9d57b8519b0db18a8dcce82e7bea42d8217e2e5f"
   },
   "outputs": {
-    "STM32_ONLY_SEND.hex": "27ef8890c22c85fd6a2e1d9c2f8b6abbde8f9b53501f9eb707217f843e7f2683",
-    "STM32_ONLY_SEND.bin": "8f1d43550cf3b0017d299589b229e5f3a032f97c5d1dc0648f4e27111da1601d",
-    "STM32_ONLY_SEND.axf": "bc02675ff01be3b2fd902d12a8c3e017e40dda0390c5e77e1a416e11bcdc91e2"
+    "STM32_ONLY_SEND.hex": "74855b0c6b9a5c0559b39e9741d4dd2ff1ad0fb32b10ca30bb6e96018008777a",
+    "STM32_ONLY_SEND.bin": "988723ca24e5de23c7fbae826f11909ec27ac051a47d68ff7bd1068426edf3db",
+    "STM32_ONLY_SEND.axf": "6b5278a88ba6cccd1de09d72aa47e11e9ea8c75cb66714f3fc653a13a33ab2b3"
   }
 }

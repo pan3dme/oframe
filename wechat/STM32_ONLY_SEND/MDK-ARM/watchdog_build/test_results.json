@@ -1,14 +1,14 @@
 {
-  "passed": 12847,
+  "passed": 13652,
   "powerCutSaveBoundaries": 1119,
-  "powerCutVersionBoundaries": 1115,
+  "powerCutVersionBoundaries": 1117,
   "powerCutRecoveryBoundaries": 564,
   "powerCutModes": [
     "before write",
     "partial halfword erase/program"
   ],
-  "programmedBytes": 33056,
+  "programmedBytes": 39448,
   "lowest": "0x8000000",
-  "highest": "0x800811f",
+  "highest": "0x8009a17",
   "scope": "source-derived feed/work-time/long-term timing checks; persistence fault MODEL; HEX validation; no board execution"
 }
