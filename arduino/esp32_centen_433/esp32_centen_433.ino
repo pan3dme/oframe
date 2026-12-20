@@ -225,6 +225,7 @@ static void service_ble_rx(void) {
 class CentenBleCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer *server) {
         centen_clear_ble_notify();
+        centen_clear_ble_reply_notify();
         centen_set_ble_linked(true);
         gBleConnected = true;
         gBlePushEnabled = 0;   /* ????????????????syncing:true */
@@ -267,11 +268,18 @@ static void init_ble(void) {
 
 static void service_ble_notify(void) {
     if (!gBleConnected || !gBleChar) return;
-    char line[176];
+    char line[256];
     /* 强制队列优先：即使门控关闭（未 syncing:true）也转发 [ALLINFO]。
      * 保留 30ms 节流，避免与正常推送互相挤占。 */
     if (millis() - gBleNotifyTick >= 30UL) {
         if (force_pop_text(line, sizeof(line))) {
+            gBleChar->setValue(line);
+            gBleChar->notify();
+            gBleNotifyTick = millis();
+            return;
+        }
+        /* 命令回包（readinfo/config/MAPCT/bindDeviceId 等）：不受 syncing 门控。 */
+        if (centen_pop_ble_reply_notify(line, sizeof(line))) {
             gBleChar->setValue(line);
             gBleChar->notify();
             gBleNotifyTick = millis();

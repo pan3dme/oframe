@@ -201,7 +201,7 @@ page {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 84rpx;
+  min-height: 96rpx;
   padding: 0 24rpx;
   margin: 12rpx 0;
   background: #f7f9fc;
@@ -210,12 +210,30 @@ page {
   font-size: 28rpx;
   color: #333;
 }
-.relay-opt-name {
+.relay-opt-left {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+}
+.relay-opt-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.relay-opt-alias {
+  font-size: 24rpx;
+  color: #666;
+  margin-left: 8rpx;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .relay-opt-signal {
-  font-size: 22rpx;
+  flex-shrink: 0;
+  font-size: 28rpx;
   color: #07c160;
   margin-right: 12rpx;
   white-space: nowrap;

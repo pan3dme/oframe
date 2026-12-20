@@ -133,7 +133,10 @@
       <view class="cmd-title">选择要转发的中继</view>
       <view class="cmd-label">发现 {{relayNames.length}} 个中继，请选择</view>
       <view class="relay-opt" wx:for="{{relayNames}}" wx:key="name" data-name="{{item.name}}" bindtap="onSelectRelay">
-        <text class="relay-opt-name">📡 {{item.name}}</text>
+        <view class="relay-opt-left">
+          <text class="relay-opt-name">📡 {{item.name}}</text>
+          <text class="relay-opt-alias" wx:if="{{item.alias}}">({{item.alias}})</text>
+        </view>
         <text class="relay-opt-signal" wx:if="{{item.rssi !== null}}">RSSI {{item.rssi}} · SNR {{item.snr}}</text>
         <text class="relay-opt-arrow">›</text>
       </view>

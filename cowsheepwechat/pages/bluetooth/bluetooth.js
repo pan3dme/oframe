@@ -128,7 +128,7 @@ Page({
     if (s.relayListSeq > this._relaySeqSeen) {
       this._relaySeqSeen = s.relayListSeq
       if (s.relayList && s.relayList.length >= 1) {
-        this.setData({ relaySheetShow: true, relayNames: s.relayList })
+        this.setData({ relaySheetShow: true, relayNames: this._decorateRelayList(s.relayList) })
       }
     }
     // 当前蓝牙连接设备名（供 [LORA RX] 行显示，避免用管道里的原始发包设备）
@@ -323,6 +323,20 @@ Page({
     }
   },
 
+  // 中继列表附上云端别名（与记录列表 设备(别名) 一致；无别名/同名/- 不显示）
+  _decorateRelayList(list) {
+    const map = this._deviceRenameMap || {}
+    return (list || []).map(r => {
+      const al = map[r.name] || ''
+      return {
+        name: r.name,
+        rssi: r.rssi,
+        snr: r.snr,
+        alias: (al && al !== '-' && al !== r.name) ? al : ''
+      }
+    })
+  },
+
   // 加载云端设备别名表（deviceId -> rename），用于记录列表显示 设备(别名)
   _loadRenameMap() {
     dataCache.getDeviceList((cacheData) => {
@@ -331,6 +345,10 @@ Page({
       list.forEach(v => { if (v.deviceId) map[v.deviceId] = v.rename || '' })
       if (JSON.stringify(map) !== JSON.stringify(this._deviceRenameMap)) {
         this._deviceRenameMap = map
+        // 别名变化后刷新中继选择弹层的别名
+        if (this.data.relayNames && this.data.relayNames.length) {
+          this.setData({ relayNames: this._decorateRelayList(this.data.relayNames) })
+        }
         // 别名变化后刷新已解析记录（重算 alias）
         if (this.data.recordList.length) this._syncFromManager()
       }

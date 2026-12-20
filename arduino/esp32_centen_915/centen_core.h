@@ -108,6 +108,9 @@ void centen_print_settings(void);
 bool centen_pop_ble_notify(char *out, size_t size);
 void centen_clear_ble_notify(void);
 void centen_queue_ble_text(const char *text);
+/* 命令回包队列：不受小程序 syncing 门控，蓝牙连接即推。 */
+bool centen_pop_ble_reply_notify(char *out, size_t size);
+void centen_clear_ble_reply_notify(void);
 void centen_set_ble_sink(void (*sink)(const char *text));
 void centen_set_ble_linked(bool linked);
 

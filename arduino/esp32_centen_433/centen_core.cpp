@@ -191,6 +191,12 @@ static uint32_t gGpstmMin = 30;
 
 static char gBleQueue[8][176];
 static uint8_t gBleHead = 0, gBleTail = 0;
+/* 命令回包专用 BLE 队列（256B/条）：与受 syncing 门控的普通队列分开，
+ * 蓝牙连接即推送，保证未开同步时 readinfo/config/MAPCT 等回包不被丢弃。 */
+static char gBleReplyQueue[8][256];
+static uint8_t gBleReplyHead = 0, gBleReplyTail = 0;
+/* >0 表示正在执行指令：其 send_to_dtu 输出视为命令回包。 */
+static uint8_t gCommandReplyDepth = 0;
 
 static uint8_t gRadioTxActive = 0;
 static uint32_t gRadioTxTick = 0;
@@ -237,6 +243,27 @@ void centen_clear_ble_notify(void) {
 
 void centen_queue_ble_text(const char *text) {
     if (text && *text) queue_ble(text);
+}
+
+static void queue_ble_reply(const char *text) {
+    uint8_t next = (uint8_t)((gBleReplyHead + 1u) % 8u);
+    if (next == gBleReplyTail) gBleReplyTail = (uint8_t)((gBleReplyTail + 1u) % 8u);
+    strncpy(gBleReplyQueue[gBleReplyHead], text, sizeof(gBleReplyQueue[0]) - 1);
+    gBleReplyQueue[gBleReplyHead][sizeof(gBleReplyQueue[0]) - 1] = 0;
+    gBleReplyHead = next;
+}
+
+bool centen_pop_ble_reply_notify(char *out, size_t size) {
+    if (gBleReplyHead == gBleReplyTail || !out || !size) return false;
+    strncpy(out, gBleReplyQueue[gBleReplyTail], size - 1);
+    out[size - 1] = 0;
+    gBleReplyTail = (uint8_t)((gBleReplyTail + 1u) % 8u);
+    return true;
+}
+
+void centen_clear_ble_reply_notify(void) {
+    gBleReplyHead = gBleReplyTail = 0;
+    memset(gBleReplyQueue, 0, sizeof(gBleReplyQueue));
 }
 
 void centen_set_ble_sink(void (*sink)(const char *text)) {
@@ -699,7 +726,9 @@ static void send_to_dtu(const char *lora, int rssi, int snr) {
              "\"tm\":%lu,\"rssi\":%d,\"snr\":%d}}",
              esc, gName, (unsigned long)centen_now_sec(), rssi, snr);
     queue_dtu(out);
-    queue_ble(out);
+    /* 指令执行期间产生的输出属于命令回包：走不受 syncing 门控的独立队列。 */
+    if (gCommandReplyDepth) queue_ble_reply(out);
+    else queue_ble(out);
     centen_debug_printf("[DTU Q TX] %s\r\n", out);
 }
 
@@ -1526,7 +1555,7 @@ static void service_ping_watchdog(void) {
 #endif
 }
 
-static void execute_command(CentenCommand *cmd, bool from_ble) {
+static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
     const char *c = cmd->cmd;
     char *v = cmd->value;
     if (strcmp(c, "bindDeviceId") == 0) {
@@ -1701,6 +1730,14 @@ static void execute_command(CentenCommand *cmd, bool from_ble) {
     } else {
         centen_debug_printf("[CMD] ? %s\r\n", c);
     }
+}
+
+/* 指令执行期间 send_to_dtu 的输出属于“命令回包”，走不受 syncing 门控的
+ * 独立 BLE 队列；由 wrapper 统一维护 gCommandReplyDepth。 */
+static void execute_command(CentenCommand *cmd, bool from_ble) {
+    if (gCommandReplyDepth < 255u) gCommandReplyDepth++;
+    execute_command_impl(cmd, from_ble);
+    if (gCommandReplyDepth) gCommandReplyDepth--;
 }
 
 static void process_command_frame(char *buf, bool from_ble) {
