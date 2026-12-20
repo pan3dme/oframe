@@ -1023,14 +1023,14 @@ static void sendReadInfoMessage(void)
 #endif
     }
   } else if (readInfoValue == 3) {
-    /* 农场中心坐标：未设置过回 "0,0"（与 C 指令回包逻辑一致） */
+    /* 农场中心坐标：未设置过回 "0,0"（与 MAPCT 指令回包逻辑一致） */
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|COORD|%s|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (centerStr[0] != '\0') ? centerStr : "0,0",
              (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|COORD|%s|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|",
              MSG_TYPE_READINFO, deviceName,
              (centerStr[0] != '\0') ? centerStr : "0,0");
 #endif
@@ -2991,7 +2991,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
           }
         }
         /* C: 9|v0-0|C|26.52958,109.39087  ?? 设置农场中心坐标并持久化 */
-        else if (strcmp(fields[2], "C") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "MAPCT") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int32_t la = 0, lo = 0;
             const char *comma = strchr(fields[3], ',');
@@ -3013,7 +3013,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               printf("[CMD] 中心坐标已存: %s\r\n", centerStr);
             } else {
               /* 非法：不写内存、不??Flash，保留上一次的合法??*/
-              printf("[CMD] C: 无效，保留%s: %s\r\n",
+              printf("[CMD] MAPCT: 无效，保留%s: %s\r\n",
                      (centerStr[0] != '\0') ? centerStr : "(未设??", fields[3]);
             }
             /* 无论本次是否合法都上报当前坐标：

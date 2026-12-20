@@ -195,7 +195,7 @@ static int batteryValue = 85;    /* 电量(%): 每次对时上报前 ADC 实测�
 static char configStr[32] = "30,0M,0M"; // 默认配置: 30分钟上报周期,开机时间0M,接收时间0M（可通过DTU修改）�?
 static char centerStr[32] = "";      // 农场中心坐标 "lat,lng"（空=未设置）
 /* 中心坐标数值缓存（1e-5 度）：还原子设备"相对偏移"上报用�?
- * �?centerStr �?加载Flash / mapcenter 设置 两处同步 */
+ * �?centerStr �?加载Flash / MAPCT 设置 两处同步 */
 static int32_t relayCenterLat = 0;
 static int32_t relayCenterLng = 0;
 static uint8_t relayCenterValid = 0;
@@ -1721,7 +1721,7 @@ static void sendCenterToDtu(void) {
 
 /* =====================================================================
  * @brief  中心坐标字符�?-> 数值缓存（1e-5 度）
- * @note   加载 Flash 后、mapcenter 设置后调用；解析失败置无�?
+ * @note   加载 Flash 后、MAPCT 设置后调用；解析失败置无�?
  * ===================================================================== */
 static void syncRelayCenter(void) {
   double la = 0.0, lo = 0.0;
@@ -2033,7 +2033,7 @@ static void parseDtuCommand(char *buf) {
     printf("[DTU] reboot\r\n");
     HAL_Delay(500);
     recoveryReboot(CENTEN_FAULT_CMD); /* 记录重启原因，重启后上报 RECBOOT|6 */
-  } else if (strcmp(cmd, "mapcenter") == 0) {
+  } else if (strcmp(cmd, "MAPCT") == 0) {
     /* 设置农场中心坐标：先验格式和地理范围，只有合法才写内�?+ Flash�?
      * �?double 解析，避�?109.39087 这类 8 位有效数字被 float 截断�?*/
     double la = 0.0, lo = 0.0;

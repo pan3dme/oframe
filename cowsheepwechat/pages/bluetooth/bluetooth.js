@@ -646,6 +646,42 @@ Page({
       loraHzValue: val === 433 ? 915 : 433
     })
   },
+  // 快捷填充：农场中心 — 从登录信息读取 mapcenter，生成 {"cmd":"MAPCT","value":"lat,lng"}
+  onQuickFarmCenter() {
+    let serverData = null
+    try {
+      serverData = getApp().globalData.serverData || wx.getStorageSync('login_server_data')
+    } catch (e) { /* ignore */ }
+    let center = ''
+    if (serverData && serverData.data) {
+      const attrs = serverData.data.attributes
+      if (Array.isArray(attrs)) {
+        const item = attrs.find(a => a && a.columnName === 'mapcenter')
+        if (item && item.columnValue) center = String(item.columnValue)
+      }
+      if (!center && serverData.data.mapcenter) center = String(serverData.data.mapcenter)
+    }
+    if (!center || center === '-') {
+      wx.showToast({ title: '未获取到农场坐标', icon: 'none' })
+      return
+    }
+    const parts = String(center).split(/[｜|,，]\s*/)
+    if (parts.length < 2) {
+      wx.showToast({ title: '坐标格式有误', icon: 'none' })
+      return
+    }
+    const lat = parseFloat(parts[0])
+    const lng = parseFloat(parts[1])
+    if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) {
+      wx.showToast({ title: '坐标格式有误', icon: 'none' })
+      return
+    }
+    const value = lat.toFixed(5) + ',' + lng.toFixed(5)
+    this.setData({
+      cmdText: JSON.stringify({ cmd: 'MAPCT', value, time: 0 }),
+      cmdQuickSelected: 20
+    })
+  },
 
   onCmdInput(e) {
     this.setData({ cmdText: e.detail.value, cmdQuickSelected: 0 })

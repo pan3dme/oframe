@@ -1392,7 +1392,7 @@ static void execute_command(CentenCommand *cmd) {
         save_reboot_reason(CENTEN_RST_REASON_RELAY);
         delay(500);
         esp_restart();
-    } else if (strcmp(c, "mapcenter") == 0) {
+    } else if (strcmp(c, "MAPCT") == 0) {
         double la = 0, lo = 0;
         if (center_parse(v, &la, &lo)) {
             int32_t laI = (int32_t)(la * 100000.0 + (la >= 0 ? 0.5 : -0.5));

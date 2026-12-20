@@ -12,8 +12,8 @@
  *   - 对时（4|ts|relay）+ 晶振偏差采样/收敛/EMA 补偿
  *   - GPS 自动时段上报、提前搜星、连续跟踪（upgps|N）、卫星授时兜底
  *   - 下发指令: realyname / upgps / sendmode / debug / devicecount / readinfo /
- *     rxstat / txpower / C / A / relayreboot / searchtime / extendtime / lorahz
- *   - readinfo 1~10 全部子项（DRIFT/RSSI/COORD/UID/SRCH/txrx/errstat/INFO/config/extendtime）
+ *     rxstat / txpower / MAPCT / A / relayreboot / searchtime / extendtime / lorahz
+ *   - readinfo 1~10 全部子项（DRIFT/RSSI/MAPCT/UID/SRCH/txrx/errstat/INFO/config/extendtime）
  *   - 配置/中心坐标/复位原因/发送超时 回帧；指令确认帧
  *   - 深睡省电（ESP32 deep sleep，RTC 内存保持状态）
  *   - 链路沉默 2 小时自恢复重启
@@ -959,11 +959,11 @@ static void sendReadInfoMessage(void) {
     }
   } else if (readInfoValue == 3) {
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|COORD|%s|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (centerStr[0] != '\0') ? centerStr : "0,0", (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|COORD|%s|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|",
              MSG_TYPE_READINFO, deviceName, (centerStr[0] != '\0') ? centerStr : "0,0");
 #endif
   } else if (readInfoValue == 5) {
@@ -2043,7 +2043,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
             }
           }
         }
-        else if (strcmp(fields[2], "C") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "MAPCT") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int32_t la = 0, lo = 0;
             const char *comma = strchr(fields[3], ',');
@@ -2061,7 +2061,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
               saveStr("center", centerStr);
               Serial.printf("[CMD] 中心坐标: %s\r\n", centerStr);
             } else {
-              Serial.printf("[CMD] C 无效，保留: %s\r\n",
+              Serial.printf("[CMD] MAPCT 无效，保留: %s\r\n",
                             (centerStr[0] != '\0') ? centerStr : "(未设置)");
             }
             centerNeedReport = 1;

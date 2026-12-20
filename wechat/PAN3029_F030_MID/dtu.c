@@ -540,7 +540,7 @@ int dtu_expand_coord(const char *src, char *dst, int dstSize) {
   if (sscanf(segBuf, "%ld,%ld", &latOff, &lngOff) != 2)
     return -1;
 
-  /* 基准点：mapcenter 保存的农场中心坐标 */
+  /* 基准点：MAPCT 保存的农场中心坐标 */
   if (centerStr[0] == '\0')
     return -2;
 
@@ -656,7 +656,7 @@ static void parseDtuCommand(char *buf) {
     printf("[DTU CMD] 执行设备重启...\r\n");
     Delay_Ms(500);
     NVIC_SystemReset();
-  } else if (strcmp(cmd, "mapcenter") == 0) {
+  } else if (strcmp(cmd, "MAPCT") == 0) {
     /* 设置农场中心坐标：校验格式和范围，合法才写内存 + Flash。
      * 用 double 解析，避免 8 位有效数字被 float 截断 */
     double la = 0.0, lo = 0.0;
@@ -667,7 +667,7 @@ static void parseDtuCommand(char *buf) {
       flash_save_all();
       printf("[DTU CMD] 中心坐标已永久保存: %s\r\n", centerStr);
     } else {
-      printf("[DTU CMD] mapcenter: 坐标非法已拒绝(原值=%s 保持): %s\r\n",
+      printf("[DTU CMD] MAPCT: 坐标非法已拒绝(原值=%s 保持): %s\r\n",
              centerStr, val);
     }
     /* 无论是否合法都回报当前内存中的坐标 */

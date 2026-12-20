@@ -299,7 +299,7 @@ Page({
   },
 
   // 快捷指令：设置农场中心位置 — 从登录信息中读取 mapcenter
-  // 指令格式：{"cmd":"C","value":"lat,lng"}，lat/lng 保留 5 位小数（逗号分隔）
+  // 指令格式：{"cmd":"MAPCT","value":"lat,lng"}，lat/lng 保留 5 位小数（逗号分隔）
   onQuickFarmCenter() {
     // 读取登录时服务器返回的 mapcenter（与 settings.js _readMapCenter 一致）
     let serverData = null
@@ -336,7 +336,7 @@ Page({
     // 保留 5 位小数，英文逗号分隔（与示例格式 "26.52958,109.39087" 一致）
     const value = lat.toFixed(5) + ',' + lng.toFixed(5)
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'C', value, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'MAPCT', value, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 20
     })
     this.addLog('info', '已生成农场中心指令: ' + value)

@@ -46,6 +46,7 @@
             <button class="cmd-quick-btn {{cmdQuickSelected === 18 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickRelayReboot">🔄 重启中继</button>
             <button class="cmd-quick-btn {{cmdQuickSelected === 25 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickRelayName">📝 修改设备名</button>
             <button class="cmd-quick-btn {{cmdQuickSelected === 28 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickLoraHz">📻 LORA HZ({{loraHzValue}})</button>
+<button class="cmd-quick-btn {{cmdQuickSelected === 20 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickFarmCenter">🏠 农场中心</button>
           </view>
         </block>
         <view class="cmd-synctime-hint" wx:else>
