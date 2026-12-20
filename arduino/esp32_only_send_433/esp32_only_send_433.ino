@@ -42,7 +42,7 @@
 #include "gps_signal.h"
 
 /* ============================== 版本/常量 ============================== */
-#define DEMO_VER            "V2.22-ESP"
+#define DEMO_VER            "V2.23-ESP"
 #define APP_VERSION         32u
 
 #define TX_LEN              128
