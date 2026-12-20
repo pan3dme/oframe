@@ -175,7 +175,11 @@ check(stop.indexOf('LowPower_PrepareStop();') < stop.indexOf('while ((int32_t)(w
 check(stop.indexOf('LowPower_AfterStop();') > stop.indexOf('Safety_AfterStop();'),'restore pins only after full sleep interval');
 check(stop.indexOf('LowPower_AfterStop();') < stop.indexOf('if (savedRadioIrq)'),'restore GPIO before enabling radio IRQ');
 const old=read('backups/gpio_low_power_20261128/Core/Src/main.c');
-check(stop.replace(/  LowPower_(?:PrepareStop|AfterStop)\(\);\r?\n/g,'')===body(old,'enterStopUntil'),'all existing STOP scheduling/watchdog/download-window logic preserved');
+const wakeBound='  wakeRtc = txBoundWake(rtcNow, wakeRtc);'
+check(stop.indexOf(wakeBound)>stop.indexOf('wakeRtc = syncedRtcSec + localDelta;') &&
+  stop.indexOf(wakeBound)<stop.indexOf('if ((int32_t)(wakeRtc - rtcNow) <= 1)'),
+  'apply TX deadline in RTC domain before entering STOP')
+check(stop.replace(/  wakeRtc = txBoundWake\(rtcNow, wakeRtc\);\r?\n/,'').replace(/  LowPower_(?:PrepareStop|AfterStop)\(\);\r?\n/g,'')===body(old,'enterStopUntil'),'all existing STOP scheduling/watchdog/download-window logic preserved');
 for(const name of ['HAL_UART_RxCpltCallback','HAL_UART_ErrorCallback'])
   check(body(main,name).includes('huart->Instance == USART3 && gpsPowerState'),'ignore stale IRQ after GPS off '+name);
 check(main.includes('huart1.Init.Mode = UART_MODE_TX;') && msp.includes('GPIO_MODE_ANALOG; /* Debug UART is TX-only. */'),'debug UART leaves unused RX analog');

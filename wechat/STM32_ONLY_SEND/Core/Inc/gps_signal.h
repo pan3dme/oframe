@@ -199,7 +199,7 @@ static uint32_t gpsBudget(unsigned battery, uint32_t minutes) {
 /* V2.21 on-air status. Snapshot at decision time, before sleep expires GSV.
  * Failure status is a single reason letter; success keeps letter+2-digit sats. */
 #define GPS_STATUS_SIZE 8u
-#define GPS_VER_TAG     "V2.23"   /* 失败帧末尾固件标签，两端统一 5 字符 */
+#define GPS_VER_TAG     DEMO_VER   /* 失败帧末尾固件标签，两端统一 5 字符 */
 
 static unsigned gpsTwoDigits(unsigned n) {
     return n > 99u ? 99u : n;

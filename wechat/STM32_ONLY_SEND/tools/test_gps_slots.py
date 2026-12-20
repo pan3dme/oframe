@@ -100,7 +100,7 @@ class Locator:
     def erase(self):
         ptr=self.c.reg_read(UC_ARM_REG_R0)
         addr=int.from_bytes(self.c.mem_read(ptr+8,4),'little')
-        assert addr in (0x0800e400,0x0800fc00)
+        assert addr in (0x0800e000,0x0800e400,0x0800fc00)
         self.c.mem_write(addr,b'\xff'*1024)
         self.erases+=1
     def program(self):
@@ -192,26 +192,26 @@ if __name__ == '__main__':
     a.w('nextTxTimestamp',slot-244)
     a.call('OnMaster')
     assert a.rx==1 and a.sent[0].startswith('1|v0-0|0.0,0.0|') and not a.powerups
-    assert a.sent[0].endswith('|0B|0|S000000|')
+    assert a.sent[0].endswith('|0B|0|S|V2.25|')
     a=Locator()
     a.c.mem_write(symbols['configStr'],b'30,0M,00,6\0')
     a.call('OnMaster')
     assert a.rx==1 and a.sent[0].startswith('2|v0-0|') and not a.powerups
     a=Locator(empty).run()
     assert a.pre in range(120000,124001)
-    assert a.sent[0].endswith('|121|N000000|'), a.sent
+    assert a.sent[0].endswith('|121|N|V2.25|'), a.sent
     for data in (b'',weak,multi,bad,good[:-4]+b'00\r\n'):
         a=Locator(data).run()
         assert a.pre==241000 and '0.0,0.0' in a.sent[0]
-        expected='X000000' if not data else 'W020019' if data==weak else 'D000000'
-        assert a.sent[0].endswith('|240|'+expected+'|'), a.sent
+        expected='X' if not data else 'W' if data==weak else 'D'
+        assert a.sent[0].endswith('|240|'+expected+'|V2.25|'), a.sent
     assert Locator(empty+nmea('GNGSA,A,3,10,13,15,20,,,,,,,,,2.5,2.0,1.5,1')).run().pre==241000
     assert Locator(lambda t: empty if t < 90000 else b'').run().pre==241000
-    assert Locator(battery=29).run().sent[0].endswith('|0B|0|B000000|')
-    assert Locator(battery=39).run().sent[0].endswith('|240|B040433|')
+    assert Locator(battery=29).run().sent[0].endswith('|0B|0|B|V2.25|')
+    assert Locator(battery=39).run().sent[0].endswith('|240|B|V2.25|')
     assert Locator(battery=40).run().ms==301000
     a=Locator(battery=60).run()
-    assert a.ms==481000 and a.sent[0].endswith('|243|E040433|'),a.sent
+    assert a.ms==481000 and a.sent[0].endswith('|243|E|V2.25|'),a.sent
     assert Locator(fix=450000).run(1).ms<453000
     assert Locator(lambda t: strong if t<332000 else weak).run().ms==361000
     assert Locator(cmd=b'9|v0-0|extendtime|2').run().ms==361000
@@ -228,7 +228,7 @@ if __name__ == '__main__':
     a=Locator(fix=245000)
     a.w('debugEnabled',1,1)
     a.run(1)
-    assert a.sent[0].endswith('|E040433|1|') and a.sent[1].endswith('|R08|2|')
+    assert a.sent[0].endswith('|E|V2.25|1|') and a.sent[1].endswith('|R08|2|')
     a=Locator(fix=12500)
     a.w('debugEnabled',1,1)
     assert a.run().sent[0].endswith('|12|A08|1|')
@@ -244,7 +244,7 @@ if __name__ == '__main__':
     a=Locator(sky=weak)
     a.c.mem_write(symbols['configStr'],b'30,0M,00,6\0')
     frames=a.command('upgps|0')
-    assert frames[-1].startswith('5|v0-0|0.0,0.0|') and frames[-1].endswith('|240|W020019|'),frames
+    assert frames[-1].startswith('5|v0-0|0.0,0.0|') and frames[-1].endswith('|240|W|V2.25|'),frames
     # Boundary frames with both count and status. Use the actual TX/CRC path.
     a=Locator(battery=99)
     a.w('debugEnabled',1,1)
@@ -261,8 +261,8 @@ if __name__ == '__main__':
         assert len(a.sent[-1])==45,a.sent
         return a.sent[-1]
     assert emit(1,b'R99')=='5|v3-99|-90.00000,-180.00000|99|1200|R99|999|'
-    assert emit(0,b'W999999')=='5|v3-99|0.0,0.0|99|1023.99K|1200|W999999|999|'
-    print('PASS: status A/R/U/T, N/W/E/B/X/D/S, worst-case lengths, count and CRC')
+    assert emit(0,b'W')=='5|v3-99|0.0,0.0|99|1023.99K|1200|W|V2.25|999|'
+    print('PASS: status A/R/U/T, N/W/E/B/X/D/S and firmware tag, worst-case lengths, count and CRC')
     print('All GPS slot tests passed.')
     # Commands enter through the real RX window, with NUL and CRC16.
     a=Locator()

@@ -98,9 +98,9 @@ for(const torn of [false,true])for(let c=0;c<=total;c++){
 cut=Infinity;tearMode=false;
 for(let key=0;key<magics.length;key++) save(key,Buffer.from([key,0,0,0]));
 for(let key=0;key<magics.length;key++) check(load(key).equals(Buffer.from([key,0,0,0])),'all seven keys '+key);
-// Firmware-marker writes use the first reserved page and a four-byte payload.
+// Migrate the old version marker to the journaled version/mode/debug record.
 cut=Infinity;tearMode=false;flash=Buffer.alloc(PAGE*8,255);
-const oldVersion=Buffer.from([5,0,0,0]),newVersion=Buffer.from([6,0,0,0]);
+const oldVersion=Buffer.from([5,0,0,0]),newVersion=Buffer.from([34,0,0,0,255,1,0x46,0x52]);
 save(0,oldVersion);const versionBaseline=Buffer.from(flash);
 steps=0;save(0,newVersion);const versionSteps=steps;
 for(const torn of [false,true])for(let c=0;c<=versionSteps;c++){

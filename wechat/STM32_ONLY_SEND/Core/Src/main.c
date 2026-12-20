@@ -46,7 +46,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER     "V2.23"
+#define DEMO_VER     "V2.25"
 #define GPS_MIN_BATTERY_PCT 30u /* below this: GPS off; LoRa remains available */
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
@@ -107,11 +107,7 @@ static uint8_t debugEnabled = 1;   /* debug 指令值（0/1，Flash 持久化，
 #define SRCHTM_MAGIC        0xA5A55A5F  /* change to invalidate flash data */
 #define VER_FLASH_ADDR      0x0800E000  /* firmware version marker (8th page from end) */
 #define VER_MAGIC           0xA5A55A60  /* change to invalidate version marker */
-#define SENDMODE_FLASH_ADDR 0x0800DC00  /* sendmode value storage (9th page from end) */
-#define SENDMODE_MAGIC      0xA5A55A61  /* change to invalidate flash data */
-#define DEBUG_FLASH_ADDR    0x0800D800  /* debug flag storage (10th page from end) */
-#define DEBUG_MAGIC         0xA5A55A62  /* change to invalidate flash data */
-#define APP_VERSION         32u          /* bump on EVERY new program: if it differs
+#define APP_VERSION         34u          /* bump on EVERY new program: if it differs
                                        * from the Flash marker, the first cycle
                                        * reports all readinfo items once, then
                                        * the new version is stored */
@@ -233,6 +229,11 @@ static uint8_t  loraTxMax = LORA_TX_MAX; /* 运行时单帧空口上限，默认
 #define WINDOW_PRINT_MAX_ROUNDS 20     /* 上报超过此次数后停止所有接收窗口打??*/
 static uint8_t windowPrintOff = 0;     /* 一次性标记：??1 后窗口静默（回绕也不恢复??
                                         * 断电重启才复位）——长期部署减少串口日志噪??*/
+/* RTC starts at zero on each boot. Only a local PAN3029 TXDONE refreshes
+ * this baseline. Network sync, work windows and RX do not affect it. */
+#define TX_SILENCE_SEC (4u * 3600u)
+#define TX_RECOVERY_ATTEMPTS 3u
+static uint32_t lastTxDoneRtc;
 /* Only scheduled type 2/type 1 reports set this monotonic RTC anchor.
  * Command UPGPS (type 5) and auxiliary replies must not affect it. */
 static uint32_t periodicLastRtc;
@@ -382,10 +383,7 @@ static void loadConfigFromFlash(void);
 static void saveConfigToFlash(const char *str);
 static void loadTxPowerFromFlash(void);
 static void saveTxPowerToFlash(uint8_t power);
-static void loadSendModeFromFlash(void);
-static void saveSendModeToFlash(uint8_t mode);
-static void loadDebugFromFlash(void);
-static void saveDebugToFlash(uint8_t enabled);
+static void saveRuntimeSettings(void);
 static void loadDeviceCountFromFlash(void);  /* 子设备总台??默认30, devicecount 指令可改) */
 static void saveDeviceCountToFlash(uint8_t count);
 static void loadCenterFromFlash(void);
@@ -563,47 +561,6 @@ static void saveTxPowerToFlash(uint8_t power)
   nvSaveOrReset(TXPWR_FLASH_ADDR, TXPWR_MAGIC, &value, sizeof(value));
 }
 
-/**
- * @brief  Load sendmode value from flash (sendmode cmd; default 0)
- */
-static void loadSendModeFromFlash(void)
-{
-  uint32_t value;
-  if (NvStore_Load(SENDMODE_FLASH_ADDR, SENDMODE_MAGIC, &value, sizeof(value), 0u) &&
-      value <= 255u)
-    sendModeVal = (uint8_t)value;
-}
-
-/**
- * @brief  Save sendmode value to flash
- */
-static void saveSendModeToFlash(uint8_t mode)
-{
-  uint32_t value = mode;
-  nvSaveOrReset(SENDMODE_FLASH_ADDR, SENDMODE_MAGIC, &value, sizeof(value));
-}
-
-/**
- * @brief  Load debug flag from flash (debug cmd; default 1)
- */
-static void loadDebugFromFlash(void)
-{
-  uint32_t value;
-  if (NvStore_Load(DEBUG_FLASH_ADDR, DEBUG_MAGIC, &value, sizeof(value), 0u) &&
-      value <= 1u)
-    debugEnabled = (uint8_t)value;
-}
-
-/**
- * @brief  Save debug flag to flash
- */
-static void saveDebugToFlash(uint8_t enabled)
-{
-  uint32_t value = enabled;
-  nvSaveOrReset(DEBUG_FLASH_ADDR, DEBUG_MAGIC, &value, sizeof(value));
-}
-
-
 /* Share the existing journaled search page. V2.19 stored only the first word.
  * Legacy pages without a footer have an erased (0xffffffff) second word. */
 typedef struct {
@@ -641,26 +598,37 @@ static void nvSaveOrReset(uint32_t page, uint32_t magic,
 
 }
 
-/**
- * @brief firmware upgrade marker: compare APP_VERSION against the Flash copy
- * @note  new program flashed (or marker page erased/invalid) -> flag ONE
- *        readinfo cycle (readInfoValue=0 reports all 6 kinds back-to-back,
- *        2s apart) and store the new version. Same version -> nothing extra.
- */
+/* The linker reserves E000..FFFF only. Keep the firmware marker as the
+ * first word and store both flags in the same atomic NvStore transaction.
+ * V2.24 used a four-byte version record. Its flags never had valid pages. */
+typedef struct {
+  uint32_t version;
+  uint8_t mode;
+  uint8_t debug;
+  uint16_t format;
+} RuntimeSettings;
+#define RUNTIME_FORMAT 0x5246u
+
+static void saveRuntimeSettings(void)
+{
+  RuntimeSettings cfg = {APP_VERSION, sendModeVal, debugEnabled, RUNTIME_FORMAT};
+  nvSaveOrReset(VER_FLASH_ADDR, VER_MAGIC, &cfg, sizeof(cfg));
+}
+
 static void checkVersionReportFlag(void)
 {
-  uint32_t stored = 0;
-  uint32_t cur    = APP_VERSION;
-
-  if (NvStore_Load(VER_FLASH_ADDR, VER_MAGIC, &stored, sizeof(stored), 0u) &&
-      stored == cur)
-    return;
-
+  RuntimeSettings cfg;
+  if (NvStore_Load(VER_FLASH_ADDR, VER_MAGIC, &cfg, sizeof(cfg), 0u) &&
+      cfg.format == RUNTIME_FORMAT && cfg.debug <= 1u) {
+    sendModeVal = cfg.mode;
+    debugEnabled = cfg.debug;
+    if (cfg.version == APP_VERSION) return;
+  }
+  /* Unknown or version-only records keep the compiled defaults. */
   readInfoNeedReport = 1;
-  readInfoValue = 0;   /* 0 = report all 6 readinfo kinds once */
-  printf("[VER] 固件%lu为新(已存flash %lu)，readinfo x6待上报\r\n",
-         (unsigned long)cur, (unsigned long)stored);
-  nvSaveOrReset(VER_FLASH_ADDR, VER_MAGIC, &cur, sizeof(cur));
+  readInfoValue = 0;
+  printf("[VER] %s readinfo x11\r\n", DEMO_VER);
+  saveRuntimeSettings();
 }
 
 /**
@@ -778,7 +746,56 @@ static uint16_t loraCrc16(const uint8_t *data, uint16_t len)
   return crc;
 }
 
-static void loraTx(const char *msg, uint8_t withRx)
+static uint8_t txGuardDue(uint32_t now)
+{
+  return (uint32_t)(now - lastTxDoneRtc) >= TX_SILENCE_SEC;
+}
+
+/* Use raw RTC seconds AFTER converting wall time to a wake target. */
+static uint32_t txBoundWake(uint32_t now, uint32_t target)
+{
+  uint32_t elapsed = now - lastTxDoneRtc;
+  if (elapsed >= TX_SILENCE_SEC) return now;
+  if ((int32_t)(target - now) <= 0) return target;
+  uint32_t left = TX_SILENCE_SEC - elapsed;
+  return target - now > left ? now + left : target;
+}
+
+/* Main context only. Mask late edges until the PAN3029 has been reset and
+ * loraTryInit has cleared the pending edge and re-enabled EXTI2. */
+static void rebuildRadio(void)
+{
+  Safety_Begin(STAGE_RADIO, 10000u);
+  HAL_NVIC_DisableIRQ(EXTI2_IRQn);
+  rxWindowArmed = 0u;
+  rf_set_transmit_flag(RADIO_FLAG_IDLE);
+  rf_set_recv_flag(RADIO_FLAG_IDLE);
+  HAL_GPIO_WritePin(LORA_CSN_GPIO_Port, LORA_CSN_Pin, GPIO_PIN_SET);
+  HAL_GPIO_WritePin(LORA_RST_GPIO_Port, LORA_RST_Pin, GPIO_PIN_RESET);
+  if (HAL_SPI_DeInit(&hspi1) != HAL_OK) Safety_Reset(RESET_SPI);
+  __HAL_RCC_SPI1_FORCE_RESET();
+  __HAL_RCC_SPI1_RELEASE_RESET();
+  MX_SPI1_Init();
+  loraInitFirstTime();
+}
+
+static uint8_t tryTx(uint8_t *frame, uint8_t size)
+{
+  uint32_t txTime = 0;
+  Safety_Begin(STAGE_TX, 8000u);
+  rf_set_transmit_flag(RADIO_FLAG_IDLE);
+  uint32_t start = HAL_GetTick();
+  if (rf_single_tx_data(frame, size, &txTime) != RF_OK) return 0u;
+  while (rf_get_transmit_flag() != RADIO_FLAG_TXDONE) {
+    if (HAL_GetTick() - start >= TX_DONE_WAIT_MS) return 0u;
+    gpsPumpRadio();
+    wdg_feed();
+  }
+  lastTxDoneRtc = rtc_read_counter();
+  return 1u;
+}
+
+static uint8_t loraTx(const char *msg, uint8_t withRx)
 {
   char frame[TX_LEN];
   const char *out = msg;
@@ -806,7 +823,6 @@ static void loraTx(const char *msg, uint8_t withRx)
    * CRC16 covers <text><NUL>. Cap keeps total (len+3) <= LORA_TX_MAX. */
   uint8_t txbuf[LORA_TX_MAX + 4u];
   uint32_t len = strlen(out);
-  uint32_t tx_time = 1000u, start;
   uint16_t crc;
   uint8_t txFail = 0u;
   if (len > (uint32_t)loraTxMax - 3u)
@@ -816,36 +832,35 @@ static void loraTx(const char *msg, uint8_t withRx)
   crc = loraCrc16(txbuf, (uint16_t)(len + 1u));
   txbuf[len + 1u] = (uint8_t)(crc & 0xFFu);
   txbuf[len + 2u] = (uint8_t)(crc >> 8);
-  Safety_Begin(STAGE_TX, 8000u);
-  rf_set_transmit_flag(RADIO_FLAG_IDLE);
-  start = HAL_GetTick();
-  if (rf_single_tx_data(txbuf, (uint8_t)(len + 3u), &tx_time) != RF_OK)
-    Safety_Reset(RESET_TX);
-  while (rf_get_transmit_flag() == RADIO_FLAG_IDLE) {
-    gpsPumpRadio();
-    if ((uint32_t)(HAL_GetTick() - start) >= TX_DONE_WAIT_MS) {
+  /* Routine reports are never duplicated. On failure rebuild before the
+   * existing TXTO diagnostic. The four-hour recovery gets bounded retries. */
+  uint8_t recovery = txGuardDue(rtc_read_counter());
+  unsigned attempts = recovery ? TX_RECOVERY_ATTEMPTS : 1u;
+  if (recovery) {
+    rebuildRadio();
+    wdg_feed();
+    gpsRadioDelay(RADIO_WAKE_LEAD_SEC * 1000u);
+  }
+  for (;;) {
+    if (tryTx(txbuf, (uint8_t)(len + 3u))) break;
+    if (withRx) ++txFailCount;
+    printf("[RF] TX failed seq=%lu attempts-left=%u\r\n",
+           (unsigned long)tx_count, attempts - 1u);
+    --attempts;
+    if (!attempts && (recovery || !withRx)) Safety_Reset(RESET_TX);
+    rebuildRadio();
+    if (!attempts) {
       txFail = 1u;
       break;
     }
     wdg_feed();
+    gpsRadioDelay(RADIO_WAKE_LEAD_SEC * 1000u +
+                  (HAL_GetTick() ^ HAL_GetUIDw0()) % 701u);
   }
-  if (txFail && !withRx) {
-    Safety_Reset(RESET_TX);   /* 辅助帧发送失败：按原硬复位自愈 */
-  }
-  if (txFail && withRx) {
-    txFailCount++;          /* 统计：上行发送失败，供 rxstat 查询 */
-    /* 等不到 TX_DONE = 帧没发出去：保守退役射频（STB3+PA断电+清IRQ），
-     * 不开接收窗口；置标记由 reportPendingMessages 补发 8 提示帧 */
+  if (txFail) {
     txTimeoutSourceCount = tx_count;
     txTimeoutNeedReport = 1u;
     txFailSkipWindow = 1u;
-    HAL_NVIC_DisableIRQ(EXTI2_IRQn);
-    if (rf_set_mode(RF_MODE_STB3) != RF_OK || rf_set_ldo_pa_off() != RF_OK)
-      Safety_Reset(RESET_RX);
-    rf_clr_irq(0x7Fu);
-    rf_set_recv_flag(RADIO_FLAG_IDLE);
-    __HAL_GPIO_EXTI_CLEAR_IT(GPIO_PIN_2);
-    HAL_NVIC_ClearPendingIRQ(EXTI2_IRQn);
   } else if (withRx) {
     /* 发送成功才开窗：排除迟到 TX ISR，先清 MCU 挂起态再进 RX，
      * 紧随其后的下行指令不丢 */
@@ -862,9 +877,11 @@ static void loraTx(const char *msg, uint8_t withRx)
     HAL_NVIC_EnableIRQ(EXTI2_IRQn);
   }
   rf_set_transmit_flag(RADIO_FLAG_IDLE);
-  Safety_Begin(withRx ? STAGE_RX : STAGE_MAIN, withRx ? RX_STAGE_LIMIT_MS : 15000u);
+  if (withRx && !txFail) Safety_Begin(STAGE_RX, RX_STAGE_LIMIT_MS);
+  else Safety_Begin(STAGE_MAIN, 15000u);
   printf("[TX%s] %luB: %s\r\n", txFail ? " FAIL" : "",
          (unsigned long)(len + 3u), out);
+  return !txFail;
 }
 
 /**
@@ -1182,8 +1199,7 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
     printf("[GPS] invalid frame length %d\r\n", n);
     return;
   }
-  loraTx(tx_msg, useGpsType);
-  if (useGpsType) markPeriodicReport();
+  if (loraTx(tx_msg, useGpsType) && useGpsType) markPeriodicReport();
 }
 
 
@@ -1207,10 +1223,20 @@ static uint8_t gpsSearchAndReport(uint8_t useGpsType)
   char status[GPS_STATUS_SIZE];
   char reason = 0;
   hasFix = gpsWaitForFix(GPS_WAIT_MIN_MS, gpsSearchMaxMs);
+  if (txGuardDue(rtc_read_counter())) {
+    gpsPrintEn = savedPrint;
+    return 0u;
+  }
   if (!hasFix && !gpsContTotalMin && gpsPromising(&gpsSignal, HAL_GetTick())) {
     gpsExtStart = HAL_GetTick();
     gpsExtLimit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
-    if (gpsExtLimit) hasFix = gpsFinishExtension(0);
+    if (gpsExtLimit) {
+      hasFix = gpsFinishExtension(0);
+      if (txGuardDue(rtc_read_counter())) {
+        gpsPrintEn = savedPrint;
+        return 0u;
+      }
+    }
     else if (gpsExtendMin && cachedBatteryPercent < 40u) reason = 'B';
   }
   searchSec = (HAL_GetTick() - t0 + 999u) / 1000u;   /* 搜星耗时，秒（向上取整） */
@@ -1267,7 +1293,7 @@ static uint8_t gpsFinishExtension(uint8_t periodic)
   while (!gpsLatched && gpsPowerState) {
     uint32_t now = HAL_GetTick();
     uint32_t elapsed = now - gpsExtStart;
-    if (elapsed >= limit) break;
+    if (elapsed >= limit || txGuardDue(rtc_read_counter())) break;
     if (periodic && nextTxTimestamp <= getCurrentTimestamp() + 10u) break;
     gpsPumpRadio();
     if (gpsLatched) break;
@@ -1326,7 +1352,7 @@ static void gpsPreSearch(void)
   gpsPreSec = (HAL_GetTick() - gpsSearchStart + 999u) / 1000u;
   gpsPreBytes = gpsRxCount;
   gpsPrintEn = saved;
-  if (!gpsPreFixOk && gpsPromising(&gpsSignal, HAL_GetTick())) {
+  if (!gpsPreFixOk && !txGuardDue(rtc_read_counter()) && gpsPromising(&gpsSignal, HAL_GetTick())) {
     gpsExtStart = HAL_GetTick();
     gpsExtLimit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
   }
@@ -1388,6 +1414,7 @@ static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType)
     /* ??1 轮无条件执行：收??upgps 指令就是要立刻搜星上??*/
     rounds++;
     hasFix = gpsSearchAndReport(useGpsType);
+    if (txGuardDue(rtc_read_counter())) return everFixed;
     if (hasFix)
       everFixed = 1;
 
@@ -1450,6 +1477,7 @@ static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType)
         printf("[CONT] 提前%lus唤醒 GPS\r\n",
                (unsigned long)(GPS_CONT_WAKE_LEAD_MS / 1000u));
       }
+      if (txGuardDue(rtc_read_counter())) return everFixed;
       gpsTask();
       wdg_feed();
       HAL_Delay(100);
@@ -2072,6 +2100,7 @@ static void enterStopUntil(uint32_t wakeTs)
                    (uint32_t)(3600 + rtcDriftPerHour) / 3600u);
     wakeRtc = syncedRtcSec + localDelta;
   }
+  wakeRtc = txBoundWake(rtcNow, wakeRtc);
   if ((int32_t)(wakeRtc - rtcNow) <= 1) return;
   /* GPS is off and radio is asleep here. Noise must not keep waking the CPU. */
   savedRadioIrq = NVIC_GetEnableIRQ(EXTI2_IRQn);
@@ -2631,7 +2660,7 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs)
     }
     if (gpsPreSearched &&
         getCurrentTimestamp() + RADIO_WAKE_LEAD_SEC >= nextTxTimestamp) break;
-    if (elapsed >= timeoutMs)
+    if (elapsed >= timeoutMs || txGuardDue(rtc_read_counter()))
       break;
 
     wdg_feed();
@@ -2893,7 +2922,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
             if (m > 255)
               m = 255;
             sendModeVal = (uint8_t)m;
-            saveSendModeToFlash(sendModeVal);
+            saveRuntimeSettings();
             printf("[CMD] sendmode=%u (saved flash)\r\n", sendModeVal);
             if (debugEnabled) {
               snprintf(comAckCmd, sizeof(comAckCmd), "sendmode");
@@ -2909,7 +2938,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
             int d = atoi(fields[3]);
             if (d == 0 || d == 1) {
               debugEnabled = (uint8_t)d;
-              saveDebugToFlash(debugEnabled);
+              saveRuntimeSettings();
               printf("[CMD] debug=%u (saved flash)\r\n", debugEnabled);
               /* debug|0 也回确认帧：用执行后的值，云端可确认已切出 debug 模式 */
               snprintf(comAckCmd, sizeof(comAckCmd), "debug");
@@ -3347,8 +3376,17 @@ static void reportPendingMessages(void)
 static void OnMaster(void)
 {
   char tx_msg[TX_LEN];
-  uint32_t today_sec = getTodaySecond();
   uint8_t gpsSlot = nextTxTimestamp ? isInGpsWorkWindowAt(nextTxTimestamp) : isInGpsWorkWindow();
+  if (txGuardDue(rtc_read_counter())) {
+    /* Use the normal type-2 path, including RX and schedule recalculation.
+     * loraTx will rebuild the radio even if this wake interrupted STOP. */
+    printf("[TXGUARD] 4h without TXDONE, force type 2\r\n");
+    gpsSlot = 0u;
+    gpsLatched = 0u;
+    txFailSkipWindow = rxWindowArmed = 0u;
+    gpsWaitReport = 0u;
+    gpsContTotalMin = 0u;
+  }
   cachedBatteryPercent = GetBatteryPercent();
   if (gpsSlot) {
     /* The scheduled type 1 is mandatory even when battery protection,
@@ -3383,6 +3421,7 @@ static void OnMaster(void)
   } else {
     if (gpsPowerState) gpsPowerOff();
     gpsExtLimit = 0;
+    uint32_t today_sec = getTodaySecond();
     txCountNext();
 #if TX_COUNT_ENABLE
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|%lu|",
@@ -3392,8 +3431,7 @@ static void OnMaster(void)
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|",
              MSG_TYPE_TIME, deviceName, (unsigned long)today_sec, cachedBatteryPercent);
 #endif
-    loraTx(tx_msg, 1u);
-    markPeriodicReport();
+    if (loraTx(tx_msg, 1u)) markPeriodicReport();
   }
   gpsPreSearched = gpsPreFixOk = 0;
   gpsPreStatus[0] = 0;
@@ -3421,6 +3459,7 @@ static void OnMaster(void)
     if (gpsPowerState) gpsPowerOff();
   }
 
+  if (txGuardDue(rtc_read_counter())) return; /* let the main loop recover now */
   if (fastStartRounds > 0)
     fastStartRounds--;
 
@@ -3522,9 +3561,7 @@ int main(void)
   loadSearchTimeFromFlash();
   loadCenterFromFlash();
   loadDeviceCountFromFlash();
-  loadSendModeFromFlash();   /* sendmode 值恢复（无有效记录则保持默认 0） */
-  loadDebugFromFlash();      /* debug 标志恢复（无有效记录则保持默认 0） */
-  checkVersionReportFlag();   /* new firmware? -> one readinfo x6 cycle */
+  checkVersionReportFlag();  /* also restores sendmode and debug */
 
   /* 打印启动信息 */
   printf("\r\n[BOOT] LoRa初始化\r\n");
@@ -3545,6 +3582,11 @@ int main(void)
     /* USER CODE BEGIN 3 */
     uint32_t nowTs;
     Safety_Begin(STAGE_MAIN, 15000u);
+    if (txGuardDue(rtc_read_counter())) {
+      SystemClock_Config(); /* early STOP return may still be on HSI */
+      OnMaster();
+      continue;
+    }
     nowTs = getCurrentTimestamp();
     linkSilenceCheck();
 
@@ -3577,6 +3619,11 @@ int main(void)
 
       if (doPreSearch) {
         uint32_t intervalSec = getConfigIntervalSec();
+        /* calcNextTxTime() shortens fast-start rounds to 60s; the wake lead
+         * must use the same effective interval. Using the configured period
+         * wakes immediately and keeps GPS powered across fast GPS slots. */
+        if (fastStartRounds > 0u && intervalSec > 60u)
+          intervalSec = 60u;
         uint32_t maxLead = (intervalSec > RADIO_WAKE_LEAD_SEC) ?
                            intervalSec - RADIO_WAKE_LEAD_SEC : RADIO_WAKE_LEAD_SEC;
 
@@ -3603,6 +3650,7 @@ if (doPreSearch)
                    (unsigned long)leadSec);
 
           gpsPreSearch();
+          if (txGuardDue(rtc_read_counter())) continue;
         }
         {
           uint32_t now2 = getCurrentTimestamp();
@@ -3616,6 +3664,7 @@ if (doPreSearch)
           }
         }
         /* A promising search stays powered during radio preparation. */
+        if (txGuardDue(rtc_read_counter())) continue;
         loraInitFirstTime();
       } else if (!gpsContTotalMin) {
         /* Idle radio is asleep; keep the MCU in STOP until preparation time. */
