@@ -17,7 +17,16 @@ Page({
     cmdText: '',
     cmdTime: '0',      // 随指令发送的 time 参数（默认0，发送时自动注入到JSON）
     quickSelected: 0,  // 当前选中快捷按钮
-    readinfoIndex: 0,  // 获取信息循环取值索引（"0"→"1"→"2"→"0" 循环）
+    // 获取信息弹层选择（中继固件 readinfo 只返回 INFO/ICCID/IMSI 三帧，且不解析 value）
+    readinfoIndex: 0,
+    readInfoSheetShow: false,
+    readinfoLabels: [
+      '0 全部信息(INFO+ICCID+IMSI)',
+      '1 设备概况 INFO',
+      '2 SIM卡号 ICCID',
+      '3 用户识别码 IMSI'
+    ],
+    readinfoValues: ['0', '1', '2', '3'],
 
     // action 快捷指令弹框（value 由用户输入，指令体 {"cmd":"action","value":...,"time":...}）
     showActionModal: false,
@@ -127,15 +136,21 @@ Page({
     this.setData({ cmdText: e.detail.value, quickSelected: 0 })
   },
 
-  // 获取信息：每点一次循环 value "0" → "1" → "2"，再回 "0"
+  // 获取信息：弹出选择列表（中继固件只返回 INFO/ICCID/IMSI）
   onQuickReadInfo() {
-    const CYCLE = ['0', '1', '2']
-    const idx = this.data.readinfoIndex % CYCLE.length
-    const val = CYCLE[idx]
+    this.setData({ readInfoSheetShow: true })
+  },
+  onCloseReadInfoSheet() {
+    this.setData({ readInfoSheetShow: false })
+  },
+  // 选中获取信息项：填入 readinfo 指令并关闭弹层
+  onSelectReadInfo(e) {
+    const idx = Number(e.currentTarget.dataset.index) || 0
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'readinfo', value: val, time: Number(this.data.cmdTime) || 0 }),
-      quickSelected: 21,
-      readinfoIndex: idx + 1
+      readInfoSheetShow: false,
+      readinfoIndex: idx,
+      cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+      quickSelected: 21
     })
   },
 

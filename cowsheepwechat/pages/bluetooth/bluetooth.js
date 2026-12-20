@@ -34,12 +34,21 @@ Page({
     loraHzValue: 433,     // LoRa 频段：433↔915 切换
     // 中继名选择弹层（getallinfo 发现多个中继时由中继经蓝牙发来列表）
     relaySheetShow: false,
-    relayNames: []
+    relayNames: [],
+    // 获取信息弹层选择（与中继固件统一：readinfo 只返回 INFO/ICCID/IMSI 三帧，且不解析 value）
+    readInfoSheetShow: false,
+    readinfoIndex: 0,
+    readinfoLabels: [
+      '0 全部信息(INFO+ICCID+IMSI)',
+      '1 设备概况 INFO',
+      '2 SIM卡号 ICCID',
+      '3 用户识别码 IMSI'
+    ],
+    readinfoValues: ['0', '1', '2', '3']
   },
 
   _scanTimer: null,       // 扫描超时定时器
   _relaySeqSeen: 0,       // 已处理的中继名列表序号（避免同一批列表重复弹框）
-  _readinfoIndex: 0,      // 「获取信息」快捷的 value 循环计数（0→1→2）
 
   _deviceRenameMap: {},   // deviceId -> 云端别名（用于记录列表显示 设备(别名)）
 
@@ -628,16 +637,26 @@ Page({
     this.setData({ showCmdModal: false })
   },
 
-  // 快捷填充：获取信息（每点一次循环 value "0" → "1" → "2"，再回 "0"）
+  // 快捷填充：获取信息 — 弹出选择列表（与中继固件统一：INFO/ICCID/IMSI）
   onQuickReadInfo() {
-    const CYCLE = ['0', '1', '2']
-    const idx = this._readinfoIndex % CYCLE.length
-    const val = CYCLE[idx]
+    this.setData({ readInfoSheetShow: true })
+  },
+  onCloseReadInfoSheet() {
+    this.setData({ readInfoSheetShow: false })
+  },
+  // 选中获取信息项：填入 readinfo 指令并关闭弹层
+  onSelectReadInfo(e) {
+    const idx = Number(e.currentTarget.dataset.index) || 0
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'readinfo', value: val, time: 0 }),
+      readInfoSheetShow: false,
+      readinfoIndex: idx,
+      cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: 0 }),
       cmdQuickSelected: 21
     })
-    this._readinfoIndex = idx + 1
+  },
+  // 快捷填充：发射功率（与设备DTU指令页一致，默认 20）
+  onQuickTxPower() {
+    this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: 0 }), cmdQuickSelected: 16 })
   },
   // 快捷填充：获取数据 getallinfo（点名收集其它中继 name 信息，固件开 10s 接收窗口）
   onQuickGetAllInfo() {

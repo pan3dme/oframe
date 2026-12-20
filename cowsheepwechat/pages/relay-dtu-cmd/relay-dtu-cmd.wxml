@@ -138,3 +138,21 @@
 
   <view class="section-placeholder"></view>
 </scroll-view>
+
+<!-- 获取信息选择弹层（中继固件 readinfo 只返回 INFO/ICCID/IMSI） -->
+<view class="sheet-mask" wx:if="{{readInfoSheetShow}}" bindtap="onCloseReadInfoSheet">
+  <view class="sheet-panel" catchtap="">
+    <view class="sheet-header">
+      <text class="sheet-title">ℹ️ 获取信息 — 选择内容</text>
+      <text class="sheet-close" bindtap="onCloseReadInfoSheet">✕</text>
+    </view>
+    <view class="sheet-list">
+      <view class="sheet-item {{readinfoIndex === index ? 'sheet-item-active' : ''}}"
+            wx:for="{{readinfoLabels}}" wx:key="index"
+            data-index="{{index}}" bindtap="onSelectReadInfo">
+        <text class="sheet-item-text">{{item}}</text>
+        <text class="sheet-item-check" wx:if="{{readinfoIndex === index}}">✓</text>
+      </view>
+    </view>
+  </view>
+</view>

@@ -36,7 +36,7 @@ Page({
       '0 全部信息(连报1-11)',
       '1 RTC漂移 DRIFT',
       '2 收包质量 RSSI',
-      '3 农场中心 COORD',
+      '3 农场中心 MAPCT',
       '4 设备概况 INFO',
       '5 芯片UID UID',
       '6 配置参数 config',

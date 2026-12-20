@@ -47,6 +47,7 @@
             <button class="cmd-quick-btn {{cmdQuickSelected === 25 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickRelayName">📝 修改设备名</button>
             <button class="cmd-quick-btn {{cmdQuickSelected === 28 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickLoraHz">📻 LORA HZ({{loraHzValue}})</button>
 <button class="cmd-quick-btn {{cmdQuickSelected === 20 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickFarmCenter">🏠 农场中心</button>
+            <button class="cmd-quick-btn {{cmdQuickSelected === 16 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickTxPower">📡 发射功率</button>
           </view>
         </block>
         <view class="cmd-synctime-hint" wx:else>
@@ -135,6 +136,24 @@
         <text class="relay-opt-name">📡 {{item.name}}</text>
         <text class="relay-opt-signal" wx:if="{{item.rssi !== null}}">RSSI {{item.rssi}} · SNR {{item.snr}}</text>
         <text class="relay-opt-arrow">›</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- 获取信息选择弹层（与中继固件统一：readinfo 只返回 INFO/ICCID/IMSI） -->
+  <view class="sheet-mask" wx:if="{{readInfoSheetShow}}" bindtap="onCloseReadInfoSheet">
+    <view class="sheet-panel" catchtap="">
+      <view class="sheet-header">
+        <text class="sheet-title">ℹ️ 获取信息 — 选择内容</text>
+        <text class="sheet-close" bindtap="onCloseReadInfoSheet">✕</text>
+      </view>
+      <view class="sheet-list">
+        <view class="sheet-item {{readinfoIndex === index ? 'sheet-item-active' : ''}}"
+              wx:for="{{readinfoLabels}}" wx:key="index"
+              data-index="{{index}}" bindtap="onSelectReadInfo">
+          <text class="sheet-item-text">{{item}}</text>
+          <text class="sheet-item-check" wx:if="{{readinfoIndex === index}}">✓</text>
+        </view>
       </view>
     </view>
   </view>
