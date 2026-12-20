@@ -24,23 +24,19 @@ from crowui.ots_sync import (DeviceLogSyncer, SYNC_DONE_CALLBACKS,
                              save_ui_setting)
 
 # 分析技能定义：(key, 图标, 标题, 说明)
+# 说明保持短句，避免 3 列技能卡把页面撑出横向滚动条
 SKILLS = [
-    ('gps_track', '📍', '设备定位分布',
-     '把指定设备的全部有效坐标画到卫星地图（散点）'),
-    ('battery', '🔋', '电池电量分析',
-     '心跳电量收敛分析：消耗速率/充电检测/可用天数'),
-    ('iwdg', '🐕', '看门狗复位设备',
-     '列出近 1~10 天内上报 rst:IWDG 的设备（type=8）'),
-    ('restart', '🔁', '设备重启统计',
-     '统计近 1~10 天内发生过重启（POR/IWDG/SW/DTU）的设备'),
-    ('timesync', '🕐', '对时校验',
-     '检查某台设备最近 20 条对时：帧内时间与上报时隙是否正确'),
-    ('broadcast', '📢', '群发指令',
-     '给定位器分时间隔下发 DTU 指令；多行指令逐条发、通道可选全量下发（中继默认不发送）'),
-    ('type8', '🧾', '指令响应查询',
-     '按起止时间查询各设备是否上报过某类 type=8 帧（指令响应核对）'),
+    ('gps_track', '📍', '设备定位分布', '地图显示设备轨迹'),
+    ('battery', '🔋', '电池电量分析', '电量收敛/消耗/可用天数'),
+    ('iwdg', '🐕', '看门狗复位设备', '近1~10天看门狗复位'),
+    ('restart', '🔁', '设备重启统计', '近1~10天重启统计'),
+    ('timesync', '🕐', '对时校验', '最近20条对时/时隙校验'),
+    ('broadcast', '📢', '群发指令', '批量下发指令（多行）'),
+    ('type8', '🧾', '指令响应查询', '按时间查 type=8 响应'),
     # 后续技能往这里加
 ]
+
+_CONTENT_MAX_WIDTH = 960       # 数据分析内容区最大宽度（Pi 1024 屏两侧留白）
 
 # 分析时间窗：(标签, days)
 _WINDOW_OPTIONS = [('近30天', 30), ('近7天', 7), ('近90天', 90), ('全部', None)]
@@ -184,10 +180,19 @@ class AnalysisPage(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setAlignment(Qt.AlignmentFlag.AlignTop |
+                            Qt.AlignmentFlag.AlignHCenter)
         scroll.setStyleSheet('QScrollArea { background:transparent; }')
         outer.addWidget(scroll, stretch=1)
 
         body = QWidget()
+        body.setMaximumWidth(_CONTENT_MAX_WIDTH)
+        body.setSizePolicy(QSizePolicy.Policy.Preferred,
+                           QSizePolicy.Policy.Preferred)
         body.setStyleSheet('background:transparent;')
         lay = QVBoxLayout(body)
         lay.setContentsMargins(16, 16, 16, 16)
@@ -246,21 +251,26 @@ class AnalysisPage(QWidget):
         card = self._card()
         g = QGridLayout(card)
         g.setContentsMargins(14, 12, 14, 12)
-        g.setHorizontalSpacing(24)
+        g.setHorizontalSpacing(12)
         g.setVerticalSpacing(6)
         self.total_label = self._stat_cell(g, 0, 0, '📦 本机缓存记录')
         self.device_label = self._stat_cell(g, 0, 1, '📱 有效设备')
         self.last_sync_label = self._stat_cell(g, 0, 2, '⏱ 上次同步')
         self.dirty_label = self._stat_cell(g, 0, 3, '🧹 脏设备ID(已过滤)')
+        for col in range(4):
+            g.setColumnStretch(col, 1)
         lay.addWidget(card)
 
         # ---- 脏数据说明 + 查看入口 ----
         dirty_row = QHBoxLayout()
         self.dirty_hint = QLabel('')
+        self.dirty_hint.setWordWrap(True)
+        self.dirty_hint.setMinimumWidth(0)
+        self.dirty_hint.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                      QSizePolicy.Policy.Preferred)
         self.dirty_hint.setStyleSheet('color:#999; font-size:11px;'
                                       'background:transparent;')
-        dirty_row.addWidget(self.dirty_hint)
-        dirty_row.addStretch()
+        dirty_row.addWidget(self.dirty_hint, stretch=1)
         dirty_btn = QPushButton('查看被过滤的 ID →')
         dirty_btn.setFixedHeight(28)
         dirty_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -313,12 +323,14 @@ class AnalysisPage(QWidget):
         status_card = self._card()
         sg = QGridLayout(status_card)
         sg.setContentsMargins(14, 12, 14, 12)
-        sg.setHorizontalSpacing(18)
+        sg.setHorizontalSpacing(12)
         sg.setVerticalSpacing(6)
         self.online_label = self._stat_cell(sg, 0, 0, '🟢 在线(2h内)')
         self.lag_label = self._stat_cell(sg, 0, 1, '🟠 迟滞(2~24h)')
         self.offline_label = self._stat_cell(sg, 0, 2, '⚪ 失联(>24h)')
         self.lowbat_label = self._stat_cell(sg, 0, 3, '🔴 低电量(<20%)')
+        for col in range(4):
+            sg.setColumnStretch(col, 1)
         lay.addWidget(status_card)
 
         # ---- 近14天上报趋势 ----
@@ -348,13 +360,17 @@ class AnalysisPage(QWidget):
         tbl_v.addWidget(t2)
         self.dev_table = QTableWidget(0, 10)
         self.dev_table.setHorizontalHeaderLabels(
-            ['设备', '状态', '最后上报', '电量', '上报间隔(分)',
-             '组台数', '发射功率(dBm)', '固件版本', '上报条数', '定位成功率'])
+            ['设备', '状态', '最后上报', '电量', '间隔(分)',
+             '组台数', '功率(dBm)', '版本', '上报条数', '定位成功率'])
+        self.dev_table.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.dev_table.horizontalHeader().setDefaultAlignment(
             Qt.AlignmentFlag.AlignCenter)
+        self.dev_table.horizontalHeader().setDefaultSectionSize(64)
+        self.dev_table.horizontalHeader().setMinimumSectionSize(36)
         self.dev_table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.ResizeToContents)
-        self.dev_table.horizontalHeader().setStretchLastSection(True)
+            QHeaderView.ResizeMode.Stretch)
+        self.dev_table.horizontalHeader().setStretchLastSection(False)
         self.dev_table.verticalHeader().setVisible(False)
         self.dev_table.setEditTriggers(
             QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -417,8 +433,10 @@ class AnalysisPage(QWidget):
     def _make_skill_btn(self, key, icon, name, desc):
         btn = QPushButton(f'{icon}  {name}\n{desc}')
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setMinimumWidth(0)
         btn.setSizePolicy(QSizePolicy.Policy.Expanding,
                           QSizePolicy.Policy.Fixed)
+        btn.setToolTip(f'{name}\n{desc}')
         btn.setMinimumHeight(58)
         btn.setStyleSheet(
             'QPushButton { background:#FFFFFF; border:1px solid #e0e0e0;'
@@ -430,16 +448,26 @@ class AnalysisPage(QWidget):
 
     def _stat_cell(self, grid, row, col, cap):
         cap_lbl = QLabel(cap)
+        cap_lbl.setWordWrap(True)
+        cap_lbl.setMinimumWidth(0)
         cap_lbl.setStyleSheet('color:#888; font-size:11px;'
                               'background:transparent;')
         val_lbl = QLabel('-')
+        val_lbl.setWordWrap(True)
+        val_lbl.setMinimumWidth(0)
+        val_lbl.setSizePolicy(QSizePolicy.Policy.Ignored,
+                              QSizePolicy.Policy.Preferred)
         val_lbl.setStyleSheet('color:#222; font-size:20px; font-weight:600;'
                               'background:transparent;')
         box = QVBoxLayout()
+        box.setContentsMargins(0, 0, 0, 0)
         box.addWidget(cap_lbl)
         box.addWidget(val_lbl)
         holder = QWidget()
         holder.setLayout(box)
+        holder.setMinimumWidth(0)
+        holder.setSizePolicy(QSizePolicy.Policy.Expanding,
+                             QSizePolicy.Policy.Preferred)
         holder.setStyleSheet('background:transparent;')
         grid.addWidget(holder, row, col)
         return val_lbl

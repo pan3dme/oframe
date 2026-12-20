@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """指令响应查询技能：按时间段查询各设备是否上报过某类 type=8 帧
 
-- type=8 子类型对标 STM32_ONLY_SEND 固件：INFO/DRIFT/RSSI/COORD/UID/
-  SRCH/txrx/errstat/RST/test（标识符在 lorastr 第3段，旧格式归 info/rst）
+- type=8 子类型对标 STM32_ONLY_SEND V2.25 固件：INFO/DRIFT/RSSI/MAPCT(旧 COORD)/
+  UID/SRCH/txrx/errstat/extendtime/DAYTM/TXTO/RST/ack/test
+  （标识符在 lorastr 第3段，旧格式归 info/rst）
 - 时间范围用起止两个时间选择器（分钟粒度显示，配合快捷"最近1/24小时"）
 - 数据源 = 本地 devicelog001.db（ots_sync.type8_records，纯本地查询）：
   多中继重复上云去重、剔脏时间/脏设备ID
@@ -39,11 +40,24 @@ def _type8_summary(rec):
         return segs[i].strip() if len(segs) > i else ''
 
     if kind == 'txrx':
-        win, _, ok = seg(4).partition(',')
+        pair = seg(4) if ',' in seg(4) else seg(3)
+        win, _, ok = pair.partition(',')
         return f'窗口={win or "?"} 成功={ok or "?"}'
     if kind == 'errstat':
-        crc, _, fail = seg(4).partition(',')
+        pair = seg(4) if ',' in seg(4) else seg(3)
+        crc, _, fail = pair.partition(',')
         return f'CRC错={crc or "?"} 发送失败={fail or "?"}'
+    if kind == 'daytm':
+        return f'当天搜星={seg(3) or "?"}'
+    if kind == 'extendtime':
+        v = seg(3)
+        return f'延长={v}分钟' if v else '?'
+    if kind == 'txto':
+        tmo, _, uplink = seg(3).partition(',')
+        return f'超时={tmo or "?"}ms 上行#{uplink or "?"}'
+    if kind == 'ack':
+        cmd, val = seg(2), seg(3)
+        return f'{cmd}={val}' if cmd else '?'
     if kind in ('rssi', 'drift', 'coord', 'uid', 'srch'):
         return seg(3) or '?'
     if kind == 'rst':
@@ -54,15 +68,20 @@ def _type8_summary(rec):
         return '?'
     if kind == 'test':
         return f'功率={seg(3) or "?"}'
-    # info：新 8|dev|INFO|30T|433HZ|16dbm|V2.7|cnt| / 旧 8|dev|15T|16dbm|V1.4|cnt|
-    power = version = ''
+    # info：V2.25 8|dev|INFO|30T|433HZ|16dbm|V2.25|cnt|
+    # / 旧 8|dev|15T|16dbm|V1.4|cnt|
+    groups = freq = power = version = ''
     for s in segs[2:]:
         s = s.strip()
-        if not power and s.lower().endswith('dbm'):
+        if not groups and re.match(r'^\d{1,3}T$', s):
+            groups = s
+        elif not freq and re.match(r'^\d{3}HZ$', s, re.I):
+            freq = s
+        elif not power and s.lower().endswith('dbm'):
             power = s
-        if not version and re.match(r'^[Vv]\d', s):
+        elif not version and re.match(r'^[Vv]\d', s):
             version = s
-    return ' '.join(p for p in (power, version) if p) or '?'
+    return ' '.join(p for p in (groups, freq, power, version) if p) or '?'
 
 
 class Type8Dialog(QDialog):
@@ -99,8 +118,9 @@ class Type8Dialog(QDialog):
         title.setStyleSheet('font-size:15px; font-weight:600; color:#333;')
         lay.addWidget(title)
         tip = QLabel('查询时间段内各设备是否上报过某一类 type=8 帧'
-                     '（指令响应帧，对标 ONLY_SEND 固件 10 种子类型：'
-                     'INFO/DRIFT/RSSI/COORD/UID/SRCH/txrx/errstat/RST/test）。'
+                     '（指令响应帧，对标 ONLY_SEND V2.25 固件子类型：'
+                     'INFO/DRIFT/RSSI/MAPCT/UID/SRCH/txrx/errstat/DAYTM/'
+                     'extendtime/TXTO/RST/ack/test）。'
                      '同一帧被多个中继重复上云的已按内容去重。'
                      '配合"群发指令"技能：群发后核对哪些设备真的执行了。'
                      '纯本地查询。')

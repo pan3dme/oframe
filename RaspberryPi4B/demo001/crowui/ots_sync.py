@@ -237,7 +237,9 @@ class DeviceLogSyncer:
     def _parse_drift(cls, lorastr):
         """从 V2.5+ 的 DRIFT 记录解析 RTC 每小时漂移（秒/小时，±300 内）。
         形如 8|dev|DRIFT|0s/h|4| / 8|dev|DRIFT|-25s/h|；无法解析返回 None。
-        0 = 已收敛启用补偿；|值| 越大晶振越差（超 ±300 固件视为自身授时错误丢弃）"""
+        V2.25 固件用连续样本收敛（阈值 30s/h）后再 EMA 平滑补偿；未收敛时
+        也可能报 0s/h，所以单看该帧不能判定是否已收敛。|值| 越大晶振越差
+        （超 ±300 固件视为自身授时错误丢弃）。"""
         m = cls._DRIFT_RE.search(str(lorastr or ''))
         if not m:
             return None
@@ -354,30 +356,41 @@ class DeviceLogSyncer:
     _RF_V_RE = re.compile(r'[Vv](\d+(?:\.\d+)*)$')
 
     # type=8 子类型（帧内段级标识符 → 中文名/触发来源），
-    # 对标 STM32_ONLY_SEND 固件 readinfo/rxstat/开机复位上报
+    # 对标 STM32_ONLY_SEND V2.25 固件 readinfo/rxstat/开机复位上报
     TYPE8_KINDS = {
-        'info':    ('设备概况', 'readinfo 0/默认/越界'),
-        'drift':   ('晶振偏差', 'readinfo 1'),
-        'rssi':    ('最近接收RSSI', 'readinfo 2'),
-        'coord':   ('农场中心坐标', 'readinfo 3'),
-        'uid':     ('芯片UID', 'readinfo 5'),
-        'srch':    ('最大搜星时间', 'readinfo 7'),
-        'txrx':    ('RX收发统计', 'readinfo 8 / rxstat'),
-        'errstat': ('收发错误统计', 'readinfo 9 / rxstat 连发'),
-        'rst':     ('开机复位上报', '每次开机自动'),
-        'test':    ('干扰测试帧', 'TEST_SEND 测试机'),
+        'info':      ('设备概况', 'readinfo 0(全量)/4'),
+        'drift':     ('晶振偏差', 'readinfo 1'),
+        'rssi':      ('最近接收RSSI', 'readinfo 2'),
+        'coord':     ('农场中心坐标', 'readinfo 3 / MAPCT'),
+        'uid':       ('芯片UID', 'readinfo 5'),
+        'srch':      ('最大搜星时间', 'readinfo 7'),
+        'txrx':      ('RX收发统计', 'readinfo 8 / rxstat'),
+        'errstat':   ('收发错误统计', 'readinfo 9 / rxstat 连发'),
+        'extendtime': ('GPS延长搜星', 'readinfo 10 / readinfo 0(全量)'),
+        'daytm':     ('当天累计搜星', 'readinfo 11 / readinfo 0(全量)'),
+        'txto':      ('上行超时诊断', '发送超时自动上报'),
+        'rst':       ('开机复位上报', '每次开机自动'),
+        'ack':       ('指令确认帧', 'debug=1 指令回包'),
+        'test':      ('干扰测试帧', 'TEST_SEND 测试机'),
     }
     _TYPE8_KIND_KEYS = set(TYPE8_KINDS)
+    # 兼容旧固件/历史库标识符：COORD→coord，RXW→txrx，MAPCT→coord
+    _TYPE8_KIND_ALIASES = {'mapct': 'coord', 'rxw': 'txrx'}
+    # debug=1 时 8|dev|cmd|val|cnt| 确认帧的 cmd（extendtime 单独归类）
+    _TYPE8_ACK_CMDS = {
+        'realyname', 'upgps', 'sendmode', 'debug', 'devicecount',
+        'txpower', 'searchtime', 'settxlen',
+    }
 
     @classmethod
     def _parse_rf_params(cls, lorastr):
         """从 type=8 参数记录解析 (组台数, 发射功率dBm, 固件版本, 频率MHz)。
         V2.5+ 格式 8|dev|INFO|15T|433HZ|16dbm|V2.5|7|（固件确认段序：
-        deviceCount T / freq HZ / power dbm / version），
+        deviceCount T / freq HZ / power dbm / version），V2.25 同格式；
         旧格式 8|v3-12|15T|433HZ|16dbm|V1.2|7| 与 8|v3-12|15T|16dbm|V2.0|11；
-        V2.5+ 还会把 RSSI/UID/DRIFT/COORD/RST 单独成帧
-        （如 8|dev|RSSI|-20dBm,5|5|），均不含组台数 T，正则自然排除。
-        版本号整段匹配 V数字（如 V2.0），避免误吃设备ID v3-12。"""
+        V2.5+ 的 DRIFT/RSSI/UID/MAPCT/SRCH/txrx/errstat/DAYTM/EXTENDTIME/
+        TXTO 等独立帧均不含组台数 T，正则自然排除；仅 INFO 帧会被采纳。
+        版本号整段匹配 V数字（如 V2.25），避免误吃设备ID v3-12。"""
         s = str(lorastr or '')
         if 'dbm' not in s.lower():
             return None
@@ -645,17 +658,25 @@ class DeviceLogSyncer:
     @classmethod
     def type8_kind(cls, lorastr):
         """type=8 帧子类型 → TYPE8_KINDS 的 key（小写）。
-        V2.5 段级标识符在 segs[2]（如 8|dev|txrx||win,ok|cnt|）；
+        V2.25 段级标识符在 segs[2]（如 MAPCT/DAYTM/txrx/extendtime/TXTO）；
+        旧标识符 COORD→coord、RXW→txrx；debug=1 的指令确认帧
+        8|dev|cmd|val|cnt| 归为 ack；
         旧格式无标识符：8|dev|rst:IWDG|2 → rst；8|dev|15T|16dbm|V1.4| → info"""
         segs = str(lorastr).split('|')
         for i in (2, 3):
             if i >= len(segs):
                 break
             s = segs[i].strip().lower()
+            if not s:
+                continue
             if s.startswith('rst:'):
                 return 'rst'
             if s in cls._TYPE8_KIND_KEYS:
                 return s
+            if s in cls._TYPE8_KIND_ALIASES:
+                return cls._TYPE8_KIND_ALIASES[s]
+            if i == 2 and s in cls._TYPE8_ACK_CMDS:
+                return 'ack'
         return 'info'
 
     def type8_records(self, start_ts, end_ts, group=None):
