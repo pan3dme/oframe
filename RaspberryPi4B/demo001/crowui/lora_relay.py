@@ -60,6 +60,19 @@ def now_epoch():
     return int(time.time()) + 8 * 3600
 
 
+# 北京时间戳低于该值视为尚未对时（1970/开机初始时间等），不能用于缓存时间戳。
+# 2020-01-01 00:00:00 按 now_epoch() 约定换算后的数值。
+MIN_VALID_EPOCH = 1577836800
+
+
+def is_valid_epoch(epoch):
+    """本地北京时间戳是否已有效（排除 0/1970 等未对时时间）。"""
+    try:
+        return int(epoch) >= MIN_VALID_EPOCH
+    except (TypeError, ValueError):
+        return False
+
+
 def epoch_to_time_str(epoch):
     try:
         dt = datetime.datetime.fromtimestamp(int(epoch), datetime.timezone.utc)
@@ -526,6 +539,7 @@ class RelayEngine:
         self.requested_name = self.device_name
         self._relay_cache = deque()
         self._relay_cache_used = 0
+        self._cache_time_pending = 0
         self._relay_remaining = 0
         self._relay_sid = 0
         self._relay_rec = 0
@@ -631,6 +645,7 @@ class RelayEngine:
     def _clear_volatile(self):
         self._relay_cache.clear()
         self._relay_cache_used = 0
+        self._cache_time_pending = 0
         self._relay_remaining = 0
         self._relay_sid = 0
         self._relay_rec = 0
@@ -662,7 +677,7 @@ class RelayEngine:
     def in_lora_window(self, now_ms, epoch_ts):
         if _u32(now_ms - self.boot_ms) < LORA_BOOT_GRACE_MS:
             return True
-        if not epoch_ts:
+        if not is_valid_epoch(epoch_ts):
             return True
         idx = _config_time_idx(self.config_str, 2)
         if idx < 0:
@@ -709,6 +724,7 @@ class RelayEngine:
             self.prev_lora_win = in_win
 
     def periodic_1s(self, now_ms, epoch_ts):
+        self.refresh_cache_times(now_ms, epoch_ts)
         self.handle_window(now_ms, epoch_ts)
         in_win = self.in_lora_window(now_ms, epoch_ts)
         if in_win and self.lora_sw_on:
@@ -731,12 +747,15 @@ class RelayEngine:
     def _relay_cache_evict_one(self):
         if not self._relay_cache:
             return
-        text, _epoch = self._relay_cache.popleft()
-        self._relay_cache_used -= 5 + len(text)
+        entry = self._relay_cache.popleft()
+        self._relay_cache_used -= 5 + len(entry['text'])
+        if not entry['epoch']:
+            self._cache_time_pending = max(0, self._cache_time_pending - 1)
         if self._relay_remaining:
             self._relay_remaining -= 1
 
-    def relay_cache(self, text, epoch):
+    def relay_cache(self, text, epoch, now_ms=None, raw_text=None,
+                    msg_type=0):
         n = len(text)
         if not n or n >= RELAY_RECORD_SIZE:
             return
@@ -745,8 +764,57 @@ class RelayEngine:
             if not self._relay_cache:
                 break
             self._relay_cache_evict_one()
-        self._relay_cache.append((text, int(epoch) & 0xFFFFFFFF))
+        valid = is_valid_epoch(epoch)
+        entry = {
+            'text': text,
+            'epoch': int(epoch) & 0xFFFFFFFF if valid else 0,
+            'rx_ms': _u32(0 if now_ms is None else now_ms),
+            'raw': text if raw_text is None else raw_text,
+            'msg_type': int(msg_type or 0),
+        }
+        self._relay_cache.append(entry)
         self._relay_cache_used += 5 + n
+        if not valid:
+            self._cache_time_pending += 1
+
+    def refresh_cache_times(self, now_ms, epoch_ts):
+        """有效本地时间到来后，回填此前未对时缓存的每条记录时间。
+
+        未对时期间入缓存的条目 epoch=0，并保留收帧时的单调刻度 rx_ms；
+        对时成功后用「当前有效时间 - (当前单调刻度 - 收帧单调刻度)」
+        回推接收时刻，同时重建 type=2 帧内的完整时间戳。
+        """
+        if not self._cache_time_pending or not is_valid_epoch(epoch_ts):
+            return 0
+        base = int(epoch_ts)
+        base_u32 = base & 0xFFFFFFFF
+        updated = 0
+        for entry in self._relay_cache:
+            if entry['epoch']:
+                continue
+            elapsed = _u32(now_ms - entry['rx_ms']) // 1000
+            corrected = base - elapsed
+            if not is_valid_epoch(corrected):
+                corrected = base
+            corrected &= 0xFFFFFFFF
+            old_text = entry['text']
+            new_text = old_text
+            if entry.get('msg_type') == MSG_TYPE_TIME:
+                new_text = replace_time_segment(
+                    entry.get('raw') or old_text, corrected)
+            entry['text'] = new_text
+            entry['epoch'] = corrected
+            self._relay_cache_used += len(new_text) - len(old_text)
+            updated += 1
+        self._cache_time_pending = 0
+        if updated:
+            # type=2 由当天秒补成完整时间戳后文本可能变长，必要时按旧策略淘汰
+            while (self._relay_cache and
+                   (len(self._relay_cache) > RELAY_CACHE_LIMIT or
+                    self._relay_cache_used > RELAY_CACHE_BYTES)):
+                self._relay_cache_evict_one()
+            self._log('[CACHE] time fixed %d ts=%lu' % (updated, base_u32))
+        return updated
 
     def relay_active(self):
         return bool(self._relay_remaining or self._relay_offset)
@@ -794,8 +862,13 @@ class RelayEngine:
                 self._relay_remaining = 0
                 self._relay_offset = 0
                 return None
-            text, epoch = self._relay_cache.popleft()
+            entry = self._relay_cache.popleft()
+            text = entry['text']
+            epoch = entry['epoch']
             self._relay_cache_used -= 5 + len(text)
+            if not epoch:
+                self._cache_time_pending = max(
+                    0, self._cache_time_pending - 1)
             if self._relay_remaining:
                 self._relay_remaining -= 1
             suffix = ' dev=%s t=%lu' % (self.device_name, epoch)
@@ -923,6 +996,8 @@ class RelayEngine:
 
     # ---------- receive ----------
     def on_rx(self, text, rssi, snr, now_ms, epoch_ts):
+        self.refresh_cache_times(now_ms, epoch_ts)
+        time_valid = is_valid_epoch(epoch_ts)
         if not self.lora_sw_on:
             return {'accepted': False, 'reason': 'sleep'}
         if self.relay_control(text, now_ms):
@@ -947,14 +1022,17 @@ class RelayEngine:
         report = text
         if msg_type in UPLOAD_TYPES:
             if msg_type == MSG_TYPE_TIME:
-                replaced = replace_time_segment(text, epoch_ts)
-                if replaced != text:
-                    report = replaced
+                if time_valid:
+                    replaced = replace_time_segment(text, epoch_ts)
+                    if replaced != text:
+                        report = replaced
             elif (msg_type == MSG_TYPE_GPS or
                   msg_type == MSG_TYPE_UP_GPS) and self._center_valid:
                 report = restore_rel_coord(
                     text, self._center_lat_e5, self._center_lng_e5, True)
-            self.relay_cache(report, epoch_ts)
+            self.relay_cache(report, epoch_ts if time_valid else 0,
+                             now_ms=now_ms, raw_text=text,
+                             msg_type=msg_type)
             self._emit_upload(report, rssi, snr, epoch_ts,
                               device_id=dev_id)
         if msg_type == MSG_TYPE_GPS or msg_type == MSG_TYPE_TIME:
@@ -963,8 +1041,9 @@ class RelayEngine:
                     _u32(now_ms - self.gpstm_recv_tick) < \
                     self.gpstm_timeout_min * 60000:
                 kind = 2
-            # Pi 系统时间始终有效，等价 CENTEN dtuTimeValid=1
-            self.schedule_lora_reply(dev_id, kind, now_ms)
+            # 无有效时间时不发 4| 对时帧，避免把假时间同步给定位器
+            if kind or time_valid:
+                self.schedule_lora_reply(dev_id, kind, now_ms)
         return {'accepted': True, 'report': report, 'deviceId': dev_id,
                 'type': msg_type, 'uploaded': msg_type in UPLOAD_TYPES}
 
@@ -979,6 +1058,7 @@ class RelayEngine:
 
     def service(self, now_ms, epoch_ts):
         """无正在发射时调用。返回 tx dict / {'enter_rx': True} / None。"""
+        self.refresh_cache_times(now_ms, epoch_ts)
         if not self.lora_sw_on:
             return None
         self.cleanup_expired(now_ms)
@@ -1013,6 +1093,9 @@ class RelayEngine:
             if frame:
                 tx = self._make_tx(frame, kind='gpstm')
         else:
+            if not is_valid_epoch(epoch_ts):
+                self._lora_jobs[selected] = None
+                return None
             frame = '4|%lu|%s|' % (
                 int(epoch_ts) & 0xFFFFFFFF, self.device_name)
             tx = self._make_tx(frame, kind='synctime')

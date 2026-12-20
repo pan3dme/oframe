@@ -5,7 +5,8 @@
 #include <string.h>
 
 /* STM32F103C8 has 20 KiB RAM. Pack variable-length records into a byte FIFO:
- * one length byte, four epoch bytes, then the same text as the DTU report. */
+ * one length byte (bit 7 = timestamp still boot-relative), four epoch bytes,
+ * then the same text as the DTU report. */
 #define CACHE_BYTES 3200u
 #define CACHE_LIMIT 100u
 #define CHUNK 22u
@@ -43,14 +44,32 @@ static void take(void *out, unsigned n)
     used -= n;
 }
 
-void centen_relay_cache(const char *text, uint32_t epoch)
+static uint32_t cache_read_u32(unsigned pos)
+{
+    uint32_t value = 0;
+    uint8_t *p = (uint8_t *)&value;
+    unsigned i;
+    for (i = 0; i < sizeof(value); ++i)
+        p[i] = cache[(pos + i) % CACHE_BYTES];
+    return value;
+}
+
+static void cache_write_u32(unsigned pos, uint32_t value)
+{
+    const uint8_t *p = (const uint8_t *)&value;
+    unsigned i;
+    for (i = 0; i < sizeof(value); ++i)
+        cache[(pos + i) % CACHE_BYTES] = p[i];
+}
+
+void centen_relay_cache(const char *text, uint32_t epoch, uint8_t timePending)
 {
     size_t n = strlen(text);
     uint8_t size;
     if (!n || n >= RECORD_SIZE) return;
-    size = (uint8_t)n;
+    size = (uint8_t)(n | (timePending ? 0x80u : 0u));
     while (count >= CACHE_LIMIT || used + 1u + sizeof(epoch) + n > CACHE_BYTES) {
-        take(NULL, 1u + sizeof(epoch) + cache[head]);
+        take(NULL, 1u + sizeof(epoch) + (cache[head] & 0x7Fu));
         --count;
         if (remaining) --remaining;
     }
@@ -58,6 +77,27 @@ void centen_relay_cache(const char *text, uint32_t epoch)
     append(&epoch, sizeof(epoch));
     append(text, n);
     ++count;
+}
+
+/* Called when a valid wall clock arrives. Pending records keep their local
+ * receive time in the epoch slot; shift each one back by the elapsed uptime. */
+void centen_relay_time_sync(uint32_t epochNow, uint32_t localNowSec)
+{
+    unsigned pos = head;
+    uint8_t i;
+    for (i = 0; i < count; ++i) {
+        uint8_t raw = cache[pos];
+        uint8_t n = raw & 0x7Fu;
+        unsigned epochPos = (pos + 1u) % CACHE_BYTES;
+        if (raw & 0x80u) {
+            uint32_t localRecv = cache_read_u32(epochPos);
+            uint32_t elapsed = localNowSec - localRecv;
+            uint32_t fixed = (elapsed > epochNow) ? 0u : (epochNow - elapsed);
+            cache_write_u32(epochPos, fixed);
+            cache[pos] = n;
+        }
+        pos = (pos + 1u + (unsigned)sizeof(uint32_t) + (unsigned)n) % CACHE_BYTES;
+    }
 }
 
 int centen_relay_active(void)
@@ -115,6 +155,7 @@ int centen_relay_next(char *out, const char *name, uint32_t now)
         uint8_t n;
         int suffix;
         take(&n, 1);
+        n &= 0x7Fu;
         take(&epoch, sizeof(epoch));
         take(record, n);
         --count;

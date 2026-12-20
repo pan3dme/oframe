@@ -127,9 +127,29 @@ for other in ['v3-10|onebyone', 'other|onebyone', POLL + '|more', 'onebyone']:
     g.service()
 assert not g.sent
 frames = g.drain()
-assert decode(frames) == [row + ' dev=' + NAME + ' t=0' for row in rows]
+assert decode(frames) == [row + ' dev=' + NAME + ' t=5' for row in rows]
 assert g.rx == 2 and not g.drain()
 assert g.read('dtuQueueCount', 1) == len(rows)
+
+# Before time sync, cached receive times use boot seconds and are backfilled
+# once a valid wall clock arrives.
+g = Gateway()
+g.now = 5000
+g.receive('2|dev|63000|78|1|')
+g.now = 9000
+g.receive('8|dev|ok|')
+g.now = 11000
+g.write('dtuTimeValid', 1, 1)
+g.write('dtuTimestamp', 1728000000)
+g.write('dtuSyncTick', g.now)
+g.call('centen_relay_time_sync', 1728000000, g.now // 1000)
+g.now = 12000
+g.receive('8|dev|new|')
+assert decode(g.drain()) == [
+    '2|dev|63000|78|1| dev=' + NAME + ' t=1727999994',
+    '8|dev|ok| dev=' + NAME + ' t=1727999998',
+    '8|dev|new| dev=' + NAME + ' t=1728000001',
+]
 
 g = Gateway()
 g.now = 12000

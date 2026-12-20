@@ -149,6 +149,7 @@ typedef struct {
 
 static CentenCachePop gCachePop = NULL;
 static CentenCacheClear gCacheClear = NULL;
+static CentenCacheTimeSync gCacheTimeSync = NULL;
 static uint8_t gOneByOneActive = 0;        /* 正在逐条转发中 */
 static uint32_t gOneByOneDue = 0;
 static uint8_t gRelaySid = 0;              /* 批次计数，每次转发 +1 */
@@ -167,13 +168,16 @@ void centen_set_cache_sink(CentenCachePop pop, CentenCacheClear clear) {
     gCachePop = pop;
     gCacheClear = clear;
 }
+void centen_set_cache_time_sink(CentenCacheTimeSync sync) {
+    gCacheTimeSync = sync;
+}
 bool centen_onebyone_tx_active(void) { return gOneByOneActive != 0; }
 
 static uint8_t gGpstmActive = 0;
 static uint32_t gGpstmTick = 0;
 static uint32_t gGpstmMin = 30;
 
-static char gBleQueue[8][160];
+static char gBleQueue[8][176];
 static uint8_t gBleHead = 0, gBleTail = 0;
 
 static uint8_t gRadioTxActive = 0;
@@ -648,9 +652,11 @@ bool centen_lora_enabled(void) { return gLoraSw != 0; }
 uint32_t centen_report_interval_ms(void) { return (uint32_t)config_period(gConfig) * 60000UL; }
 
 static void apply_nettime(uint32_t ts) {
+    uint32_t nowMs = millis();
     gNetTime = ts;
-    gNetTick = millis();
+    gNetTick = nowMs;
     gTimeValid = true;
+    if (gCacheTimeSync) gCacheTimeSync(ts, nowMs);
     struct timeval tv;
     tv.tv_sec = (time_t)ts;
     tv.tv_usec = 0;

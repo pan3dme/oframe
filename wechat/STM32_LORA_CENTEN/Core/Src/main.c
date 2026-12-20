@@ -627,13 +627,15 @@ static void OnSlave(void) {
         msgType == MSG_TYPE_UP_GPS || msgType == MSG_TYPE_CONFIG ||
         msgType == MSG_TYPE_READINFO) {
       uint32_t epoch = getCurrentTimestamp();
+      uint8_t timePending = dtuTimeValid ? 0u : 1u;
+      uint32_t cacheTime = timePending ? (HAL_GetTick() / 1000u) : epoch;
       if (msgType == MSG_TYPE_TIME &&
           common_replaceTimeSegment(report, reportBuf, sizeof(reportBuf), epoch, NULL) == 0)
         report = reportBuf;
       else if ((msgType == MSG_TYPE_GPS || msgType == MSG_TYPE_UP_GPS) &&
                restoreRelCoord(report, reportBuf, sizeof(reportBuf)))
         report = reportBuf;
-      centen_relay_cache(report, epoch);
+      centen_relay_cache(report, cacheTime, timePending);
       sendToDtu(report, local_rssi - 256, (int)local_snr);
     }
     if (msgType == MSG_TYPE_GPS || msgType == MSG_TYPE_TIME) {
@@ -2321,6 +2323,7 @@ static void processDtuFrame(char *pBuf) {
           dtuTimestamp = dateTimeToTimestamp(y, mo, d, h, mi, s);
           dtuSyncTick = HAL_GetTick(); // 记录对时时刻
           dtuTimeValid = 1;
+          centen_relay_time_sync(dtuTimestamp, dtuSyncTick / 1000u); /* 回填缓存接收时间 */
           rtc_sync_from_unix(dtuTimestamp); /* RTC 校准（备份域走时，休眠调度用） */
           dtuQueryAnswered = 1;
           dtuQueryPending = 0; // 标记网络时间已获�?

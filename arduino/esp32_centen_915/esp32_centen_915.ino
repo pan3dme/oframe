@@ -49,9 +49,10 @@ static String gBleName;
 /* BLE ????????? LoRa ??????????100 ??????????????????????? * ????????{"syncing":true,...} ??? 0.5s/?????????????BLE ????????*/
 #define RX_CACHE_MAX 100
 struct RxCacheRec {
-    uint32_t epoch;  /* ?????centen_now_sec()???????????? 0 */
-    uint32_t millis; /* ?????millis()?????????????????*/
-    char text[160];
+    uint32_t epoch;       /* valid wall epoch, or boot-relative seconds while pending */
+    uint32_t millis;      /* receive millis(), used to correct pending timestamps */
+    uint8_t timePending;  /* 1 = epoch is boot-relative and needs correction */
+    char text[176];
 };
 static RxCacheRec gRxCache[RX_CACHE_MAX];
 static uint16_t gRxCacheCount = 0;
@@ -83,14 +84,52 @@ static bool force_pop_text(char *out, size_t size) {
     return true;
 }
 
+static void cache_set_text_time(char *line, size_t cap, uint32_t epoch) {
+    char *p = strstr(line, " dev=");
+    if (!p) p = line;
+    p = strstr(p, " t=");
+    if (!p) return;
+    char *digits = p + 3;
+    char *end = digits;
+    while (*end >= '0' && *end <= '9') end++;
+    char num[11];
+    int n = snprintf(num, sizeof(num), "%lu", (unsigned long)epoch);
+    if (n <= 0) return;
+    size_t prefix = (size_t)(digits - line);
+    size_t suffix = strlen(end);
+    if (prefix + (size_t)n + suffix >= cap) return;
+    memmove(digits + n, end, suffix + 1u);
+    memcpy(digits, num, (size_t)n);
+}
+
 static void cache_lora_rx(const char *text) {
     RxCacheRec *r = &gRxCache[gRxCacheNext];
-    r->epoch = centen_now_sec();
-    r->millis = millis();
+    uint32_t nowMs = millis();
+    uint8_t valid = centen_time_valid() ? 1u : 0u;
+    r->millis = nowMs;
+    r->epoch = valid ? centen_now_sec() : (uint32_t)(nowMs / 1000UL);
+    r->timePending = valid ? 0u : 1u;
     strncpy(r->text, text, sizeof(r->text) - 1);
     r->text[sizeof(r->text) - 1] = 0;
+    cache_set_text_time(r->text, sizeof(r->text), r->epoch);
     gRxCacheNext = (uint16_t)((gRxCacheNext + 1) % RX_CACHE_MAX);
     if (gRxCacheCount < RX_CACHE_MAX) gRxCacheCount++;
+}
+
+/* A valid wall clock arrived: convert cached boot-relative receive times. */
+static void cache_time_sync(uint32_t epochNow, uint32_t nowMs) {
+    uint16_t i;
+    uint16_t slot = (uint16_t)((gRxCacheNext + RX_CACHE_MAX - gRxCacheCount) % RX_CACHE_MAX);
+    for (i = 0; i < gRxCacheCount; ++i) {
+        RxCacheRec *r = &gRxCache[slot];
+        if (r->timePending) {
+            uint32_t elapsed = (nowMs - r->millis) / 1000UL;
+            r->epoch = (elapsed > epochNow) ? 0u : (epochNow - elapsed);
+            r->timePending = 0u;
+            cache_set_text_time(r->text, sizeof(r->text), r->epoch);
+        }
+        slot = (uint16_t)((slot + 1u) % RX_CACHE_MAX);
+    }
 }
 
 /* onebyone 取帧：弹出最旧一条缓存，提取 LoRa 帧本体
@@ -228,7 +267,7 @@ static void init_ble(void) {
 
 static void service_ble_notify(void) {
     if (!gBleConnected || !gBleChar) return;
-    char line[160];
+    char line[176];
     /* 强制队列优先：即使门控关闭（未 syncing:true）也转发 [ALLINFO]。
      * 保留 30ms 节流，避免与正常推送互相挤占。 */
     if (millis() - gBleNotifyTick >= 30UL) {
@@ -340,6 +379,7 @@ void setup() {
     centen_set_ble_alias(gBleName.c_str());
     centen_set_ble_sink(ble_serial_sink);
     centen_set_cache_sink(cache_pop_frame, cache_clear_all);  /* onebyone 逐条转发用 */
+    centen_set_cache_time_sink(cache_time_sync);              /* 对时后回填缓存接收时间 */
     init_ble();
     pull_unused_pins_low();
     init_oled();

@@ -93,7 +93,11 @@ void centen_debug_printf(const char *fmt, ...);
  * cache_clear 在发送结束后清空全部缓存帧。 */
 typedef bool (*CentenCachePop)(char *buf, size_t size, uint32_t *epoch);
 typedef void (*CentenCacheClear)(void);
+/* Notify the cache when a valid wall clock becomes available so records
+ * cached with boot-relative times can be rewritten to Unix receive times. */
+typedef void (*CentenCacheTimeSync)(uint32_t epochNow, uint32_t uptimeNowMs);
 void centen_set_cache_sink(CentenCachePop pop, CentenCacheClear clear);
+void centen_set_cache_time_sink(CentenCacheTimeSync sync);
 /* onebyone 发送期间为 true，radio.cpp 据此在 TX 完成后不立即恢复接收。 */
 bool centen_onebyone_tx_active(void);
 
