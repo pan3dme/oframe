@@ -50,7 +50,9 @@
 #define GPS_MIN_BATTERY_PCT 30u /* below this: GPS off; LoRa remains available */
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
-#define LORA_TX_MAX  56    /* policy cap: max 56 bytes on air INCLUDING the trailing NUL (rxstat RXW frame with labels ~48B; airtime ~2.0s @SF11/BW125) */
+#define LORA_TX_MAX  56    /* 空口硬上限(含NUL+CRC2)：数组按此固定分配，运行时不可超过 */
+#define LORA_TX_CFG_MIN 24 /* 运行时可设下限：正文21字节；仅够对时帧，定位帧会被截断(用户按需取前面部分) */
+#define LORA_TX_CFG_MAX 48 /* 运行时可设上限：留足空口余量，仍小于硬上限56 */
 #define RX_LEN       64
 #define TX_DONE_WAIT_MS 5500u /* TX_DONE 最长等待：SF11/BW125 满帧空口~4.4s+余量；超时=发送失败 */
 #define RX_WINDOW_MS 4000u /* one RX window; CRC retries share this budget */
@@ -227,6 +229,7 @@ static uint32_t gpsPreBytes = 0;
 static uint32_t tx_count = 0;          /* 上报帧计数（每发一??LoRa +1，见 txCountNext()??
                                         * 放在文件作用域：配置??中心坐标??定位??
                                         * 也都要带这个计数，便于云端判重和算丢??*/
+static uint8_t  loraTxMax = LORA_TX_MAX; /* 运行时单帧空口上限，默认56；settxlen 指令可设24~48 */
 #define WINDOW_PRINT_MAX_ROUNDS 20     /* 上报超过此次数后停止所有接收窗口打??*/
 static uint8_t windowPrintOff = 0;     /* 一次性标记：??1 后窗口静默（回绕也不恢复??
                                         * 断电重启才复位）——长期部署减少串口日志噪??*/
@@ -806,8 +809,8 @@ static void loraTx(const char *msg, uint8_t withRx)
   uint32_t tx_time = 1000u, start;
   uint16_t crc;
   uint8_t txFail = 0u;
-  if (len > LORA_TX_MAX - 3u)
-    len = LORA_TX_MAX - 3u;
+  if (len > (uint32_t)loraTxMax - 3u)
+    len = (uint32_t)loraTxMax - 3u;
   memcpy(txbuf, out, len);
   txbuf[len] = 0;
   crc = loraCrc16(txbuf, (uint16_t)(len + 1u));
@@ -1151,6 +1154,7 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
   char coord[32] = "0.0,0.0";
   char bytes[12] = "";
   char counter[12] = "";
+  const char *verField = hasFix ? "" : "|" GPS_VER_TAG;  /* 失败帧末尾追加固件标签 */
   int msgType = useGpsType ? MSG_TYPE_GPS : MSG_TYPE_UP_GPS;
   txCountNext();
 #if TX_COUNT_ENABLE
@@ -1171,9 +1175,9 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
   } else {
     fmtRxBytes(rxBytes, bytes, sizeof(bytes));
   }
-  int n = snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s|%u|%s%s%lu|%s|%s",
+  int n = snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s|%u|%s%s%lu|%s%s|%s",
                    msgType, deviceName, coord, (unsigned)cachedBatteryPercent,
-                   bytes, hasFix ? "" : "|", (unsigned long)searchSec, status, counter);
+                   bytes, hasFix ? "" : "|", (unsigned long)searchSec, status, verField, counter);
   if (n < 0 || (size_t)n >= sizeof(tx_msg)) {
     printf("[GPS] invalid frame length %d\r\n", n);
     return;
@@ -3103,6 +3107,22 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               }
             } else {
               printf("[CMD] searchtime 越界(%d)，范围1~10分钟\r\n", newMin);
+            }
+          }
+        }
+        /* settxlen: 9|dev|settxlen|N - 单帧空口上限 N 字节，钳制到 24~48。
+         * 运行时生效、不写 Flash，断电回默认56。默认56用于观察期完整帧。 */
+        else if (strcmp(fields[2], "settxlen") == 0 && field_count >= 4) {
+          if (cmdIsForMe(fields)) {
+            int n = atoi(fields[3]);
+            if (n < LORA_TX_CFG_MIN) n = LORA_TX_CFG_MIN;
+            if (n > LORA_TX_CFG_MAX) n = LORA_TX_CFG_MAX;
+            loraTxMax = (uint8_t)n;
+            printf("[CMD] settxlen=%u B\r\n", (unsigned)loraTxMax);
+            if (debugEnabled) {
+              snprintf(comAckCmd, sizeof(comAckCmd), "settxlen");
+              snprintf(comAckVal, sizeof(comAckVal), "%u", (unsigned)loraTxMax);
+              comAckNeedReport = 1;
             }
           }
         } else {

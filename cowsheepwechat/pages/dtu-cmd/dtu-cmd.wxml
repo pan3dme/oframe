@@ -67,6 +67,7 @@
       <button class="quick-btn {{quickSelected === 24 ? 'quick-active' : ''}}" bindtap="onQuickDeviceCount">🔢 设备数量</button>
       <button class="quick-btn {{quickSelected === 26 ? 'quick-active' : ''}}" bindtap="onQuickRxStat">📈 接收成功率</button>
       <button class="quick-btn {{quickSelected === 27 ? 'quick-active' : ''}}" bindtap="onQuickDebug">🐞 debug({{debugValue}})</button>
+      <button class="quick-btn {{quickSelected === 30 ? 'quick-active' : ''}}" bindtap="onQuickSetTxLen">📏 字节上限({{settxlenValues[settxlenIndex % settxlenValues.length]}})</button>
     </view>
   </view>
 

@@ -53,6 +53,8 @@ Page({
     relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
     debugValue: 0,     // debug：下一次点击将发送的 value（0↔1 切换）
     loraHzValue: 433,  // LoRa 频段：433↔915 切换（点击发当前值，再翻转）
+    settxlenIndex: 0,  // 单帧字节上限：下一次点击将发送的档位索引（24/32/40/44/48 循环）
+    settxlenValues: [24, 32, 40, 44, 48], // 常用空口上限档位，覆盖 24~48 范围
 
     // 发送日志
     sendLog: [],
@@ -264,6 +266,17 @@ Page({
       cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 28,
       loraHzValue: val === 433 ? 915 : 433
+    })
+  },
+  // 单帧字节上限 settxlen：每点一次发当前档位，再翻到下一档（24→32→40→44→48→24）
+  // 按钮显示"下一次点击将发送的值"
+  onQuickSetTxLen() {
+    const vals = this.data.settxlenValues
+    const idx = this.data.settxlenIndex % vals.length
+    this.setData({
+      cmdText: JSON.stringify({ cmd: 'settxlen', value: vals[idx], time: Number(this.data.cmdTime) || 0 }),
+      quickSelected: 30,
+      settxlenIndex: idx + 1
     })
   },
   // 搜星时间：每点一次 value +1（1→2→3→…→10），到 10 再点回 1；按钮上显示"下一次点击将发送的值"

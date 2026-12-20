@@ -197,8 +197,9 @@ static uint32_t gpsBudget(unsigned battery, uint32_t minutes) {
 }
 
 /* V2.21 on-air status. Snapshot at decision time, before sleep expires GSV.
- * All counters use two ASCII digits, saturating at 99. */
+ * Failure status is a single reason letter; success keeps letter+2-digit sats. */
 #define GPS_STATUS_SIZE 8u
+#define GPS_VER_TAG     "V2.22"   /* 失败帧末尾固件标签，两端统一 5 字符 */
 
 static unsigned gpsTwoDigits(unsigned n) {
     return n > 99u ? 99u : n;
@@ -214,8 +215,9 @@ static void gpsFailureStatus(char *out, const GpsSignal *g, uint32_t now,
     int valid = g && gpsSky(g, now, &sky);
     if (!valid) memset(&sky, 0, sizeof(sky)); /* never report a partial constellation */
     if (!reason) reason = !bytes ? 'X' : !valid ? 'D' : 'W';
-    snprintf(out, GPS_STATUS_SIZE, "%c%02u%02u%02u", reason,
-             gpsTwoDigits(sky.tracked), gpsTwoDigits(sky.strong), gpsTwoDigits(sky.best));
+    /* V2.22: 失败帧只发原因字母，信号快照不再上屏，长度固定 */
+    (void)sky;
+    snprintf(out, GPS_STATUS_SIZE, "%c", reason);
 }
 
 /* Check the degrees/minutes format before the existing fixed-point conversion. */
