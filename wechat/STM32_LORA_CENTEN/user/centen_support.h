@@ -45,6 +45,7 @@ int centen_parse_command(const char *json, CentenCommand *command);
 int centen_json_escape(const char *input, char *output, size_t size);
 int centen_command_frame(char *output, size_t size, const char *device,
                          const char *cmd, const char *value);
+int centen_parse_relay_command(const char *frame, CentenCommand *command);
 int centen_parse_uint(const char *str, uint32_t min, uint32_t max,
                       uint32_t *value);
 int centen_config_valid(const char *config);

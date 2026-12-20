@@ -15,6 +15,7 @@
 #define CENTEN_MSG_GPS        1
 #define CENTEN_MSG_TIME       2
 #define CENTEN_MSG_CONFIG     6
+#define CENTEN_MSG_RELAY_CMD  7
 #define CENTEN_MSG_READINFO   8
 #define CENTEN_MSG_COM        9
 #define CENTEN_MSG_UP_GPS     5

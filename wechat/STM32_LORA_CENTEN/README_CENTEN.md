@@ -26,6 +26,19 @@ STM32 作为应答端，使用 PAN3029 收发，无需蓝牙。两端实际工�
 实机联调时先让 STM32 收到终端帧，再从 ESP32 发起 `getallinfo`，核对
 `[ALLINFO] name|本机名` 和 `[RELAY]` 记录。ESP32 仍只点名本轮最后记住的设备。
 
+### 类型 7 中继间指令转发
+
+ESP32 中继通过蓝牙收到发往其它设备的指令时，除本机缓存待下发外，还会发送一帧：
+
+```text
+7|<目标设备>|<cmd>|<value>|<剩余有效分钟>
+```
+
+- 剩余有效分钟为 `0` 表示永久，否则为 `1..120` 分钟；超过 33 字节文本上限的转发帧不截断，直接丢弃并打印 `[FWD] drop long`。
+- 只有此类型帧从其他中继收到时不会再次转发（单跳，无循环）。
+- STM32/ESP32 中继收到类型 7 后按原 `cachePendingCommand`/`cache_pending` 逻辑缓存：同目标覆盖、过期清理、最多 30 条；只打印 `[RELAY CMD]`，不进 DTU 队列、不进上行缓存、不立即回包。
+- 目标终端随后上报类型 1 或 2 时，仍按原 800 ms 延迟下发 `9|<目标设备>|<cmd>|<value>`，发送成功后清除缓存。
+
 ## V1.3 outdoor recovery update (2026-11-26)
 
 This is the current build and recovery specification. The V1.1 notes below

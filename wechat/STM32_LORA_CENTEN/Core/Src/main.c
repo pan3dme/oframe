@@ -83,6 +83,7 @@ typedef struct {
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节�?
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
 #define CENTEN_LORA_TX_MAX 36 /* max bytes sent in one LoRa frame (truncated) */
+#define CENTEN_MSG_RELAY_CMD 7 /* relay-to-relay command forward (legacy type 7 unused on air) */
 /* LoRa 接收后延时下发时间（ms）：指令�?upgps �?1000，对时帧�?1500 */
 #define LORA_CMD_DELAY_MS      800 // 有缓存指令或 gpstm 有效时，收到上行后延时下发指�?
 #define LORA_SYNCTIME_DELAY_MS 2300 // after uplink: wait past cmd frame air time (~1.0s @SF11) before timesync reply
@@ -614,6 +615,19 @@ static void OnSlave(void) {
       radioRxRejected++; return;
     }
     msgType = local_buf[0] - '0';
+    if (msgType == CENTEN_MSG_RELAY_CMD) {
+      CentenCommand relayCmd;
+      loraLastRxTick = HAL_GetTick();
+      if (centen_parse_relay_command((const char *)local_buf, &relayCmd)) {
+        cachePendingCommand(relayCmd.deviceId, relayCmd.cmd, relayCmd.value,
+                            relayCmd.timeMin);
+        printf("[RELAY CMD] %s\r\n", local_buf);
+      } else {
+        radioRxRejected++;
+        printf("[RELAY CMD] bad\r\n");
+      }
+      return;
+    }
     p1 = (const char *)local_buf + 2;
     p2 = strchr(p1, '|');
     idLen = p2 ? (size_t)(p2 - p1) : 0;

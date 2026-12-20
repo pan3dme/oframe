@@ -184,11 +184,12 @@ assert g.rx == 1 and not g.drain()
 
 g = Gateway()
 for batch, size in enumerate([9, 36], 1):
+    boot_t = g.now // 1000
     rows = ['6|dev|%03d|%s' % (i, 'a' * size) for i in range(110)]
     for row in rows:
         g.receive(row)
     kept = min(100, 3200 // (len(rows[0]) + 5))
-    assert decode(g.drain(), str(batch)) == [r + ' dev=' + NAME + ' t=0' for r in rows[-kept:]]
+    assert decode(g.drain(), str(batch)) == [r + ' dev=' + NAME + ' t=' + str(boot_t) for r in rows[-kept:]]
 
 # ESP32 has 120 bytes including NUL. Never transmit an incomplete suffix.
 g = Gateway()
@@ -201,6 +202,37 @@ g.receive(row + 'x')
 assert decode(g.drain()) == [row + suffix] and g.rx == 1
 assert g.read('dtuQueueCount', 1) == 2
 
+# Type 7 relay-to-relay commands cache only, overwrite per target and use the
+# same 800 ms pending-command downlink path; bad frames are ignored.
+g = Gateway()
+g.now = 12000
+g.write('dtuTimeValid', 1, 1)
+g.write('dtuTimestamp', 1728000000)
+g.write('dtuSyncTick', g.now)
+g.receive('7|v3-9|A|30,0M,0M|5')
+g.receive('7|v3-9|txpower|20|5')
+g.receive('7|v3-9|upgps|0')
+g.receive('7|v3-9|upgps|0|121')
+assert not g.sent
+assert g.read('dtuQueueCount', 1) == 0
+g.receive('1|v3-9|30.12345,109.39087|123|456|')
+assert g.read('dtuQueueCount', 1) == 1
+g.service(799)
+assert not g.sent
+g.service(1)
+assert g.sent == ['9|v3-9|txpower|20']
+g.done()
+g.receive('1|v3-9|30.12345,109.39087|124|457|')
+g.service(2300)
+assert g.sent[-1].startswith('4|')
+g.done()
+g.receive('7|v3-10|readinfo||0')
+g.receive('2|v3-10|63000|78|1|')
+g.service(800)
+assert g.sent[-1] == '9|v3-10|readinfo|'
+g.done()
+assert g.read('dtuQueueCount', 1) == 3
+
 g = Gateway()
 g.receive('8|dev|first')
 g.receive('8|dev|second')
@@ -210,5 +242,5 @@ g.call('lora_rf_sleep')
 assert not g.call('centen_relay_active')
 g.service(10000)
 assert len(g.sent) == 1
-print('PASS: ARM callname, targeted replay, CRC, DTU isolation, coordinates, time, FIFO wrap, TX timing, timeout and sleep.')
+print('PASS: ARM callname, targeted replay, CRC, DTU isolation, coordinates, time, FIFO wrap, TX timing, type7 cache, timeout and sleep.')
 

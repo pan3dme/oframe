@@ -356,6 +356,41 @@ int centen_command_frame(char *output, size_t size, const char *device,
     return len > 0 && (size_t)len < size ? len : -1;
 }
 
+/* Relay-to-relay forwarded command: 7|<device>|<cmd>|<value>|<remainingMin>.
+ * Values follow the same field rules as a BLE/DTU command and time is 0..120. */
+int centen_parse_relay_command(const char *frame, CentenCommand *command)
+{
+    const char *p1, *p2, *p3, *p4;
+    size_t n;
+    uint32_t timeMin;
+    if (!frame || !command || frame[0] != '7' || frame[1] != '|') return 0;
+    memset(command, 0, sizeof(*command));
+    p1 = frame + 2;
+    p2 = strchr(p1, '|');
+    if (!p2) return 0;
+    p3 = strchr(p2 + 1, '|');
+    if (!p3) return 0;
+    p4 = strchr(p3 + 1, '|');
+    if (!p4) return 0;
+    n = (size_t)(p2 - p1);
+    if (!n || n >= sizeof(command->deviceId)) return 0;
+    memcpy(command->deviceId, p1, n);
+    command->deviceId[n] = 0;
+    n = (size_t)(p3 - (p2 + 1));
+    if (!n || n >= sizeof(command->cmd)) return 0;
+    memcpy(command->cmd, p2 + 1, n);
+    command->cmd[n] = 0;
+    n = (size_t)(p4 - (p3 + 1));
+    if (n >= sizeof(command->value)) return 0;
+    memcpy(command->value, p3 + 1, n);
+    command->value[n] = 0;
+    if (!centen_parse_uint(p4 + 1, 0, 120, &timeMin)) return 0;
+    command->timeMin = timeMin;
+    return frame_field_valid(command->deviceId, 1) &&
+           frame_field_valid(command->cmd, 1) &&
+           frame_field_valid(command->value, 0);
+}
+
 int centen_config_valid(const char *config)
 {
     /* 格式: "上报周期,开机时间,接收时间"（固定三段，两段为非法旧格式）

@@ -98,6 +98,18 @@ static PendingCmd gPending[CENTEN_PENDING_MAX];
 static uint32_t gPendingGen = 1;
 static uint32_t gPendingCleanTick = 0;
 
+/* BLE commands for another device are cached locally and broadcast once as
+ * type 7 so other relays can cache the same pending command. Received type 7
+ * frames are cached only and never re-forwarded (single hop, no LoRa loops). */
+#define CENTEN_FWD_QUEUE 8u
+struct RelayFwd {
+    bool used;
+    char dev[32], cmd[24], val[32];
+    uint32_t expire, seq;
+};
+static RelayFwd gRelayFwd[CENTEN_FWD_QUEUE];
+static uint32_t gRelayFwdSeq = 1;
+
 struct ReplyJob {
     char dev[32];
     uint8_t kind;   /* 0=timesync, 1=pending cmd, 2=gpstm upgps */
@@ -795,9 +807,12 @@ static void service_pending_cleanup(void) {
     for (int i = 0; i < CENTEN_PENDING_MAX; ++i) pending_valid(&gPending[i]);
 }
 
-static void cache_pending(const char *dev, const char *cmd, const char *val, uint32_t timeMin) {
+static bool cache_pending(const char *dev, const char *cmd, const char *val, uint32_t timeMin) {
     if (!frame_field_valid(dev, true) || !frame_field_valid(cmd, true) ||
-        !frame_field_valid(val, false)) return;
+        !frame_field_valid(val, false)) return false;
+    if (strlen(dev) >= sizeof(gPending[0].dev) ||
+        strlen(cmd) >= sizeof(gPending[0].cmd) ||
+        strlen(val) >= sizeof(gPending[0].val)) return false;
     if (timeMin > 120u) timeMin = 120u;
     int slot = find_pending_slot(dev);
     if (slot < 0) {
@@ -821,6 +836,34 @@ static void cache_pending(const char *dev, const char *cmd, const char *val, uin
     gPending[slot].stamp = millis();
     gPending[slot].gen = gPendingGen++;
     gPending[slot].used = true;
+    return true;
+}
+
+static void schedule_relay_cmd_forward(const char *dev, const char *cmd,
+                                       const char *val, uint32_t timeMin) {
+    if (timeMin > 120u) timeMin = 120u;
+    int slot = -1;
+    for (uint8_t i = 0; i < CENTEN_FWD_QUEUE; ++i) {
+        if (gRelayFwd[i].used && strcmp(gRelayFwd[i].dev, dev) == 0) {
+            slot = (int)i;
+            break;
+        }
+        if (!gRelayFwd[i].used && slot < 0) slot = (int)i;
+    }
+    if (slot < 0) {
+        slot = 0;
+        for (uint8_t i = 1; i < CENTEN_FWD_QUEUE; ++i)
+            if ((int32_t)(gRelayFwd[i].seq - gRelayFwd[slot].seq) < 0) slot = (int)i;
+        centen_debug_printf("[FWD] full, replace %s\r\n", gRelayFwd[slot].dev);
+    }
+    RelayFwd *f = &gRelayFwd[slot];
+    memset(f, 0, sizeof(*f));
+    strncpy(f->dev, dev, sizeof(f->dev) - 1);
+    strncpy(f->cmd, cmd, sizeof(f->cmd) - 1);
+    strncpy(f->val, val, sizeof(f->val) - 1);
+    f->expire = timeMin ? millis() + timeMin * 60000UL : 0;
+    f->seq = gRelayFwdSeq++;
+    f->used = true;
 }
 
 static void schedule_reply(const char *dev, uint8_t kind) {
@@ -917,6 +960,48 @@ static void service_callname(void) {
     gCallnamePending = 0;
     char out[40];
     snprintf(out, sizeof(out), "name|%s", gName);
+    send_lora_now(out);
+}
+
+/* Broadcast one queued BLE-originated command as:
+ *   7|<targetDev>|<cmd>|<value>|<remainingMin>
+ * Remaining minutes are rounded up; 0 means no expiry. Frames longer than the
+ * existing LoRa text limit are dropped intact rather than truncated. */
+static void service_relay_fwd(void) {
+    if (gRadioTxActive || !gLoraSw) return;
+    uint32_t now = millis();
+    int selected = -1;
+    for (uint8_t i = 0; i < CENTEN_FWD_QUEUE; ++i) {
+        RelayFwd *f = &gRelayFwd[i];
+        if (!f->used) continue;
+        if (f->expire && (int32_t)(now - f->expire) >= 0) {
+            f->used = false;
+            centen_debug_printf("[FWD] exp %s\r\n", f->dev);
+            continue;
+        }
+        if (selected < 0 || (int32_t)(f->seq - gRelayFwd[selected].seq) < 0)
+            selected = (int)i;
+    }
+    if (selected < 0) return;
+    RelayFwd *f = &gRelayFwd[selected];
+    uint32_t remainMin = 0;
+    if (f->expire) {
+        int32_t left = (int32_t)(f->expire - now);
+        if (left <= 0) { f->used = false; return; }
+        remainMin = (uint32_t)((left + 59999L) / 60000L);
+        if (remainMin > 120u) remainMin = 120u;
+        if (remainMin == 0u) remainMin = 1u;
+    }
+    char out[80];
+    int len = snprintf(out, sizeof(out), "%d|%s|%s|%s|%lu",
+                       CENTEN_MSG_RELAY_CMD, f->dev, f->cmd, f->val,
+                       (unsigned long)remainMin);
+    f->used = false;
+    if (len <= 0 || len > (int)(CENTEN_LORA_TX_MAX - 3u)) {
+        centen_debug_printf("[FWD] drop long %d\r\n", len);
+        return;
+    }
+    centen_debug_printf("[FWD] %s\r\n", out);
     send_lora_now(out);
 }
 
@@ -1171,6 +1256,31 @@ static void rebuild_frame(char seg[][96], int count, char *out, size_t size) {
     }
 }
 
+/* Type 7 relay-to-relay command: cache only; never re-forward, report to DTU
+ * or enter the normal uplink path. */
+static void handle_relay_cmd_frame(const char *frame, int16_t rssi, int8_t snr) {
+    char seg[12][96];
+    int count = 0;
+    uint32_t timeMin = 0;
+    split_pipe(frame, seg, &count, 12);
+    if (count != 5 || strcmp(seg[0], "7") != 0 ||
+        !frame_field_valid(seg[1], true) ||
+        !frame_field_valid(seg[2], true) ||
+        !frame_field_valid(seg[3], false) ||
+        strlen(seg[1]) >= sizeof(gPending[0].dev) ||
+        strlen(seg[2]) >= sizeof(gPending[0].cmd) ||
+        strlen(seg[3]) >= sizeof(gPending[0].val) ||
+        !parse_uint(seg[4], 0, 120, &timeMin)) {
+        centen_debug_printf("[RELAY CMD] bad %s\r\n", frame);
+        return;
+    }
+    if (!cache_pending(seg[1], seg[2], seg[3], timeMin)) {
+        centen_debug_printf("[RELAY CMD] reject %s\r\n", frame);
+        return;
+    }
+    centen_debug_printf("[RELAY CMD] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
+}
+
 void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr) {
     if (!size || size >= CENTEN_LORA_RX_MAX) return;
     /* Software CRC16 (trailing 2 bytes, low first). Drop frame on mismatch. */
@@ -1241,6 +1351,11 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
      * 交给重组器；集齐一条完整记录后才用 [RELAY] 上报给蓝牙。 */
     if (frame[0] == CACHE_REPLAY_TAG && frame[1] == '|') {
         relay_reasm_feed(frame, rssi, snr);
+        return;
+    }
+    if (frame[0] == (char)('0' + CENTEN_MSG_RELAY_CMD) && frame[1] == '|') {
+        gLastLoraRxTick = millis();
+        handle_relay_cmd_frame(frame, rssi, snr);
         return;
     }
 #if CENTEN_RX_ONLY_TEST
@@ -1411,7 +1526,7 @@ static void service_ping_watchdog(void) {
 #endif
 }
 
-static void execute_command(CentenCommand *cmd) {
+static void execute_command(CentenCommand *cmd, bool from_ble) {
     const char *c = cmd->cmd;
     char *v = cmd->value;
     if (strcmp(c, "bindDeviceId") == 0) {
@@ -1559,7 +1674,9 @@ static void execute_command(CentenCommand *cmd) {
                     esp_restart();
                 }
             } else {
-                cache_pending(target, "realyname", newName, cmd->timeMin);
+                bool cached = cache_pending(target, "realyname", newName, cmd->timeMin);
+                if (cached && from_ble)
+                    schedule_relay_cmd_forward(target, "realyname", newName, cmd->timeMin);
             }
         } else {
             centen_debug_printf("[CMD] realyname bad\r\n");
@@ -1569,7 +1686,7 @@ static void execute_command(CentenCommand *cmd) {
     }
 }
 
-static void process_command_frame(char *buf) {
+static void process_command_frame(char *buf, bool from_ble) {
     CentenCommand cmd;
 
     /* App/BLE time stamp JSON: {"syncing":..,"time":"2026/12/12 15:18:14"}
@@ -1597,17 +1714,20 @@ static void process_command_frame(char *buf) {
     if (strcmp(cmd.deviceId, gName) != 0 &&
         !(gBleAlias[0] && strcmp(cmd.deviceId, gBleAlias) == 0) &&
         strcmp(cmd.cmd, "bindDeviceId") != 0) {
-        cache_pending(cmd.deviceId, cmd.cmd, cmd.value, cmd.timeMin);
+        bool cached = cache_pending(cmd.deviceId, cmd.cmd, cmd.value, cmd.timeMin);
+        if (cached && from_ble) {
+            schedule_relay_cmd_forward(cmd.deviceId, cmd.cmd, cmd.value, cmd.timeMin);
+        }
         return;
     }
-    execute_command(&cmd);
+    execute_command(&cmd, from_ble);
 }
 
 /* ------------------------------ DTU in -------------------------------- */
 
 static void process_dtu_frame(char *buf) {
     centen_debug_printf("[DTU RX] %s\r\n", buf);
-    if (buf[0] == '{') { process_command_frame(buf); return; }
+    if (buf[0] == '{') { process_command_frame(buf, false); return; }
     bool handled = false;
     if (strncmp(buf, "PING", 4) == 0) {
         uint32_t w = 0;
@@ -1671,7 +1791,7 @@ static void process_dtu_frame(char *buf) {
         }
         handled = true;
     }
-    if (!handled && !strstr(buf, "config,get,")) process_command_frame(buf);
+    if (!handled && !strstr(buf, "config,get,")) process_command_frame(buf, false);
 }
 
 void centen_feed_dtu(uint8_t b) {
@@ -1682,7 +1802,7 @@ void centen_feed_dtu(uint8_t b) {
 void centen_feed_debug(uint8_t b) {
     if (frame_feed(&gDbgFrame, b)) {
         centen_debug_printf("[DBG RX] %s\r\n", gDbgFrame.data);
-        process_command_frame(gDbgFrame.data);
+        process_command_frame(gDbgFrame.data, false);
     }
 }
 
@@ -1691,7 +1811,7 @@ void centen_feed_debug(uint8_t b) {
 void centen_feed_ble(uint8_t b) {
     if (frame_feed(&gBleFrame, b)) {
         centen_debug_printf("[BLE RX] %s\r\n", gBleFrame.data);
-        process_command_frame(gBleFrame.data);
+        process_command_frame(gBleFrame.data, true);
     }
 }
 
@@ -1792,6 +1912,7 @@ void centen_loop(void) {
     }
     service_replies();
     service_callname();
+    service_relay_fwd();
     service_getallinfo();
     service_onebyone();
     service_relay_reasm();
