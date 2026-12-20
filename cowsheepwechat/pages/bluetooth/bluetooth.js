@@ -47,6 +47,9 @@ Page({
   onLoad() {
     // 初始化全局蓝牙管理（幂等，只注册一次数据接收回调）
     bleManager.init()
+    // 进入页面把已处理序号对齐到当前全局序号：上次已关闭的中继列表不再重复弹框。
+    // （页面实例重建后 _relaySeqSeen 会归零，若不对齐，历史 relaylist 会再次触发弹框）
+    this._relaySeqSeen = bleManager.getState().relayListSeq || 0
     // 读取"显示转换"设置，供列表解析时对时/设置记录时间转明文
     this._readShowConverted()
     // 加载云端设备别名表（deviceId -> rename），用于列表显示 设备(别名)
