@@ -37,7 +37,9 @@ const state = {
   loraRxList: [],            // 最近1000条 [LORA RX] 业务数据行 [{text, ts}]（最新在前，持久化保留）
   loraRxQueue: [],           // [LORA RX] 纯文本队列（与 loraRxList 同步，便于上传/处理）
   cmdDeviceRawList: [],      // 指令弹窗设备原始列表
-  cmdDeviceList: []          // 指令弹窗显示列表（含 RENAME）
+  cmdDeviceList: [],         // 指令弹窗显示列表（含 RENAME）
+  relayList: [],             // getallinfo 发现的中继名列表（供选择 ONEBYONE 目标）
+  relayListSeq: 0            // 列表更新序号，页面据此判断是否为新一批（避免重复弹框）
 }
 
 let _inited = false
@@ -59,7 +61,9 @@ function getState() {
     loraRxList: state.loraRxList,
     loraRxCount: state.loraRxQueue.length,
     cmdDeviceRawList: state.cmdDeviceRawList,
-    cmdDeviceList: state.cmdDeviceList
+    cmdDeviceList: state.cmdDeviceList,
+    relayList: state.relayList,
+    relayListSeq: state.relayListSeq
   }
 }
 
@@ -382,6 +386,8 @@ function handleBleData(res) {
   let tipInfo = ''
   let isDeviceList = false
   let deviceListRaw = ''
+  let isRelayList = false
+  let relayListRaw = ''
   try {
     const obj = JSON.parse(msg)
     console.log('[蓝牙] JSON解析，cmd:', obj.cmd || '(无)', 'info:', obj.info || '(无)')
@@ -391,6 +397,9 @@ function handleBleData(res) {
     } else if (obj.cmd === 'getDeviceList') {
       isDeviceList = true
       deviceListRaw = obj.info || ''
+    } else if (obj.cmd === 'relaylist') {
+      isRelayList = true
+      relayListRaw = obj.info || ''
     }
   } catch (e) { /* 非JSON，非管道 */ }
 
@@ -426,6 +435,35 @@ function handleBleData(res) {
       state.cmdDeviceList = displayList
       emit()
     })
+    return
+  }
+
+  // relaylist 响应：getallinfo 发现中继名(含信号强度)，交给页面弹列表让用户选择 ONEBYONE 目标。
+  // info 新格式: [[name,rssi,snr],...]；兼容旧格式: ["name",...] 或 JSON 字符串。
+  if (isRelayList) {
+    console.log('[蓝牙] 收到 relaylist 响应:', relayListRaw)
+    let rows = []
+    try {
+      if (Array.isArray(relayListRaw)) {
+        rows = relayListRaw
+      } else if (typeof relayListRaw === 'string') {
+        rows = JSON.parse(relayListRaw)
+      }
+    } catch (e) {
+      console.warn('[蓝牙] relaylist info 解析失败:', e)
+    }
+    if (Array.isArray(rows) && rows.length > 0) {
+      // 统一成 {name, rssi, snr}；旧格式字符串项没有信号强度
+      state.relayList = rows.map(r => {
+        if (Array.isArray(r)) {
+          return { name: String(r[0]), rssi: Number(r[1]), snr: Number(r[2]) }
+        }
+        return { name: String(r), rssi: null, snr: null }
+      })
+      state.relayListSeq++   // 序号递增，页面据此弹新框
+      console.log('[蓝牙] relaylist 中继名:', state.relayList.map(x => x.name).join(', '))
+    }
+    emit()
     return
   }
 

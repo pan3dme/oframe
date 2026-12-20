@@ -127,6 +127,12 @@ static void ble_serial_sink(const char *text) {
         force_queue_text(text);
         return;
     }
+    /* relaylist JSON 行（getallinfo 发现多个中继名）：无视 syncing 门控强推，
+     * 小程序 JSON.parse 后弹列表让用户选择目标中继。 */
+    if (gBleConnected && strncmp(text, "{\"cmd\":\"relaylist\"", 18) == 0) {
+        force_queue_text(text);
+        return;
+    }
     /* [RELAY] 行（其它中继转发的 3| 缓存帧）：只转发蓝牙，不缓存；
      * 蓝牙未连接则直接丢弃（这些是转发数据，本机不再代存）。 */
     if (strncmp(text, "[RELAY]", 7) == 0) {

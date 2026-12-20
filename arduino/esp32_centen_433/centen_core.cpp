@@ -116,7 +116,14 @@ static uint8_t gGetAllInfoActive = 0;
 static uint32_t gGetAllInfoUntil = 0;
 static uint8_t gCallnameSendPending = 0;   /* 1=发callname 2=发gCallnameSendText，radio空闲时由service发 */
 static char gCallnameSendText[40] = "";    /* 待发的 "<name>|onebyone" 点名帧 */
-static char gLastFoundName[32] = "";      /* getallinfo 窗口内最后一条 name|xxx 的设备名 */
+/* getallinfo 窗口内收集到的其它中继名（去重）及其信号强度。
+ * 无论 1 个还是多个，都把列表(含 rssi/snr)经蓝牙发给小程序显示，
+ * 收到小程序下发的 onebyone 指令后才点名。 */
+#define FOUND_NAME_MAX 16u
+static char gFoundNames[FOUND_NAME_MAX][32];
+static int16_t gFoundRssi[FOUND_NAME_MAX];
+static int8_t  gFoundSnr[FOUND_NAME_MAX];
+static uint8_t gFoundCount = 0;
 
 /* ===== onebyone 缓存转发：分片发送 + 接收重组（类型 3）=====
  * 发送帧: 3|<sid>|<rec>|<idx>/<cnt>|<payload>
@@ -1038,19 +1045,36 @@ static void service_relay_reasm(void) {
     }
 }
 
-/* getallinfo 收集窗口到点自动关闭：取最后一个 name 发 "<name>|onebyone" 点名。 */
+/* getallinfo 收集窗口到点自动关闭：
+ * 无论发现 1 个还是多个，都把列表(含信号强度)经蓝牙发给小程序显示，
+ * 由用户选择目标后再下发 onebyone 指令点名。 */
 static void service_getallinfo(void) {
     if (!gGetAllInfoActive) return;
     if ((int32_t)(millis() - gGetAllInfoUntil) >= 0) {
         gGetAllInfoActive = 0;
-        centen_debug_printf("[ALLINFO] window closed\r\n");
-        if (gLastFoundName[0]) {
-            /* 借用 callname 发送槽：radio 空闲时由 service_callname 发出点名帧 */
-            strncpy(gCallnameSendText, gLastFoundName, sizeof(gCallnameSendText) - 10);
-            size_t n = strlen(gCallnameSendText);
-            strcpy(gCallnameSendText + n, "|onebyone");
-            gCallnameSendPending = 2;   /* 2 = 发送 gCallnameSendText 的内容 */
-            centen_debug_printf("[ALLINFO] poll %s\r\n", gCallnameSendText);
+        centen_debug_printf("[ALLINFO] window closed, found=%u\r\n", (unsigned)gFoundCount);
+        if (gFoundCount >= 1u) {
+            /* 紧凑 JSON：info = [[name,rssi,snr],...]，单行控制在 150 字节内，
+             * 保证 BLE notify 一帧发完（默认 MTU 23，无分片拼接）。
+             * ble_serial_sink 识别 relaylist 后强推，绕过 syncing 门控。 */
+            char list[152];
+            size_t pos = 0;
+            list[pos++] = '[';
+            uint8_t used = 0;
+            for (uint8_t i = 0; i < gFoundCount; ++i) {
+                /* 预留: 一项最多约 32 字节 + 收尾 "]} */
+                if (pos + 34 >= sizeof(list)) break;
+                if (used) list[pos++] = ',';
+                pos += (size_t)snprintf(list + pos, sizeof(list) - pos,
+                                        "[\"%s\",%d,%d]", gFoundNames[i],
+                                        (int)gFoundRssi[i], (int)gFoundSnr[i]);
+                ++used;
+            }
+            list[pos++] = ']';
+            list[pos] = 0;
+            centen_debug_printf("{\"cmd\":\"relaylist\",\"info\":%s}\r\n", list);
+            centen_debug_printf("[ALLINFO] 发现 %u 个中继，已发列表(含信号)等待小程序选择\r\n",
+                                (unsigned)gFoundCount);
         }
     }
 }
@@ -1171,9 +1195,22 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     /* getallinfo 窗口内收到其它中继回发的 "name|<设备名>"：原样上报给小程序。
      * 这条不能走 "<1..9>|<dev>|..." 解析（首字符是 'n' 会被丢），在此单独处理。 */
     if (gGetAllInfoActive && strncmp(frame, "name|", 5) == 0) {
-        /* 取最后一个设备名，供窗口关闭后发 "<name>|onebyone" 点名。 */
-        strncpy(gLastFoundName, frame + 5, sizeof(gLastFoundName) - 1);
-        gLastFoundName[sizeof(gLastFoundName) - 1] = 0;
+        const char *nm = frame + 5;
+        /* 去重收集：同名只记一次，信号强度取最新一次的值。 */
+        int16_t slot = -1;
+        for (uint8_t i = 0; i < gFoundCount; ++i) {
+            if (strcmp(gFoundNames[i], nm) == 0) { slot = (int16_t)i; break; }
+        }
+        if (slot < 0 && gFoundCount < FOUND_NAME_MAX) {
+            slot = (int16_t)gFoundCount;
+            strncpy(gFoundNames[gFoundCount], nm, sizeof(gFoundNames[0]) - 1);
+            gFoundNames[gFoundCount][sizeof(gFoundNames[0]) - 1] = 0;
+            ++gFoundCount;
+        }
+        if (slot >= 0) {
+            gFoundRssi[slot] = (int16_t)rssi;
+            gFoundSnr[slot] = (int8_t)snr;
+        }
         centen_debug_printf("[ALLINFO] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
         return;
     }
@@ -1480,7 +1517,26 @@ static void execute_command(CentenCommand *cmd) {
         gGetAllInfoActive = 1;
         gGetAllInfoUntil = millis() + 7000UL;
         gCallnameSendPending = 1;
+        gFoundCount = 0;   /* 清空上一轮发现的中继名 */
         centen_debug_printf("[CMD] getallinfo -> callname, rx window 7s\r\n");
+    } else if (strcmp(c, "onebyone") == 0) {
+        /* 小程序在多个中继名中选择后下发：value=选中的中继名。
+         * 校验该名字确实在最近一次发现列表里，再借用 callname 槽发点名帧。 */
+        uint8_t found = 0;
+        if (v[0]) {
+            for (uint8_t i = 0; i < gFoundCount; ++i) {
+                if (strcmp(gFoundNames[i], v) == 0) { found = 1; break; }
+            }
+        }
+        if (!found) {
+            centen_debug_printf("[CMD] onebyone bad name: %s\r\n", v);
+        } else {
+            strncpy(gCallnameSendText, v, sizeof(gCallnameSendText) - 10);
+            size_t n = strlen(gCallnameSendText);
+            strcpy(gCallnameSendText + n, "|onebyone");
+            gCallnameSendPending = 2;
+            centen_debug_printf("[CMD] onebyone -> %s\r\n", gCallnameSendText);
+        }
     } else if (strcmp(c, "debug") == 0) {
         uint32_t d = 0;
         if (parse_uint(v, 0, 2, &d)) {

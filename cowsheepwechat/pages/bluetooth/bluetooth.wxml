@@ -123,4 +123,19 @@
       </view>
     </scroll-view>
   </view>
+
+  <!-- 中继名选择弹层：getallinfo 发现中继(1个或多个)时，选一个让中继转发 ONEBYONE -->
+  <view class="cmd-modal" wx:if="{{relaySheetShow}}">
+    <view class="cmd-mask" bindtap="onCloseRelaySheet"></view>
+    <view class="cmd-dialog">
+      <view class="cmd-close" bindtap="onCloseRelaySheet">✕</view>
+      <view class="cmd-title">选择要转发的中继</view>
+      <view class="cmd-label">发现 {{relayNames.length}} 个中继，请选择</view>
+      <view class="relay-opt" wx:for="{{relayNames}}" wx:key="name" data-name="{{item.name}}" bindtap="onSelectRelay">
+        <text class="relay-opt-name">📡 {{item.name}}</text>
+        <text class="relay-opt-signal" wx:if="{{item.rssi !== null}}">RSSI {{item.rssi}} · SNR {{item.snr}}</text>
+        <text class="relay-opt-arrow">›</text>
+      </view>
+    </view>
+  </view>
 </view>

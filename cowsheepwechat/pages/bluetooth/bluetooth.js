@@ -31,10 +31,14 @@ Page({
     cmdMode: '',
     cmdText: '',
     cmdQuickSelected: 0,  // 当前选中的快捷按钮（value值），0=未选中
-    loraHzValue: 433      // LoRa 频段：433↔915 切换
+    loraHzValue: 433,     // LoRa 频段：433↔915 切换
+    // 中继名选择弹层（getallinfo 发现多个中继时由中继经蓝牙发来列表）
+    relaySheetShow: false,
+    relayNames: []
   },
 
   _scanTimer: null,       // 扫描超时定时器
+  _relaySeqSeen: 0,       // 已处理的中继名列表序号（避免同一批列表重复弹框）
   _readinfoIndex: 0,      // 「获取信息」快捷的 value 循环计数（0→1→2）
 
   _deviceRenameMap: {},   // deviceId -> 云端别名（用于记录列表显示 设备(别名)）
@@ -108,6 +112,13 @@ Page({
   // 将全局状态同步到页面 data
   _syncFromManager() {
     const s = bleManager.getState()
+    // getallinfo 发现中继(1个或多个)：中继经蓝牙发来 relaylist(含信号强度)，弹列表让用户选一个转发 ONEBYONE
+    if (s.relayListSeq > this._relaySeqSeen) {
+      this._relaySeqSeen = s.relayListSeq
+      if (s.relayList && s.relayList.length >= 1) {
+        this.setData({ relaySheetShow: true, relayNames: s.relayList })
+      }
+    }
     // 当前蓝牙连接设备名（供 [LORA RX] 行显示，避免用管道里的原始发包设备）
     this._connDeviceName = s.connectedDeviceName || ''
     // 数据源：默认用全部接收消息 receivedList；
@@ -727,6 +738,30 @@ Page({
       this.setData({ showCmdModal: false })
     }, (err) => {
       console.error('BLE指令发送失败:', err)
+      wx.showToast({ title: '发送失败', icon: 'error' })
+    })
+  },
+
+  // ===== 中继名选择弹层（getallinfo → 选一个 → ONEBYONE 转发）=====
+  onCloseRelaySheet() {
+    this.setData({ relaySheetShow: false })
+  },
+  // 选中某个中继名：下发 onebyone 指令让当前中继转发该中继的缓存数据
+  onSelectRelay(e) {
+    const name = e.currentTarget.dataset.name
+    if (!name) return
+    const deviceId = this.data.connectedDeviceName
+    if (!deviceId || !bleManager.getState().writeDeviceInfo) {
+      wx.showToast({ title: '未连接蓝牙设备', icon: 'none' })
+      return
+    }
+    const sendText = JSON.stringify({ cmd: 'onebyone', value: name, deviceId, time: 0 })
+    bleManager.send(sendText, () => {
+      wx.showToast({ title: '已转发 → ' + name, icon: 'success' })
+      console.log('ONEBYONE 指令已发送:', sendText)
+      this.setData({ relaySheetShow: false })
+    }, (err) => {
+      console.error('ONEBYONE 指令发送失败:', err)
       wx.showToast({ title: '发送失败', icon: 'error' })
     })
   }
