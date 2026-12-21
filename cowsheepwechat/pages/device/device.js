@@ -121,44 +121,51 @@ Page({
     })
   },
 
-  // ========== 获取设备列表（下拉刷新/首屏/新增设备后）：刷新全部 3 个数据源 ==========
+  // ========== 获取设备列表（下拉刷新/首屏/新增设备后）：刷新全部 4 个数据源 ==========
   // silent=true 时强制刷新但不弹"已刷新"提示（用于点击底部"设备"TAB 的无感刷新）
   fetchDeviceList(forceRefresh, onComplete, silent) {
-    // 刷新开始前重置网络失败标记（3 个数据源任一 fail 会由 dataCache 置位）
+    // 刷新开始前重置网络失败标记（4 个数据源任一 fail 会由 dataCache 置位）
     dataCache.resetNetworkFailed()
-    let deviceData, syncData, configMapData
+    let deviceData, syncData, configMapData, gpsData
     let done = 0
     const merge = () => {
       done++
-      if (done < 3) return
+      if (done < 4) return
       // 缓存最近一次的全量数据，供底部 TAB 无感刷新复用
       this._lastDeviceData = deviceData
       this._lastConfigMap = configMapData
+      this._lastGpsData = gpsData
       this._applyMergedData(syncData, !!(forceRefresh && !silent), onComplete)
     }
 
     dataCache.getDeviceList((data) => { deviceData = data; merge() }, forceRefresh)
     dataCache.getDeviceSyncAll((data) => { syncData = data; merge() }, forceRefresh)
+    dataCache.getDeviceGpsAll((data) => { gpsData = data; merge() }, forceRefresh)
     this.fetchDeviceConfigAll(forceRefresh, (configMap) => { configMapData = configMap; merge() })
   },
 
-  // ========== 仅刷新 SYNC（底部"设备"TAB 单击无感刷新） ==========
+  // ========== 仅刷新 SYNC + GPS（底部"设备"TAB 单击无感刷新） ==========
   // 复用 _lastDeviceData + _lastConfigMap 重新合并；不弹"已刷新"toast
+  // GPS 表(type=1/5)也要刷新，否则新定位帧里的电量拿不到。
   // 若缓存尚未建立（如首屏首次加载时点 TAB），兜底走全量刷新
   _refreshSyncOnly(onComplete) {
-    let syncData
-    dataCache.getDeviceSyncAll((data) => {
-      syncData = data
+    let syncData, gpsData, done = 0
+    const apply = () => {
+      done++
+      if (done < 2) return
       if (!this._lastDeviceData || !this._lastConfigMap) {
         // 兜底：缓存还没建立 → 回退到全量刷新
         this.fetchDeviceList(true, onComplete, true)
         return
       }
+      this._lastGpsData = gpsData
       this._applyMergedData(syncData, false, onComplete)
-    }, true)
+    }
+    dataCache.getDeviceSyncAll((data) => { syncData = data; apply() }, true)
+    dataCache.refreshDeviceGpsAll((data) => { gpsData = data; apply() })
   },
 
-  // 把 3 类原始数据(deviceList + sync + config)合并成最终 UI 列表的统一入口
+  // 把 4 类原始数据(deviceList + sync + gps + config)合并成最终 UI 列表的统一入口
   // 供 fetchDeviceList（下拉刷新/首屏）与 _refreshSyncOnly（底部 TAB 无感刷新）复用
   _applyMergedData(syncData, showToast, onComplete) {
     // 记录本次使用的 SYNC 原始数据，供 onShow 返回页面时用缓存重新合并
@@ -167,14 +174,15 @@ Page({
     const filteredList = this._buildMergedList(
       this._lastDeviceData,
       syncData,
-      this._lastConfigMap
+      this._lastConfigMap,
+      this._lastGpsData
     )
     this._allDeviceList = filteredList
     this._applyCategoryFilter()
     // 列表就绪后启动倒计时刷新
     this._startCountdownTimer()
     if (showToast) {
-      // 三个数据源（设备列表/同步时间/配置）任一请求失败即提示，
+      // 四个数据源（设备列表/同步时间/GPS/配置）任一请求失败即提示，
       // 不论是否用本地缓存兜底；全部成功才提示"已刷新"
       const netFailed = dataCache.wasNetworkFailed()
       if (netFailed) {
@@ -186,9 +194,19 @@ Page({
     if (onComplete) onComplete()
   },
 
-  // 纯函数式：把 3 类原始数据合并为排序+过滤后的设备列表（不含 UI 副作用，可复用）
-  _buildMergedList(deviceData, syncData, configMapData) {
+  // 纯函数式：把 4 类原始数据合并为排序+过滤后的设备列表（不含 UI 副作用，可复用）
+  _buildMergedList(deviceData, syncData, configMapData, gpsData) {
     const syncMap = (syncData && syncData.syncMap) || {}
+
+    // GPS 表(type=1/5)中的电量：由 dataCache 从定位/跟踪帧第4段解析，
+    // 坐标为 0,0（定位失败）的记录也会保留电量，不会因地图过滤而丢失
+    let gpsBatteryMap = {}
+    try {
+      const rawMap = (gpsData && gpsData.batteryMap) || {}
+      Object.keys(rawMap).forEach(did => {
+        if (rawMap[did] && rawMap[did].battery) gpsBatteryMap[did] = rawMap[did].battery
+      })
+    } catch (e) { gpsBatteryMap = {} }
 
     // 蓝牙缓存中"每台设备最新一条记录"的时间：这些数据刚通过蓝牙收到、尚未上传到服务器，
     // 对时表里没有，需要一并作为"最后上报时间"的候选来源（读取失败不影响主流程）
@@ -256,8 +274,8 @@ Page({
         }
       }
 
-      // 电量只存在于"对时记录"（lorastr 以 2| 开头）中；
-      // 定位记录（1|/5| 开头）不含电量，其第4段是其它参数，不能当电量用。
+      // 电量来源优先级：对时(2) → GPS定位/跟踪(1/5) → 蓝牙 → 本地缓存。
+      // 1|/5| 帧第4段即电量（如 1|v3-6|0.0,0.0|99|...）；第4段为空则没有电量。
       let battery = ''
       if (syncInfo && syncInfo.battery) {
         // 来源①：对时表（device_sync）中该设备最新一条对时记录的电量
@@ -267,8 +285,12 @@ Page({
         const syncBattery = this._parseBatteryFromLorastr(syncInfo.lorastr)
         if (syncBattery) battery = this._formatBatteryPercent(syncBattery)
       }
+      if (!battery && gpsBatteryMap[item.deviceId]) {
+        // 兜底②：GPS 表（device_gps）中定位/跟踪帧的电量，含定位失败(0,0)的记录
+        battery = this._formatBatteryPercent(gpsBatteryMap[item.deviceId])
+      }
       if (!battery) {
-        // 兜底②：蓝牙 [LORA RX] 缓存中最新的"对时记录"电量（刚通过蓝牙收到、尚未上传服务器）
+        // 兜底③：蓝牙 [LORA RX] 缓存中最新的对时/定位/跟踪电量（刚收到、尚未上传服务器）
         const bleBattery = bleBatteryMap[item.deviceId]
         if (bleBattery) battery = this._formatBatteryPercent(bleBattery)
       }
@@ -277,7 +299,7 @@ Page({
       if (battery) {
         dataCache.setCachedDeviceLastBattery(item.deviceId, battery)
       } else {
-        // 兜底③：所有来源都拿不到 → 用本地缓存的"最近一次电量"（该缓存本身也只会由对时记录写入）
+        // 兜底④：所有来源都拿不到 → 用本地缓存的"最近一次电量"
         const lastBattery = dataCache.getCachedDeviceLastBattery(item.deviceId)
         if (lastBattery) {
           battery = this._formatBatteryPercent(lastBattery)
@@ -525,16 +547,26 @@ Page({
     return String(percent)
   },
 
-  // 从"对时记录"中解析电量（第4段，索引3）
+  // 从 lorastr 第4段（索引3）解析电量：
   //   对时 "2|v3-18|2026/8/10 23:13:33|1.0|4.2|0" → "1.0"
-  //   定位 "1|v4-22|26.52968,109.39078|1.0|5.1" → 不含电量，返回 ''
-  // 解析失败或非对时记录返回 ''
+  //   定位 "1|v3-6|0.0,0.0|99|0B|240|X|V2.23|14|" → "99"
+  //   跟踪 "5|v3-10|0.0,0.0|69|65.41K|241|W|V2.27|7|" → "69"
+  // 定位/跟踪帧第4段即电量，空段表示没有电量；取值为 0~1 小数或 0~100 整数。
   _parseBatteryFromLorastr(lorastr) {
     if (!lorastr) return ''
-    const parts = String(lorastr).split(/[｜|]/)
-    // 只认对时记录：定位(1)/跟踪(5)等记录里没有电量字段
-    if ((parts[0] || '').trim() !== '2') return ''
-    if (parts.length > 3 && parts[3] && parts[3] !== '-') return parts[3]
+    const parts = String(lorastr).split(/[｜|]/).map(s => String(s || '').trim())
+    const type = parts[0]
+    if (type === '2') {
+      return parts.length > 3 && parts[3] && parts[3] !== '-' ? parts[3] : ''
+    }
+    if (type === '1' || type === '5') {
+      const raw = parts[3]
+      if (!raw) return ''
+      const n = Number(raw)
+      if (!isFinite(n)) return ''
+      if (raw.indexOf('.') >= 0) return (n >= 0 && n <= 1) ? raw : ''
+      return (n >= 0 && n <= 100) ? raw : ''
+    }
     return ''
   },
 

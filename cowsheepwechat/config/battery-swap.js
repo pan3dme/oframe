@@ -1,8 +1,9 @@
 // config/battery-swap.js — 换电时间分析与永久缓存
 // 逻辑：
-//   1. 只有对时信息（type=2）中包含电量，lorastr 格式 2|device|时间|电量|...，电量在 parts[3]。
+//   1. 对时(2)、定位(1)、跟踪(5) 帧第4段(parts[3])都带电量；空段表示无电量。
+//      对时帧 parts[2] 是设备时间戳；定位/跟踪帧 parts[2] 是坐标，时间取记录 time。
 //   2. 每台设备永久缓存"上次换电"记录（电量最高点 + 时间）与当前电池最低点，缓存不清除。
-//   3. 无换电记录时，取扫描到的最高电量对时记录作为"上次换电"基准。
+//   3. 无换电记录时，取扫描到的最高电量记录作为"上次换电"基准。
 //   4. 换电判定：新记录电量回到满电水平（≥原最高电量），
 //      且中间出现的最低点比原最高电量低≥20个百分点（证明电池确实用掉一大截），
 //      则视为换电/重新上电：新记录替换原最高记录，并清空最低点。
@@ -13,7 +14,7 @@ const SWAP_CACHE_KEY = 'battery_swap_cache_v5'
 const PAGE_SIZE = 100 // 每页拉取记录数
 const MAX_PAGES_FIRST = 15 // 无缓存时首次扫描最多页数（最多1500条）
 const MAX_PAGES_UPDATE = 2 // 已有缓存后只扫描最近几页（最多200条）
-const MIN_VALID_BATTERY = 0.05 // 忽略过低无效读数
+const MIN_VALID_BATTERY = 0    // 只排除 0 及以下无效读数，3%/16% 等低电量也算真实电量
 // 换电判定阈值：
 const SWAP_MAX_LEVEL = 0.85   // 电量≥85%视为满电级别（新电池，用于"疑似错过换电"加深扫描判断）
 const SWAP_DROP_DELTA = 0.20  // 最低点比原最高电量低≥20个百分点，证明电池确实用掉一大截，换电判定才有效
@@ -52,17 +53,17 @@ function parseBatteryValue(v) {
   return n > 1 ? n / 100 : n
 }
 
-// 从 lorastr 中解析电量，只认 type=2 对时记录：2|device|时间|电量|...
+// 从 lorastr 第4段解析电量：对时(2)、定位(1)、跟踪(5) 均支持，空段返回 null
 function parseBatteryFromLorastr(lorastr) {
   if (!lorastr) return null
   const parts = String(lorastr).split('|')
-  if (parts[0] === '2' && parts.length >= 4) {
+  if ((parts[0] === '1' || parts[0] === '2' || parts[0] === '5') && parts.length >= 4) {
     return parseBatteryValue(parts[3])
   }
   return null
 }
 
-// 从接口返回中提取该设备的电量样本（仅 type=2 对时记录）
+// 从接口返回中提取该设备的电量样本（type=2/1/5）
 function extractBatterySamples(data, deviceId) {
   let rawList = []
   if (data && data.data && Array.isArray(data.data)) {
@@ -85,12 +86,13 @@ function extractBatterySamples(data, deviceId) {
     }
     const recDevice = attr.deviceId || attr.deviceid || record.deviceId || record.deviceid || ''
 
-    // 只处理 type=2 的对时记录
     const lorastr = attr.lorastr || record.lorastr || ''
-    if (!lorastr || !String(lorastr).startsWith('2|')) return
-
-    // type=2 记录的实际设备ID在 lorastr 的 parts[1]（中继转发场景下 record.deviceId 是中继设备）
+    if (!lorastr) return
     const lorastrParts = String(lorastr).split('|')
+    const type = lorastrParts[0]
+    if (type !== '1' && type !== '2' && type !== '5') return
+
+    // 实际设备ID在 lorastr 的 parts[1]（中继转发场景下 record.deviceId 是中继设备）
     const actualDevice = lorastrParts.length >= 2 ? lorastrParts[1] : ''
 
     // 设备过滤：实际设备优先，缺失时回退到 record.deviceId
@@ -99,9 +101,9 @@ function extractBatterySamples(data, deviceId) {
       if (matchDevice && matchDevice !== deviceId) return
     }
 
-    // 设备真实时间在 lorastr parts[2]（Unix 秒级时间戳），外层 record.time 是服务器接收时间
+    // 时间：对时(2) parts[2] 是设备 Unix 时间戳；定位/跟踪 parts[2] 是坐标，只能用记录 time
     let t = 0
-    if (lorastrParts.length >= 3) {
+    if (type === '2' && lorastrParts.length >= 3) {
       const lorastrTs = parseInt(lorastrParts[2], 10)
       if (!isNaN(lorastrTs) && lorastrTs > 0) {
         t = lorastrTs < 1e10 ? lorastrTs * 1000 : lorastrTs // 10位秒 → 毫秒，13位毫秒原样
@@ -114,9 +116,9 @@ function extractBatterySamples(data, deviceId) {
     if (isNaN(t) || t <= 0) return
     const rawTime = new Date(t).toISOString()
 
-    // 电量在 lorastr parts[3]（对时信息里），外层 record.battery 可能为空或不同来源
+    // 电量在 lorastr parts[3]；定位/跟踪帧第4段为空就是没有电量，不用外层字段兜底
     let b = lorastrParts.length >= 4 ? parseBatteryValue(lorastrParts[3]) : null
-    if (b === null) {
+    if (b === null && type === '2') {
       b = parseBatteryValue(attr.battery != null ? attr.battery : record.battery)
     }
     if (b === null) return
@@ -128,7 +130,7 @@ function extractBatterySamples(data, deviceId) {
 // ==================== 换电分析 ====================
 
 // 按时间升序样本，跟踪"上次换电"（电量最高点）与当前电池最低点：
-//   - 无缓存时，取扫描窗口内电量最高的对时记录作为"上次换电"基准（新电池上电时电量最高）
+//   - 无缓存时，取扫描窗口内电量最高的记录作为"上次换电"基准（新电池上电时电量最高）
 //   - 之后正常放电，只跟踪最低电量点
 //   - 换电判定：新记录电量回到满电水平（≥原最高电量），
 //     且中间出现的最低点比原最高电量低≥SWAP_DROP_DELTA（电池确实用掉一大截），
@@ -262,7 +264,7 @@ function fetchAndAnalyze(deviceId, scanPages, cachedHighest, callback) {
  * @param {function} callback - (lastSwap|null) 分析完成后的回调
  * @returns {object|null} 永久缓存中的最近换电（同步返回，界面可先展示）
  *   swap 结构: { time: 毫秒时间戳, timeStr: '2026/8/14 09:08:33', battery }
- *   即电量最高的对时记录，其时间 = 上次上电/换电时间
+ *   即电量最高的记录，其时间 = 上次上电/换电时间
  */
 function getLastSwap(deviceId, callback) {
   if (!deviceId) {

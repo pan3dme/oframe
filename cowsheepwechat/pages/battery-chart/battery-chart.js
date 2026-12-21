@@ -1,18 +1,17 @@
 // pages/battery-chart/battery-chart.js — 设备电量走势图
-// 数据来源：对时记录（lorastr 以 "2|" 开头），格式 2|device|时间戳|电量|...
-//   - parts[2] 为设备真实时间（Unix 秒或毫秒），缺失时回退 record.time（服务器接收时间）
-//   - parts[3] 为电量（0~1 小数或 0~100 百分比），统一归一为百分比
+// 数据来源：对时(2)/定位(1)/跟踪(5) 帧，电量都在 lorastr 第4段 parts[3]
+//   - 对时帧 parts[2] 是设备真实时间（Unix 秒/毫秒）；定位/跟踪帧 parts[2] 是坐标，时间取 record.time
+//   - parts[3] 为电量（0~1 小数或 0~100 百分比），空段表示没有电量
 // 拉取方式：action=getDeviceLogbyId，每页 100 条翻页，直到凑够目标电量点数或没有更多数据
 
 const dataCache = require('../../config/data-cache.js')
 
 const LIMIT_OPTIONS = [10, 30, 50, 200, 400, 800] // 可选展示点数
-const SECRET_LIMIT = 800                 // 该档位需要密码才能使用
-const SECRET_PASSWORD = '1234'           // 密码
+const CONFIRM_LIMIT = 800                // 该档位需要二次确认（无需密码）
 const PAGE_SIZE = 100                    // 每页最多 100 条
 const MAX_PAGES = 20                 // 最多翻 20 页（2000 条原始记录），防止请求过多（凑够点数会提前停）
 const JUMP_DELTA = 15                // 电量回升 ≥15 个百分点，计为一次换电/重新上电
-const MIN_VALID = 0.05               // 忽略过低无效读数（<5%）
+const MIN_VALID = 0                  // 只排除 0 及以下无效读数，3%/16% 等低电量也算真实电量
 
 // ============ 安全取全局配置（不在模块顶层调用 getApp） ============
 function _app() {
@@ -150,9 +149,9 @@ Page({
   onLimitTap(e) {
     const n = parseInt(e.currentTarget.dataset.n, 10)
     if (isNaN(n) || n === this.data.selectedLimit) return
-    // 800 条会明显增加服务器压力，需要密码
-    if (n === SECRET_LIMIT) {
-      this._askPassword(() => {
+    // 800 条会明显增加服务器压力，二次确认即可（无需密码）
+    if (n === CONFIRM_LIMIT) {
+      this._confirmLargeQuery(() => {
         this.setData({ selectedLimit: n }, () => this._query())
       })
       return
@@ -160,22 +159,15 @@ Page({
     this.setData({ selectedLimit: n }, () => this._query())
   },
 
-  // 密码弹框：输入正确才回调
-  _askPassword(onOk) {
+  // 大批量查询二次确认：点确定即继续
+  _confirmLargeQuery(onOk) {
     wx.showModal({
-      title: '需要密码',
-      content: '查询 ' + SECRET_LIMIT + ' 条会明显增加服务器压力，请输入密码：',
-      editable: true,
-      placeholderText: '请输入密码',
+      title: '查询确认',
+      content: '查询 ' + CONFIRM_LIMIT + ' 条会明显增加服务器压力，确定继续吗？',
       confirmText: '确定',
       cancelText: '取消',
       success: (res) => {
-        if (!res.confirm) return
-        if ((res.content || '').trim() === SECRET_PASSWORD) {
-          if (onOk) onOk()
-        } else {
-          wx.showToast({ title: '密码错误', icon: 'none' })
-        }
+        if (res.confirm && onOk) onOk()
       }
     })
   },
@@ -251,7 +243,7 @@ Page({
     })
   },
 
-  // 从原始记录中提取电量点（只认 type=2 对时记录）
+  // 从原始记录中提取电量点（对时2 / 定位1 / 跟踪5，电量都在 parts[3]）
   _extractPoints(list, deviceId) {
     const out = []
     list.forEach((record) => {
@@ -264,32 +256,35 @@ Page({
       }
 
       const lorastr = attr.lorastr || record.lorastr || ''
-      // 只处理对时记录
-      if (!lorastr || String(lorastr).indexOf('2|') !== 0) return
-
+      if (!lorastr) return
       const parts = String(lorastr).split('|')
-      // type=2 记录的实际设备ID在 parts[1]（中继转发时 record.deviceId 是中继）
+      const type = parts[0]
+      if (type !== '1' && type !== '2' && type !== '5') return
+
+      // 实际设备ID在 parts[1]（中继转发时 record.deviceId 是中继）
       const innerDevice = parts[1] || ''
       const recDevice = attr.deviceId || attr.deviceid || record.deviceId || record.deviceid || ''
       const matchDevice = innerDevice || recDevice
       if (deviceId && matchDevice && matchDevice !== deviceId) return
 
-      // 时间：优先 lorastr 内的时间戳（设备时间），TIME=服务器接收时间，两者偏差单独记录
+      // 时间：对时(2) parts[2] 是设备时间戳；定位/跟踪 parts[2] 是坐标，只能用记录 time
       let t = 0
-      if (parts.length >= 3) {
+      if (type === '2' && parts.length >= 3) {
         const n = parseInt(parts[2], 10)
         if (!isNaN(n) && n > 0) t = n < 1e10 ? n * 1000 : n
       }
-      // TIME：服务器接收时间字符串，按墙面时间口径解析（与设备时间戳同口径，可直接比较）
+      // TIME：服务器接收时间字符串，按墙面时间口径解析
       const timeMs = this._parseWallTime(attr.time || record.time || '')
-      // 偏差(ms)：两者都有才计算；缺设备时间回退TIME时偏差记 0（无偏差信息）
+      // 偏差(ms)：对时帧两者都有才算；定位/跟踪只有 TIME，偏差记 0
       const delta = (t > 0 && timeMs > 0) ? Math.abs(t - timeMs) : 0
       if (!t && timeMs > 0) t = timeMs
       if (!t || isNaN(t)) return
 
-      // 电量在 parts[3]
+      // 电量在 parts[3]；定位/跟踪帧空段就是没有电量
       let b = parts.length >= 4 ? parseBatteryValue(parts[3]) : null
-      if (b === null) b = parseBatteryValue(attr.battery != null ? attr.battery : record.battery)
+      if (b === null && type === '2') {
+        b = parseBatteryValue(attr.battery != null ? attr.battery : record.battery)
+      }
       if (b === null || b < MIN_VALID) return
 
       out.push({ t: t, pct: Math.round(b * 1000) / 10, delta: delta })
@@ -338,7 +333,7 @@ Page({
         points: [],
         summary: null,
         scannedRaw: rawCount,
-        errorMsg: '未找到该设备的对时电量记录（已扫描 ' + rawCount + ' 条）'
+        errorMsg: '未找到该设备的电量记录（已扫描 ' + rawCount + ' 条）'
       })
       return
     }
@@ -402,7 +397,7 @@ Page({
   },
 
   // ============ 异常时间过滤 ============
-  // LORA 数据可能失真，对时记录的时间戳偶发明显跳跃（如 1970 / 2099 年）。
+  // LORA 数据可能失真，记录时间偶发明显跳跃（如 1970 / 2099 年）。
   // 两级过滤：
   //   ① 绝对范围：早于 2020-01-01 或晚于"当前时间+2天"的直接丢弃（墙面时间口径）
   //   ② 月份跨度收敛：以剩余点"年-月"的中位数为锚点，与锚点相差超过 1 个自然月的丢弃
@@ -444,7 +439,7 @@ Page({
   },
 
   _fmtTime(t) {
-    // 注意：对时记录 lorastr 的时间戳是"设备把北京时间墙面时间直接编码成的 Unix 秒"，
+    // 注意：对时帧 lorastr 的时间戳是"设备把北京时间墙面时间直接编码成的 Unix 秒"，
     // 与项目其它地方一致（如 device-detail._formatTsToDateTime）必须用 UTC 方法显示，
     // 不能用本地时区（+8）格式化，否则会多加 8 小时（23:22 显示成次日 07:22）
     const d = new Date(t)

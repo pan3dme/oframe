@@ -786,7 +786,8 @@ function getLoraRxQueue() {
 
 // 解析单条 [LORA RX] 行 → { deviceId, type, lorastr, ts, battery }
 //   格式："[LORA RX] 2|v3-5|1797033601|99|1 rssi=-78 snr=8"
-//   ts 用接收时刻（item.ts），第2段是目标设备，第4段对时记录是电量
+//   ts 用接收时刻（item.ts），第2段是目标设备，第4段是电量：
+//   对时(2) / 定位(1) / 跟踪(5) 都直接取第4段，空段视为无电量
 function _parseLoraRxLine(item) {
   if (!item) return null
   const text = (item && item.text !== undefined)
@@ -807,6 +808,16 @@ function _parseLoraRxLine(item) {
   if (type === '2' && parts.length >= 4) {
     const b = parseInt(parts[3], 10)
     if (!isNaN(b) && b >= 0 && b <= 100) battery = String(b)
+  } else if (type === '1' || type === '5') {
+    const raw = (parts[3] || '').trim()
+    const n = Number(raw)
+    if (raw && isFinite(n)) {
+      if (raw.indexOf('.') >= 0) {
+        if (n >= 0 && n <= 1) battery = String(n)
+      } else if (n >= 0 && n <= 100) {
+        battery = String(n)
+      }
+    }
   }
   // 定位记录(type=1)：第3段 "lat,lng" → lat/lng，需通过有效性校验（范围 + 非0,0）
   let lat = null, lng = null
@@ -876,7 +887,7 @@ function getLoraRxLatestValidGps() {
   return best
 }
 
-// 每台设备最新一条「对时记录(type=2)」的电量（供设备列表电量兜底用）
+// 每台设备最新一条「对时(2)/定位(1)/跟踪(5)」的电量（供设备列表电量兜底用）
 // 返回 { deviceId: '99' }
 function getLoraRxBatteryByDevice() {
   try { if (!state.loraRxList.length) loadLoraRxCache() } catch (e) { /* ignore */ }

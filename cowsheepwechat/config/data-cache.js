@@ -596,8 +596,9 @@ function setDeviceConfigById(deviceId, record) {
 /**
  * 获取设备GPS表 device_gps（ACTION = getDeviceGpsAll）
  * 有缓存就不请求网络：内存缓存 → 本地持久化缓存（cache_device_gps）→ 才发网络请求
- * @param {function} callback - 回调 (cachedData)，cachedData 为 { gpsList }
+ * @param {function} callback - 回调 (cachedData)，cachedData 为 { gpsList, batteryMap }
  *   gpsList 每项：{ deviceId, lorastr, rawTime, upDateDevice, lat, lng, ts }
+ *   batteryMap[deviceId]：{ battery, ts, lorastr }，兼容定位(1)/跟踪(5)帧第4段电量
  * @param {boolean} forceRefresh - 是否强制刷新
  */
 function getDeviceGpsAll(callback, forceRefresh) {
@@ -608,8 +609,7 @@ function getDeviceGpsAll(callback, forceRefresh) {
       data: { action: 'getDeviceGpsAll', info: { wechatid: _getWechatId() } },
       timeout: 8000,
       success: (res) => {
-        const gpsList = _parseDeviceGpsRecords(res.data)
-        const cachedData = { gpsList }
+        const cachedData = _parseDeviceGpsRecords(res.data)
         gd().deviceGpsCache = cachedData
         // 持久化到本地（断网时使用）
         _saveToStorage(_STORAGE_KEYS.deviceGpsCache, cachedData)
@@ -718,10 +718,31 @@ function refreshDeviceGpsAll(callback) {
 }
 
 /**
+ * 从定位/跟踪帧中解析电量（段4 = 索引3）。
+ * 新固件格式示例：
+ *   1|v3-6|0.0,0.0|99|0B|240|X|V2.23|14|
+ *   5|v3-10|0.0,0.0|69|65.41K|241|W|V2.27|7|
+ * 第4段就是电量，空段表示没有电量；取值为 0~1 小数或 0~100 整数。
+ */
+function _parseGpsBattery(lorastr) {
+  if (!lorastr) return ''
+  const parts = String(lorastr).split(/[｜|]/).map(s => String(s || '').trim())
+  const type = parts[0]
+  if (type !== '1' && type !== '5') return ''
+  const raw = parts[3]
+  if (!raw) return ''
+  const n = Number(raw)
+  if (!isFinite(n)) return ''
+  if (raw.indexOf('.') >= 0) return (n >= 0 && n <= 1) ? raw : ''
+  return (n >= 0 && n <= 100) ? raw : ''
+}
+
+/**
  * 解析 device_gps 表记录：
  * 坐标从 lorastr 第 3 段提取（type|deviceId|lat,lng|...），
  * 段数不足时兜底整串按 "lat,lng"/"lat|lng" 解析；无有效坐标的记录跳过。
  * 同一 deviceId 多条时保留 time 最新的一条。
+ * 电量单独进 batteryMap：即使坐标为 0,0（定位失败）也不会丢。
  */
 function _parseDeviceGpsRecords(data) {
   let rawList = []
@@ -731,6 +752,7 @@ function _parseDeviceGpsRecords(data) {
     rawList = data
   }
   const map = {}
+  const batteryMap = {}
   rawList.forEach(record => {
     const attr = {}
     if (record.attributes) {
@@ -744,6 +766,14 @@ function _parseDeviceGpsRecords(data) {
     const lorastr = attr.lorastr || record.lorastr || ''
     const rawTime = attr.time || record.time || ''
     const upDateDevice = attr.upDateDevice || attr.updatedevice || record.upDateDevice || record.updatedevice || ''
+    const ts = _parseTimeToTs(rawTime)
+    const battery = _parseGpsBattery(lorastr)
+    if (deviceId && battery) {
+      const prevBattery = batteryMap[deviceId]
+      if (!prevBattery || (ts || 0) > (prevBattery.ts || 0)) {
+        batteryMap[deviceId] = { battery, ts, lorastr }
+      }
+    }
     // 坐标在 lorastr 中：优先第 3 段 "lat,lng"，兜底整串
     let lat = null
     let lng = null
@@ -757,13 +787,12 @@ function _parseDeviceGpsRecords(data) {
       }
     }
     if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) return
-    const ts = _parseTimeToTs(rawTime)
     const existing = map[deviceId]
     if (!existing || (ts && ts > (existing.ts || 0))) {
       map[deviceId] = { deviceId, lorastr, rawTime, upDateDevice, lat, lng, ts }
     }
   })
-  return Object.keys(map).map(k => map[k])
+  return { gpsList: Object.keys(map).map(k => map[k]), batteryMap }
 }
 
 /**
