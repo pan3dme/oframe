@@ -631,7 +631,7 @@ void centen_save_settings(void) {
     prefs.putUInt("seq", gSeq + 1);
     prefs.putString("name", gName);
     prefs.putString("cfg", gConfig);
-    prefs.putString("center", gCenter);
+    prefs.putString("cent", gCenter);
     prefs.putUChar("power", gPower);
     prefs.putUInt("freq", gFreqHz);
     prefs.end();
@@ -642,7 +642,7 @@ static void load_settings(void) {
     prefs.begin("centen", false);
     String n = prefs.getString("name", gName);
     String c = prefs.getString("cfg", gConfig);
-    String ctr = prefs.getString("center", "");
+    String ctr = prefs.getString("cent", gCenter);
     gFreqHz = prefs.getUInt("freq", DEFAULT_FREQ_HZ);
     gPower = prefs.getUChar("power", DEFAULT_POWER);
     gSeq = prefs.getUInt("seq", 0);
@@ -1501,7 +1501,7 @@ static void send_time_sync_to_dtu(void) {
 
 static void send_readinfo(void) {
     char s[96];
-    snprintf(s, sizeof(s), "%d|%s|INFO|0T|%luHZ|%udbm|V1.5|%lu|",
+    snprintf(s, sizeof(s), "%d|%s|INFO|0T|%luHZ|%udbm|V1.6|%lu|",
              CENTEN_MSG_READINFO, gName, (unsigned long)(gFreqHz / 1000000UL),
              (unsigned int)gPower, (unsigned long)gSendCount);
     send_frame_to_dtu(s);

@@ -46,7 +46,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER     "V2.26"
+#define DEMO_VER     "V2.27"
 #define GPS_MIN_BATTERY_PCT 30u /* below this: GPS off; LoRa remains available */
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
@@ -107,7 +107,7 @@ static uint8_t debugEnabled = 1;   /* debug 指令值（0/1，Flash 持久化，
 #define SRCHTM_MAGIC        0xA5A55A5F  /* change to invalidate flash data */
 #define VER_FLASH_ADDR      0x0800E000  /* firmware version marker (8th page from end) */
 #define VER_MAGIC           0xA5A55A60  /* change to invalidate version marker */
-#define APP_VERSION         35u          /* bump on EVERY new program: if it differs
+#define APP_VERSION         36u          /* bump on EVERY new program: if it differs
                                        * from the Flash marker, the first cycle
                                        * reports all readinfo items once, then
                                        * the new version is stored */
@@ -2309,7 +2309,7 @@ static void deg1e5ToStr(int32_t v, char *buf)
 static uint8_t parseDeg1e5(const char *s, int32_t *out)
 {
   int32_t  sign = 1, deg = 0;
-  uint32_t frac = 0, fracMul = 100000;
+  uint32_t frac = 0, fracMul = 10000;
   uint8_t  seenDigit = 0;
 
   while (*s == ' ')
