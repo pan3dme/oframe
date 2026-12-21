@@ -53,7 +53,6 @@
     <view class="quick-row">
       <button class="quick-btn {{quickSelected === 5 ? 'quick-active' : ''}}" bindtap="onQuickReportGps">📍 上报GPS</button>
       <button class="quick-btn {{quickSelected === 12 ? 'quick-active' : ''}}" bindtap="onQuickNormalMode">📶 上报模式({{sendmodeValue}})</button>
-      <button class="quick-btn {{quickSelected === 15 ? 'quick-active' : ''}}" bindtap="onQuickSyncTime">📍 位置跟踪</button>
       <button class="quick-btn {{quickSelected === 21 ? 'quick-active' : ''}}" bindtap="onQuickReadInfo">ℹ️ 获取信息</button>
       <button class="quick-btn {{quickSelected === 22 ? 'quick-active' : ''}}" bindtap="onQuickRelayReboot">🔁 设备重启({{relayrebootValue}})</button>
 
@@ -65,7 +64,6 @@
 
       <button class="quick-btn {{quickSelected === 20 ? 'quick-active' : ''}}" bindtap="onQuickFarmCenter">🏠 农场中心</button>
       <button class="quick-btn {{quickSelected === 24 ? 'quick-active' : ''}}" bindtap="onQuickDeviceCount">🔢 设备数量</button>
-      <button class="quick-btn {{quickSelected === 26 ? 'quick-active' : ''}}" bindtap="onQuickRxStat">📈 接收成功率</button>
       <button class="quick-btn {{quickSelected === 27 ? 'quick-active' : ''}}" bindtap="onQuickDebug">🐞 debug({{debugValue}})</button>
       <button class="quick-btn {{quickSelected === 30 ? 'quick-active' : ''}}" bindtap="onQuickSetTxLen">📏 字节上限({{settxlenValues[settxlenIndex % settxlenValues.length]}})</button>
     </view>
@@ -89,6 +87,24 @@
               data-index="{{index}}" bindtap="onSelectReadInfo">
           <text class="sheet-item-text">{{item}}</text>
           <text class="sheet-item-check" wx:if="{{readinfoIndex === index}}">✓</text>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <!-- 上报GPS选择弹层（7项，wx.showActionSheet 上限6项故自定义） -->
+  <view class="sheet-mask" wx:if="{{gpsReportSheetShow}}" bindtap="onCloseGpsReportSheet">
+    <view class="sheet-panel" catchtap="">
+      <view class="sheet-header">
+        <text class="sheet-title">📍 上报GPS — 选择时长</text>
+        <text class="sheet-close" bindtap="onCloseGpsReportSheet">✕</text>
+      </view>
+      <view class="sheet-list">
+        <view class="sheet-item {{gpsReportIndex === index ? 'sheet-item-active' : ''}}"
+              wx:for="{{gpsReportLabels}}" wx:key="index"
+              data-index="{{index}}" bindtap="onSelectGpsReport">
+          <text class="sheet-item-text">{{item}}</text>
+          <text class="sheet-item-check" wx:if="{{gpsReportIndex === index}}">✓</text>
         </view>
       </view>
     </view>

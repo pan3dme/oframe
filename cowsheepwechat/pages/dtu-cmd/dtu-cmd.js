@@ -7,6 +7,8 @@ const timeWindowCodec = require('../../utils/time-window-codec.js')
 
 // DTU 指令转发云函数地址
 const FC_URL = 'https://gpsmoveinfo.cn/fc/sendtodtucmd'
+// 指令缓存时间：小程序本地缓存，默认取上次选择
+const CMD_TIME_STORAGE_KEY = 'dtu_cmd_time'
 
 Page({
   data: {
@@ -29,7 +31,7 @@ Page({
     cmdTime: '0',      // 随指令发送的 time 参数（默认0，发送时自动注入到JSON）
     quickSelected: 0,  // 当前选中快捷按钮
     sendmodeValue: 0,  // 上报模式当前值（0/1 循环切换）
-    upgpsIndex: 0,     // 上报GPS循环取值索引（0→1→10→59→0 循环）
+    upgpsIndex: 0,     // 上报GPS：已改为弹出列表选择（0/10/15/30/45/59）
     readinfoIndex: 0,  // 获取信息下拉选中索引（0=全部连报，1~11=各类）
     // 获取内容下拉：标签与 value 一一对应
     readinfoLabels: [
@@ -48,8 +50,20 @@ Page({
     ],
     readinfoValues: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'],
     readInfoSheetShow: false, // 获取信息选择弹层（12项，actionSheet 上限6项故自定义）
+    gpsReportSheetShow: false, // 上报GPS选择弹层（7项，超过 actionSheet 上限6项故自定义）
+    gpsReportLabels: [
+      '0 分钟（一个搜星周期）',
+      '1 分钟（搜到一次正确）',
+      '10 分钟',
+      '15 分钟',
+      '30 分钟',
+      '45 分钟',
+      '59 分钟'
+    ],
+    gpsReportValues: [0, 1, 10, 15, 30, 45, 59],
+    gpsReportIndex: 0,
   searchtimeValue: 2, // 搜星时间：当前选中值（2/3/5/8/10 分钟，最小2最大10）
-    extendtimeValue: 0, // 延长搜星时间：下一次点击将发送的 value（0→1→…→10→0 循环，单位分钟）
+    extendtimeValue: 0, // 延长搜星时间：弹出选择（0/2/3/5/8/10 分钟），按钮显示当前值
     relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
     debugValue: 0,     // debug：下一次点击将发送的 value（0↔1 切换）
     loraHzValue: 433,  // LoRa 频段：433↔915 切换（点击发当前值，再翻转）
@@ -75,6 +89,11 @@ Page({
   },
 
   onLoad(options) {
+    // 指令缓存时间默认取上次选择（本地缓存）
+    const savedTime = wx.getStorageSync(CMD_TIME_STORAGE_KEY)
+    if (savedTime !== '' && savedTime !== null && savedTime !== undefined) {
+      this.setData({ cmdTime: String(savedTime) })
+    }
     // 初始化全局蓝牙管理（幂等，只注册一次数据接收回调）
     bleManager.init()
     const preselectDeviceId = options.deviceId || ''
@@ -188,27 +207,36 @@ Page({
 
   // time 参数：中继指令缓存时间，0=永久，30/60 分钟；发送时自动注入到指令JSON
   onCmdTimeTap() {
-    const options = [0, 30, 60]
+    const options = [0, 15, 30, 60]
     wx.showActionSheet({
-      itemList: ['0（永久）', '30 分钟', '60 分钟'],
+      itemList: ['0（永久）', '15 分钟', '30 分钟', '60 分钟'],
       success: (res) => {
         const n = options[res.tapIndex]
         if (n === undefined) return
+        wx.setStorageSync(CMD_TIME_STORAGE_KEY, n)
         this.setData({ cmdTime: String(n) })
       }
     })
   },
 
   // ========== 快捷按钮 ==========
-  // 上报GPS：每点一次循环取值 0 → 1 → 10 → 59，再回 0（与"上报模式"的切换玩法一致）
+  // 上报GPS：打开自定义弹层（7项，wx.showActionSheet 上限6项）
   onQuickReportGps() {
-    const CYCLE = [0, 1, 10, 59]
-    const idx = this.data.upgpsIndex % CYCLE.length
-    const val = CYCLE[idx]
+    this.setData({ gpsReportSheetShow: true })
+  },
+  // 关闭上报GPS弹层
+  onCloseGpsReportSheet() {
+    this.setData({ gpsReportSheetShow: false })
+  },
+  // 选中上报GPS时长：填入 gps 指令并关闭弹层
+  onSelectGpsReport(e) {
+    const idx = Number(e.currentTarget.dataset.index) || 0
+    const val = this.data.gpsReportValues[idx]
     this.setData({
+      gpsReportSheetShow: false,
+      gpsReportIndex: idx,
       cmdText: JSON.stringify({ cmd: 'gps', value: val, time: Number(this.data.cmdTime) || 0 }),
-      quickSelected: 5,
-      upgpsIndex: idx + 1
+      quickSelected: 5
     })
   },
 
@@ -219,10 +247,6 @@ Page({
       quickSelected: 12,
       sendmodeValue: newVal
     })
-  },
-
-  onQuickSyncTime() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'trk', value: '30,5', time: Number(this.data.cmdTime) || 0 }), quickSelected: 15 })
   },
 
   // 获取信息：点击弹出选择列表（0~11 共12项），选中后填入指令
@@ -303,13 +327,20 @@ Page({
       }
     })
   },
-  // 延长搜星时间：每点一次 value +1（0→1→…→10），到 10 再点回 0；参数即分钟数(0-10)
+  // 延长搜星时间：弹出 0/2/3/5/8/10 分钟（0=关闭）
   onQuickExtendTime() {
-    const val = this.data.extendtimeValue
-    this.setData({
-      cmdText: JSON.stringify({ cmd: 'extm', value: val, time: Number(this.data.cmdTime) || 0 }),
-      quickSelected: 29,
-      extendtimeValue: val >= 10 ? 0 : val + 1
+    const options = [0, 2, 3, 5, 8, 10]
+    wx.showActionSheet({
+      itemList: ['0（关闭）', '2 分钟', '3 分钟', '5 分钟', '8 分钟', '10 分钟'],
+      success: (res) => {
+        const val = options[res.tapIndex]
+        if (val === undefined) return
+        this.setData({
+          cmdText: JSON.stringify({ cmd: 'extm', value: val, time: Number(this.data.cmdTime) || 0 }),
+          quickSelected: 29,
+          extendtimeValue: val
+        })
+      }
     })
   },
 
@@ -357,20 +388,19 @@ Page({
     this.addLog('info', '已生成农场中心指令: ' + value)
   },
 
-  // 设备数量：value 为农场配置的设备台数（如 "15"，用于对时分段），
-  // 默认填 15，用户在文本框里改成实际台数后再点发送
+  // 设备数量：弹出 15/30/60 台（用于对时分段）
   onQuickDeviceCount() {
-    this.setData({
-      cmdText: JSON.stringify({ cmd: 'dcnt', value: '15', time: Number(this.data.cmdTime) || 0 }),
-      quickSelected: 24
-    })
-  },
-
-  // 接收成功率：查询型指令，value 固定 "0"，设备上报统计周期内的收包成功率
-  onQuickRxStat() {
-    this.setData({
-      cmdText: JSON.stringify({ cmd: 'stat', value: '0', time: Number(this.data.cmdTime) || 0 }),
-      quickSelected: 26
+    const options = [15, 30, 60]
+    wx.showActionSheet({
+      itemList: ['15 台', '30 台', '60 台'],
+      success: (res) => {
+        const val = options[res.tapIndex]
+        if (val === undefined) return
+        this.setData({
+          cmdText: JSON.stringify({ cmd: 'dcnt', value: String(val), time: Number(this.data.cmdTime) || 0 }),
+          quickSelected: 24
+        })
+      }
     })
   },
 

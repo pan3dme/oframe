@@ -5,6 +5,8 @@ const timeWindowCodec = require('../../utils/time-window-codec.js')
 
 // DTU 指令转发云函数地址
 const FC_URL = 'https://gpsmoveinfo.cn/fc/sendtodtucmd'
+// 指令缓存时间：小程序本地缓存，默认取上次选择
+const CMD_TIME_STORAGE_KEY = 'dtu_cmd_time'
 
 Page({
   data: {
@@ -56,6 +58,11 @@ Page({
   },
 
   onLoad(options) {
+    // 指令缓存时间默认取上次选择（本地缓存）
+    const savedTime = wx.getStorageSync(CMD_TIME_STORAGE_KEY)
+    if (savedTime !== '' && savedTime !== null && savedTime !== undefined) {
+      this.setData({ cmdTime: String(savedTime) })
+    }
     const preselectDeviceId = options.deviceId || ''
     // 从缓存获取设备列表
     dataCache.getDeviceList((deviceData) => {
@@ -156,12 +163,13 @@ Page({
 
   // time 参数：中继指令缓存时间，0=永久，30/60 分钟；发送时自动注入到指令JSON
   onCmdTimeTap() {
-    const options = [0, 30, 60]
+    const options = [0, 15, 30, 60]
     wx.showActionSheet({
-      itemList: ['0（永久）', '30 分钟', '60 分钟'],
+      itemList: ['0（永久）', '15 分钟', '30 分钟', '60 分钟'],
       success: (res) => {
         const n = options[res.tapIndex]
         if (n === undefined) return
+        wx.setStorageSync(CMD_TIME_STORAGE_KEY, n)
         this.setData({ cmdTime: String(n) })
       }
     })
