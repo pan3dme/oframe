@@ -168,7 +168,7 @@ static void ble_serial_sink(const char *text) {
     }
     /* relaylist JSON 行（getallinfo 发现多个中继名）：无视 syncing 门控强推，
      * 小程序 JSON.parse 后弹列表让用户选择目标中继。 */
-    if (gBleConnected && strncmp(text, "{\"cmd\":\"relaylist\"", 18) == 0) {
+    if (gBleConnected && strncmp(text, "{\"cmd\":\"rlist\"", 14) == 0) {
         force_queue_text(text);
         return;
     }

@@ -122,7 +122,7 @@ Page({
     if (oldDevice && newDevice && oldDevice.deviceId !== newDevice.deviceId) {
       try {
         const obj = JSON.parse(this.data.cmdText)
-        if (obj && obj.cmd === 'bindDeviceId' && obj.value === oldDevice.deviceId) {
+        if (obj && obj.cmd === 'bind' && obj.value === oldDevice.deviceId) {
           obj.value = newDevice.deviceId
           patch.cmdText = JSON.stringify(obj)
         }
@@ -149,7 +149,7 @@ Page({
     this.setData({
       readInfoSheetShow: false,
       readinfoIndex: idx,
-      cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'info', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 21
     })
   },
@@ -166,13 +166,13 @@ Page({
     this.setData({ showActionModal: true, quickSelected: 14 })
   },
   onQuickTxPower() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
+    this.setData({ cmdText: JSON.stringify({ cmd: 'pwr', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
   },
   // LoRa 频段：433↔915 切换（点击发当前值，再翻转到另一个，按钮显示下一次将发送的值）
   onQuickLoraHz() {
     const val = this.data.loraHzValue
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'freq', value: val, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 28,
       loraHzValue: val === 433 ? 915 : 433
     })
@@ -180,20 +180,20 @@ Page({
   onQuickLoraSw() {
     const newVal = this.data.loraSwValue === 0 ? 1 : 0
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'lorasw', value: newVal, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'rfsw', value: newVal, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 17,
       loraSwValue: newVal
     })
   },
   onQuickRelayReboot() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'relayreboot', value: 1, time: Number(this.data.cmdTime) || 0 }), quickSelected: 18 })
+    this.setData({ cmdText: JSON.stringify({ cmd: 'reset', value: 1, time: Number(this.data.cmdTime) || 0 }), quickSelected: 18 })
   },
   // 绑定IMU卡：value 就是当前选中的目标设备名（如 v3-108），
   // 点击后自动填入，用户仍可在文本框里修改后再发送
   onQuickBindImu() {
     const device = this.data.deviceList[this.data.deviceIndex]
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'bindDeviceId', value: device ? device.deviceId : '', time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'bind', value: device ? device.deviceId : '', time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 24
     })
   },
@@ -201,7 +201,7 @@ Page({
   // 点击后填入可编辑模板，用户把两端改成实际名字后再点发送
   onQuickRelayName() {
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'realyname', value: 'v0-0=v0-0', time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'ren', value: 'v0-0=v0-0', time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 25
     })
   },
@@ -347,7 +347,7 @@ Page({
     const value = period + ',' + workCode + ',' + recvCode
 
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'A', value, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'cfg', value, time: Number(this.data.cmdTime) || 0 }),
       showConfigModal: false
     })
     this.addLog('info', '已生成配置指令: ' + value)
@@ -355,7 +355,7 @@ Page({
   onQuickDebug() {
     const newVal = this.data.debugValue === 0 ? 1 : 0
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'debug', value: newVal, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'dbg', value: newVal, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 4,
       debugValue: newVal
     })
@@ -374,7 +374,7 @@ Page({
     // 纯数字转 Number，否则保留字符串
     const value = /^-?\d+(\.\d+)?$/.test(String(raw).trim()) ? Number(raw) : raw
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'action', value, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'act', value, time: Number(this.data.cmdTime) || 0 }),
       showActionModal: false
     })
   },

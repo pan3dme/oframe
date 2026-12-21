@@ -32,7 +32,7 @@ int test_entry(void)
     uint32_t v, i, j;
     double lat, lng;
     char out[128], longField[32];
-    const char *json = "{ \"params\": {\"cominfo\" : \"{\\\"cmd\\\":\\\"A\\\",\\\"deviceId\\\":\\\"v3-100\\\",\\\"value\\\":\\\"30,0M\\\",\\\"time\\\":\\\"120\\\"}\"}}";
+    const char *json = "{ \"params\": {\"cominfo\" : \"{\\\"cmd\\\":\\\"cfg\\\",\\\"deviceId\\\":\\\"v3-100\\\",\\\"value\\\":\\\"30,0M\\\",\\\"time\\\":\\\"120\\\"}\"}}";
     const char *stream = "config,csq,ok,20\r\nPING1200\r\n{\"a\":\"}\\\"{\"}{\"b\":{\"c\":1}}";
     const char *bad[] = {
         "{}", "{\"cominfo\":123}",
@@ -46,12 +46,12 @@ int test_entry(void)
         "{\"cominfo\":\"{\\\"cmd\\\":\\\"x\\\",\\\"deviceId\\\":\\\"v3-1\\\",\\\"time\\\":01}\"}"
     };
     CHECK(centen_parse_command(json, &command));
-    CHECK(strcmp(command.cmd, "A") == 0 && strcmp(command.deviceId, "v3-100") == 0);
+    CHECK(strcmp(command.cmd, "cfg") == 0 && strcmp(command.deviceId, "v3-100") == 0);
     CHECK(strcmp(command.value, "30,0M") == 0 && command.timeMin == 120);
     for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) CHECK(!centen_parse_command(bad[i], &command));
-    CHECK(centen_parse_command("{\"cominfo\":\"{\\\"cmd\\\":\\\"readinfo\\\",\\\"deviceId\\\":\\\"v3-100\\\"}\"}", &command));
+    CHECK(centen_parse_command("{\"cominfo\":\"{\\\"cmd\\\":\\\"info\\\",\\\"deviceId\\\":\\\"v3-100\\\"}\"}", &command));
     CHECK(command.timeMin == 0 && command.value[0] == 0);
-    CHECK(centen_parse_command("{\"cominfo\":\"{\\\"cmd\\\":\\\"lorasw\\\",\\\"deviceId\\\":\\\"v3-100\\\",\\\"value\\\":1}\"}", &command));
+    CHECK(centen_parse_command("{\"cominfo\":\"{\\\"cmd\\\":\\\"rfsw\\\",\\\"deviceId\\\":\\\"v3-100\\\",\\\"value\\\":1}\"}", &command));
     CHECK(strcmp(command.value, "1") == 0);
 
     for (i = 0; i < 6000; i++) {
@@ -89,7 +89,7 @@ int test_entry(void)
     CHECK(centen_command_frame(out, 64, longField, longField, longField) == -1);
     CHECK(centen_command_frame(out, 100, longField, longField, longField) == 97);
     CHECK(strlen(out) == 97 && out[97] == 0);
-    CHECK(centen_command_frame(out, sizeof(out), "v3-1", "A", "x|y") == -1);
+    CHECK(centen_command_frame(out, sizeof(out), "v3-1", "cfg", "x|y") == -1);
 
     CHECK(centen_text_payload_size((const uint8_t *)"2|v3-1|123|85|", sizeof("2|v3-1|123|85|"), 96) == 14);
     CHECK(centen_text_payload_size((const uint8_t *)"2|v3-1|123|85|", strlen("2|v3-1|123|85|"), 96) == 14);

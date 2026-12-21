@@ -374,10 +374,16 @@ class DeviceLogSyncer:
         'test':      ('干扰测试帧', 'TEST_SEND 测试机'),
     }
     _TYPE8_KIND_KEYS = set(TYPE8_KINDS)
-    # 兼容旧固件/历史库标识符：COORD→coord，RXW→txrx，MAPCT→coord
-    _TYPE8_KIND_ALIASES = {'mapct': 'coord', 'rxw': 'txrx'}
+    # 兼容旧/新固件标识符：COORD→coord，RXW→txrx，MAPCT/cent→coord，err→errstat，extm→extendtime
+    _TYPE8_KIND_ALIASES = {
+        'mapct': 'coord', 'cent': 'coord', 'rxw': 'txrx',
+        'err': 'errstat', 'extm': 'extendtime',
+    }
     # debug=1 时 8|dev|cmd|val|cnt| 确认帧的 cmd（extendtime 单独归类）
     _TYPE8_ACK_CMDS = {
+        'ren', 'gps', 'mode', 'dbg', 'dcnt', 'pwr', 'srch', 'txlen',
+        'bind', 'reset', 'act', 'cfg', 'gwin', 'rfsw', 'freq', 'scan', 'pull',
+        # 遗留旧指令名（历史数据兼容）
         'realyname', 'upgps', 'sendmode', 'debug', 'devicecount',
         'txpower', 'searchtime', 'settxlen',
     }

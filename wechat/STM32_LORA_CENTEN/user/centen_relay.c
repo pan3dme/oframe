@@ -114,7 +114,7 @@ void centen_relay_cancel(void)
 int centen_relay_control(const char *text, const char *name, uint32_t now)
 {
     size_t n = strlen(name);
-    if (!strcmp(text, "callname")) {
+    if (!strcmp(text, "find")) {
         /* Mix the chip ID and tick so simultaneous listeners spread replies. */
         uint32_t x = HAL_GetUIDw0() ^ HAL_GetUIDw1() ^ HAL_GetUIDw2() ^ now;
         x ^= x << 13;
@@ -125,7 +125,7 @@ int centen_relay_control(const char *text, const char *name, uint32_t now)
         printf("[CALL] reply in %lums\r\n", (unsigned long)(nameDue - now));
         return 1;
     }
-    if (n && !strncmp(text, name, n) && !strcmp(text + n, "|onebyone")) {
+    if (n && !strncmp(text, name, n) && !strcmp(text + n, "|pull")) {
         if (!centen_relay_active()) {
             namePending = 0;
             sid = (sid + 1u) % 36u;

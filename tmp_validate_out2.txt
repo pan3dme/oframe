@@ -1,0 +1,88 @@
+﻿=== APP cmd values (cmd: / cmd ===) ===
+, obj.cmd ||  (13) <- utils/ble-manager.js
+act (3) <- pages/relay-dtu-cmd/relay-dtu-cmd.js
+bind (4) <- pages/relay-dtu-cmd/relay-dtu-cmd.js
+boot (4) <- pages/bluetooth/bluetooth.js
+cent (4) <- pages/bluetooth/bluetooth.js, pages/dtu-cmd/dtu-cmd.js, pages/settings/settings.js
+cfg (3) <- pages/dtu-cmd/dtu-cmd.js, pages/relay-dtu-cmd/relay-dtu-cmd.js
+dbg (3) <- pages/dtu-cmd/dtu-cmd.js, pages/relay-dtu-cmd/relay-dtu-cmd.js
+dcnt (4) <- pages/dtu-cmd/dtu-cmd.js
+dlist (5) <- utils/ble-manager.js
+extm (4) <- pages/dtu-cmd/dtu-cmd.js
+freq (4) <- pages/bluetooth/bluetooth.js, pages/dtu-cmd/dtu-cmd.js, pages/relay-dtu-cmd/relay-dtu-cmd.js
+gps (3) <- config/data-cache.js, pages/dtu-cmd/dtu-cmd.js
+gwin (4) <- pages/map/map.js
+info (4) <- pages/bluetooth/bluetooth.js, pages/dtu-cmd/dtu-cmd.js, pages/relay-dtu-cmd/relay-dtu-cmd.js
+mode (4) <- pages/dtu-cmd/dtu-cmd.js
+pull (4) <- pages/bluetooth/bluetooth.js
+pwr (3) <- pages/bluetooth/bluetooth.js, pages/dtu-cmd/dtu-cmd.js, pages/relay-dtu-cmd/relay-dtu-cmd.js
+ren (3) <- pages/bluetooth/bluetooth.js, pages/relay-dtu-cmd/relay-dtu-cmd.js
+reset (5) <- pages/bluetooth/bluetooth.js, pages/dtu-cmd/dtu-cmd.js, pages/relay-dtu-cmd/relay-dtu-cmd.js
+rfsw (4) <- pages/relay-dtu-cmd/relay-dtu-cmd.js
+rlist (5) <- utils/ble-manager.js
+scan (4) <- pages/bluetooth/bluetooth.js
+sfreq (5) <- pages/bluetooth/bluetooth.js
+srch (4) <- pages/dtu-cmd/dtu-cmd.js
+stat (4) <- pages/dtu-cmd/dtu-cmd.js
+sync (4) <- pages/bluetooth/bluetooth.js
+tip (3) <- utils/ble-manager.js
+trk (3) <- pages/dtu-cmd/dtu-cmd.js
+txlen (5) <- pages/dtu-cmd/dtu-cmd.js
+=== APP WXML embedded cmd ===
+pages/map/map.wxml: gwin
+pages/relay-dtu-cmd/relay-dtu-cmd.wxml: act
+=== APP bad cmd values ===
+utils/ble-manager.js: non-short-name cmd ', obj.cmd || '
+
+=== FIRMWARE strcmp command literals ===
+act (3) <- wechat/STM32_LORA_CENTEN/Core/Src/main.c:2086
+bind (4) <- wechat/STM32_LORA_CENTEN/Core/Src/main.c:2014, arduino/esp32_centen_433/centen_core.cpp:1561, arduino/esp32_centen_915/centen_core.cpp:1561
+cent (4) <- wechat/STM32_LORA_CENTEN/Core/Src/main.c:2052, arduino/esp32_centen_433/centen_core.cpp:1582, arduino/esp32_centen_915/centen_core.cpp:1582, wechat/STM32_ONLY_SEND/Core/Src/main.c:3023, arduino/esp32_only_send_433/esp32_only_send_433.ino:2046
+cfg (3) <- wechat/STM32_LORA_CENTEN/Core/Src/main.c:2094, wechat/STM32_LORA_CENTEN/tests/test_support.c:49, wechat/STM32_LORA_CENTEN/tests/test_support.c:49, arduino/esp32_centen_433/centen_core.cpp:1598, arduino/esp32_centen_915/centen_core.cpp:1598, wechat/STM32_ONLY_SEND/Core/Src/main.c:3054 ...
+dbg (3) <- wechat/STM32_LORA_CENTEN/Core/Src/main.c:2077, arduino/esp32_centen_433/centen_core.cpp:1690, arduino/esp32_centen_915/centen_core.cpp:1673, wechat/STM32_ONLY_SEND/Core/Src/main.c:2936, arduino/esp32_only_send_433/esp32_only_send_433.ino:1980
+dcnt (4) <- wechat/STM32_ONLY_SEND/Core/Src/main.c:2957, arduino/esp32_only_send_433/esp32_only_send_433.ino:1995
+extm (4) <- arduino/esp32_centen_433/centen_core.cpp:1612, wechat/STM32_ONLY_SEND/Core/Src/main.c:3098, arduino/esp32_only_send_433/esp32_only_send_433.ino:2117
+freq (4) <- wechat/STM32_LORA_CENTEN/Core/Src/main.c:2172, arduino/esp32_centen_433/centen_core.cpp:1648, arduino/esp32_centen_915/centen_core.cpp:1631, arduino/esp32_only_send_433/esp32_only_send_433.ino:2091
+gps (3) <- wechat/STM32_ONLY_SEND/Core/Src/main.c:2877, arduino/esp32_only_send_433/esp32_only_send_433.ino:1944
+gwin (4) <- wechat/STM32_LORA_CENTEN/Core/Src/main.c:2110, arduino/esp32_centen_433/centen_core.cpp:1607, arduino/esp32_centen_915/centen_core.cpp:1607
+info (4) <- wechat/STM32_LORA_CENTEN/Core/Src/main.c:2201, arduino/esp32_centen_433/centen_core.cpp:1661, arduino/esp32_centen_915/centen_core.cpp:1644, wechat/STM32_ONLY_SEND/Core/Src/main.c:2981, arduino/esp32_only_send_433/esp32_only_send_433.ino:2012
+mode (4) <- wechat/STM32_ONLY_SEND/Core/Src/main.c:2916, arduino/esp32_only_send_433/esp32_only_send_433.ino:1965
+pull (4) <- arduino/esp32_centen_433/centen_core.cpp:1672, arduino/esp32_centen_915/centen_core.cpp:1655
+pwr (3) <- wechat/STM32_LORA_CENTEN/Core/Src/main.c:2157, arduino/esp32_centen_433/centen_core.cpp:1640, arduino/esp32_centen_915/centen_core.cpp:1623, wechat/STM32_ONLY_SEND/Core/Src/main.c:3003, arduino/esp32_only_send_433/esp32_only_send_433.ino:2028
+ren (3) <- wechat/STM32_LORA_CENTEN/Core/Src/main.c:2186, arduino/esp32_centen_433/centen_core.cpp:1696, arduino/esp32_centen_915/centen_core.cpp:1679, wechat/STM32_ONLY_SEND/Core/Src/main.c:2849, arduino/esp32_only_send_433/esp32_only_send_433.ino:1927
+reset (5) <- wechat/STM32_LORA_CENTEN/Core/Src/main.c:2048, arduino/esp32_centen_433/centen_core.cpp:1577, arduino/esp32_centen_915/centen_core.cpp:1577, wechat/STM32_ONLY_SEND/Core/Src/main.c:3090, arduino/esp32_only_send_433/esp32_only_send_433.ino:2107
+rfsw (4) <- wechat/STM32_LORA_CENTEN/Core/Src/main.c:2122, arduino/esp32_centen_433/centen_core.cpp:1629, arduino/esp32_centen_915/centen_core.cpp:1612
+scan (4) <- arduino/esp32_centen_433/centen_core.cpp:1663, arduino/esp32_centen_915/centen_core.cpp:1646
+srch (4) <- wechat/STM32_ONLY_SEND/Core/Src/main.c:3124, arduino/esp32_only_send_433/esp32_only_send_433.ino:2144
+stat (4) <- wechat/STM32_ONLY_SEND/Core/Src/main.c:2993, arduino/esp32_only_send_433/esp32_only_send_433.ino:2018
+txlen (5) <- wechat/STM32_ONLY_SEND/Core/Src/main.c:3144, arduino/esp32_only_send_433/esp32_only_send_433.ino:2163
+
+=== FIRMWARE old tokens left in double-quoted string literals ===
+wechat/STM32_ONLY_SEND/Core/Src/main.c:942: [extendtime] sendComAckMessage("extendtime", minutes);
+wechat/STM32_ONLY_SEND/Core/Src/main.c:1045: [MAPCT] snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|%lu|",
+wechat/STM32_ONLY_SEND/Core/Src/main.c:1050: [MAPCT] snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|",
+arduino/esp32_only_send_433/esp32_only_send_433.ino:494: [sendmode] sendModeVal    = (uint8_t)prefs.getUInt("sendmode", sendModeVal);
+arduino/esp32_only_send_433/esp32_only_send_433.ino:495: [debug] debugEnabled   = (uint8_t)prefs.getUInt("debug", debugEnabled);
+arduino/esp32_only_send_433/esp32_only_send_433.ino:497: [extendtime] uint32_t extra = prefs.getUInt("extendtime", GPS_EXT_DEFAULT_MIN);
+arduino/esp32_only_send_433/esp32_only_send_433.ino:876: [extendtime] sendComAckMessage("extendtime", minutes);
+arduino/esp32_only_send_433/esp32_only_send_433.ino:962: [MAPCT] snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|%lu|",
+arduino/esp32_only_send_433/esp32_only_send_433.ino:966: [MAPCT] snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|",
+arduino/esp32_only_send_433/esp32_only_send_433.ino:1971: [sendmode] saveUInt("sendmode", sendModeVal);
+arduino/esp32_only_send_433/esp32_only_send_433.ino:1985: [debug] saveUInt("debug", debugEnabled);
+arduino/esp32_only_send_433/esp32_only_send_433.ino:2125: [extendtime] if (minutes != gpsExtendMin && !saveUInt("extendtime", minutes)) {
+
+=== NVS keys kept ===
+arduino/esp32_only_send_433/esp32_only_send_433.ino:494: sendModeVal    = (uint8_t)prefs.getUInt("sendmode", sendModeVal);
+arduino/esp32_only_send_433/esp32_only_send_433.ino:495: debugEnabled   = (uint8_t)prefs.getUInt("debug", debugEnabled);
+arduino/esp32_only_send_433/esp32_only_send_433.ino:497: uint32_t extra = prefs.getUInt("extendtime", GPS_EXT_DEFAULT_MIN);
+arduino/esp32_only_send_433/esp32_only_send_433.ino:1971: saveUInt("sendmode", sendModeVal);
+arduino/esp32_only_send_433/esp32_only_send_433.ino:1985: saveUInt("debug", debugEnabled);
+arduino/esp32_only_send_433/esp32_only_send_433.ino:2125: if (minutes != gpsExtendMin && !saveUInt("extendtime", minutes)) {
+
+=== report labels kept ===
+wechat/STM32_ONLY_SEND/Core/Src/main.c:942: sendComAckMessage("extendtime", minutes);
+wechat/STM32_ONLY_SEND/Core/Src/main.c:1045: snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|%lu|",
+wechat/STM32_ONLY_SEND/Core/Src/main.c:1050: snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|",
+arduino/esp32_only_send_433/esp32_only_send_433.ino:876: sendComAckMessage("extendtime", minutes);
+arduino/esp32_only_send_433/esp32_only_send_433.ino:962: snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|%lu|",
+arduino/esp32_only_send_433/esp32_only_send_433.ino:966: snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|",

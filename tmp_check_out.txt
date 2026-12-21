@@ -1,0 +1,119 @@
+﻿
+### cfg (4)
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:633: prefs.putString("cfg", gConfig);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:644: String c = prefs.getString("cfg", gConfig);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:633: prefs.putString("cfg", gConfig);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:644: String c = prefs.getString("cfg", gConfig);
+
+### trk (0)
+
+
+### act (0)
+
+
+### bind (0)
+
+
+### dbg (0)
+
+
+### dcnt (0)
+
+
+### extm (0)
+
+
+### scan (0)
+
+
+### gwin (0)
+
+
+### freq (6)
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:636: prefs.putUInt("freq", gFreqHz);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:646: gFreqHz = prefs.getUInt("freq", DEFAULT_FREQ_HZ);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:636: prefs.putUInt("freq", gFreqHz);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:646: gFreqHz = prefs.getUInt("freq", DEFAULT_FREQ_HZ);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:491: currentFreqHz  = prefs.getUInt("freq", DEFAULT_FREQ_HZ);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2098: saveUInt("freq", currentFreqHz);
+
+### rfsw (0)
+
+
+### cent (0)
+
+
+### pull (0)
+
+
+### info (17)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:342: this.addLog('info', '已生成农场中心指令: ' + value)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:385: this.addLog('info', '已用缓存配置预填弹框: ' + cached.lorastr)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:400: that.addLog('info', '已加载设备配置预填弹框: ' + configLorastr)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:529: this.addLog('info', '已生成配置指令: ' + value)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:552: this.addLog('info', 'tm超限，已自动调整为60')
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:583: this.addLog('info', '全量模式：共 ' + allRelays.length + ' 台中继下发')
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:590: this.addLog('info', '中继: ' + relayDevice.deviceId)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:610: this.addLog('info', '蓝牙发送 → ' + targetDeviceId + ': ' + finalMsg)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:654: this.addLog('info', '发送 → ' + targetDeviceId + ': ' + finalMsg)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:723: that.addLog('info', '经中继 ' + item.device.deviceId + rssiInfo + ' 发送 → ' + targetDeviceId + ': ' + finalMsg)
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:221: this.addLog('info', '已用缓存配置预填弹框: ' + cached.lorastr)
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:236: that.addLog('info', '已加载设备配置预填弹框: ' + configLorastr)
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:353: this.addLog('info', '已生成配置指令: ' + value)
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:408: this.addLog('info', 'tm超限，已自动调整为60')
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:449: this.addLog('info', '发送 → ' + targetDeviceId + ': ' + finalMsg)
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:929: //   1) JSON：{"info":"1|v4-10|...","time":"2026/8/10 23:13:33","upDateDevice":"v4-27","rssi":..,"snr":..}
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:984: //   1) JSON：{"info":"1|v4-10|lat,lng|...","time":"2026/8/10 23:13:33","upDateDevice":"v4-27","rssi":..,"snr":..}
+
+### ren (0)
+
+
+### boot (0)
+
+
+### reset (0)
+
+
+### stat (0)
+
+
+### mode (0)
+
+
+### sfreq (0)
+
+
+### txlen (0)
+
+
+### srch (0)
+
+
+### sync (2)
+d:\oframesrc\cowsheepwechat\pages\cloud-records\cloud-records.js:17: // 当前筛选选项：'all'=全部, 'gps'=GPS记录, 'sync'=对时记录
+d:\oframesrc\cowsheepwechat\pages\cloud-records\cloud-records.wxml:10: <text class="recv-filter-btn {{filterType === 'sync' ? 'recv-filter-on' : ''}}" bindtap="onFilterTap" data-type="sync">🕐 对时</text>
+
+### pwr (0)
+
+
+### gps (11)
+d:\oframesrc\cowsheepwechat\pages\cloud-records\cloud-records.js:17: // 当前筛选选项：'all'=全部, 'gps'=GPS记录, 'sync'=对时记录
+d:\oframesrc\cowsheepwechat\pages\cloud-records\cloud-records.wxml:9: <text class="recv-filter-btn {{filterType === 'gps' ? 'recv-filter-on' : ''}}" bindtap="onFilterTap" data-type="gps">📍 GPS</text>
+d:\oframesrc\cowsheepwechat\pages\device\device.js:217: let lastType = ''           // 'gps' | 'time' | ''
+d:\oframesrc\cowsheepwechat\pages\device\device.js:226: // 最后一条记录类型：解析 lorastr 首段（1/5=定位 → 'gps'，2=对时 → 'time'）
+d:\oframesrc\cowsheepwechat\pages\device\device.js:239: lastType = bleType === '1' ? 'gps' : (bleType === '5' ? 'track' : (bleType === '2' ? 'time' : ''))
+d:\oframesrc\cowsheepwechat\pages\device\device.js:244: const gpsInvalid = (lastType === 'gps' || lastType === 'track') && this._isInvalidGpsLorastr(lastLorastr)
+d:\oframesrc\cowsheepwechat\pages\device\device.js:491: //   '1'=GPS定位 / '5'=跟踪 → 'gps'（列表显示定位绿点）
+d:\oframesrc\cowsheepwechat\pages\device\device.js:498: if (t === '1') return 'gps'
+d:\oframesrc\cowsheepwechat\pages\device\device.wxml:31: <view wx:if="{{item.lastRecordType === 'gps' && !item.gpsInvalid}}" class="item-type-dot item-type-dot-gps" style="background:{{item.dotColor}}"></view>
+d:\oframesrc\cowsheepwechat\pages\device\device.wxml:32: <view wx:elif="{{item.lastRecordType === 'gps' && item.gpsInvalid}}" class="item-type-dot item-type-dot-invalid" style="border-color:{{item.dotColor}}"></view>
+d:\oframesrc\cowsheepwechat\pages\map\map.js:492: if (!isNaN(lat) && !isNaN(lng)) return { lat, lng, src: 'gps' }
+
+### find (0)
+
+
+### rlist (0)
+
+
+### dlist (0)
+

@@ -873,17 +873,17 @@ function getUpgpsValue(deviceId, callback) {
  */
 function resolveUpgpsCmdText(deviceId, localLorastr, callback) {
   if (!deviceId) {
-    if (callback) callback(JSON.stringify({ cmd: 'upgps', value: 0 }))
+    if (callback) callback(JSON.stringify({ cmd: 'gps', value: 0 }))
     return
   }
   const localVal = calcUpgpsValue(localLorastr || '')
   if (localVal > 0) {
     console.log('[upgps] 设备 ' + deviceId + ' 上报间隔(内存配置): ' + localVal + ' 分钟')
-    if (callback) callback(JSON.stringify({ cmd: 'upgps', value: localVal }))
+    if (callback) callback(JSON.stringify({ cmd: 'gps', value: localVal }))
     return
   }
   getUpgpsValue(deviceId, (v) => {
-    if (callback) callback(JSON.stringify({ cmd: 'upgps', value: v || 0 }))
+    if (callback) callback(JSON.stringify({ cmd: 'gps', value: v || 0 }))
   })
 }
 

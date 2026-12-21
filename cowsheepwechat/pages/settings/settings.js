@@ -114,14 +114,14 @@ Page({
     })
   },
 
-  // 小按钮：向所有"工作期间"的中继发送 {"cmd":"MAPCT","value":坐标}
+  // 小按钮：向所有"工作期间"的中继发送 {"cmd":"cent","value":坐标}
   onSendMapCenterTap() {
     const center = this.data.mapCenterText
     if (!center || center === '—') {
       wx.showToast({ title: '未获取到农场中心坐标', icon: 'none' })
       return
     }
-    const cmdText = JSON.stringify({ cmd: 'MAPCT', value: center })
+    const cmdText = JSON.stringify({ cmd: 'cent', value: center })
     const that = this
     wx.showLoading({ title: '查询中继...' })
     this._loadRelaysAndWorkPeriod((relays, workRelays) => {

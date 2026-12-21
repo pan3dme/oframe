@@ -42,8 +42,8 @@
 #include "gps_signal.h"
 
 /* ============================== 版本/常量 ============================== */
-#define DEMO_VER            "V2.23-ESP"
-#define APP_VERSION         32u
+#define DEMO_VER            "V2.24-ESP"
+#define APP_VERSION         33u
 
 #define TX_LEN              128
 #define LORA_TX_MAX         56     /* 空口硬上限(含NUL+CRC2)：数组按此固定分配，运行时不可超过 */
@@ -873,11 +873,11 @@ static void sendReadInfoMessage(void) {
   if (readInfoValue == 10u) {
     char minutes[12];
     snprintf(minutes, sizeof(minutes), "%lu", (unsigned long)gpsExtendMin);
-    sendComAckMessage("extendtime", minutes);
+    sendComAckMessage("extm", minutes);
     return;
   }
   if (readInfoValue == 11u) {
-    /* 当天累计搜星时间 8|dev|DAYTM|HH:MM|cnt|，跨天清零 */
+    /* 当天累计搜星时间 8|dev|daytm|HH:MM|cnt|，跨天清零 */
     uint32_t day = getCurrentTimestamp() / 86400u;
     if (rtcDaySearchDay != day) {
       rtcDaySearchDay = day;
@@ -888,11 +888,11 @@ static void sendReadInfoMessage(void) {
     uint32_t mm = (totalSec % 3600u) / 60u;
     txCountNext();
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DAYTM|%02lu:%02lu|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|daytm|%02lu:%02lu|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)hh, (unsigned long)mm, (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DAYTM|%02lu:%02lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|daytm|%02lu:%02lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)hh, (unsigned long)mm);
 #endif
@@ -921,67 +921,67 @@ static void sendReadInfoMessage(void) {
   /* 默认帧 = INFO（value 4 device overview 及任何未匹配值沿用）。
    * 下面各 value 分支会覆盖 tx_msg；value 4 走末尾显式分支并保持此默认。 */
 #if TX_COUNT_ENABLE
-  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|%lu|",
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|info|%uT|%luHZ|%ddbm|%s|%lu|",
            MSG_TYPE_READINFO, deviceName, (unsigned int)deviceCount,
            (unsigned long)(currentFreqHz / 1000000UL),
            (int)currentTxPower, DEMO_VER, (unsigned long)tx_count);
 #else
-  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|",
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|info|%uT|%luHZ|%ddbm|%s|",
            MSG_TYPE_READINFO, deviceName, (unsigned int)deviceCount,
            (unsigned long)(currentFreqHz / 1000000UL),
            (int)currentTxPower, DEMO_VER);
 #endif
   if (readInfoValue == 1) {
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DRIFT|%ds/h|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|drift|%ds/h|%lu|",
              MSG_TYPE_READINFO, deviceName, (int)rtcDriftPerHour, (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DRIFT|%ds/h|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|drift|%ds/h|",
              MSG_TYPE_READINFO, deviceName, (int)rtcDriftPerHour);
 #endif
   } else if (readInfoValue == 2) {
     if (lastRxSeen) {
 #if TX_COUNT_ENABLE
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RSSI|%ddBm,%d|%lu|",
+      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|rssi|%ddBm,%d|%lu|",
                MSG_TYPE_READINFO, deviceName, (int)lastRxRssi - 256, (int)lastRxSnr,
                (unsigned long)tx_count);
 #else
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RSSI|%ddBm,%d|",
+      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|rssi|%ddBm,%d|",
                MSG_TYPE_READINFO, deviceName, (int)lastRxRssi - 256, (int)lastRxSnr);
 #endif
     } else {
 #if TX_COUNT_ENABLE
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RSSI|noRX|%lu|",
+      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|rssi|noRX|%lu|",
                MSG_TYPE_READINFO, deviceName, (unsigned long)tx_count);
 #else
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RSSI|noRX|", MSG_TYPE_READINFO, deviceName);
+      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|rssi|noRX|", MSG_TYPE_READINFO, deviceName);
 #endif
     }
   } else if (readInfoValue == 3) {
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|cent|%s|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (centerStr[0] != '\0') ? centerStr : "0,0", (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|cent|%s|",
              MSG_TYPE_READINFO, deviceName, (centerStr[0] != '\0') ? centerStr : "0,0");
 #endif
   } else if (readInfoValue == 5) {
     uint32_t uidW = (uint32_t)(ESP.getEfuseMac() & 0xFFFFFFFFULL);
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|UID|%08lX|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|uid|%08lX|%lu|",
              MSG_TYPE_READINFO, deviceName, (unsigned long)uidW, (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|UID|%08lX|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|uid|%08lX|",
              MSG_TYPE_READINFO, deviceName, (unsigned long)uidW);
 #endif
   } else if (readInfoValue == 7) {
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|SRCH|%lus|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|srch|%lus|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)(gpsSearchMaxMs / 1000u), (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|SRCH|%lus|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|srch|%lus|",
              MSG_TYPE_READINFO, deviceName, (unsigned long)(gpsSearchMaxMs / 1000u));
 #endif
   } else if (readInfoValue == 8) {
@@ -995,11 +995,11 @@ static void sendReadInfoMessage(void) {
 #endif
   } else if (readInfoValue == 9) {
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|err||%lu,%lu|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)rxCrcErrCount, (unsigned long)txFailCount, (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|err||%lu,%lu|",
              MSG_TYPE_READINFO, deviceName, (unsigned long)rxCrcErrCount, (unsigned long)txFailCount);
 #endif
   } else if (readInfoValue == 4) {
@@ -1015,11 +1015,11 @@ static void sendReadInfoMessage(void) {
     gpsRadioDelay(2000);
     txCountNext();
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|err||%lu,%lu|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)rxCrcErrCount, (unsigned long)txFailCount, (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|err||%lu,%lu|",
              MSG_TYPE_READINFO, deviceName, (unsigned long)rxCrcErrCount, (unsigned long)txFailCount);
 #endif
     loraTx(tx_msg, 0u);
@@ -1030,10 +1030,10 @@ static void sendResetInfoMessage(void) {
   char tx_msg[TX_LEN];
   txCountNext();
 #if TX_COUNT_ENABLE
-  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RST|rst:%s|%lu|",
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|rst|rst:%s|%lu|",
            MSG_TYPE_READINFO, deviceName, bootRstCause, (unsigned long)tx_count);
 #else
-  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RST|rst:%s|",
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|rst|rst:%s|",
            MSG_TYPE_READINFO, deviceName, bootRstCause);
 #endif
   loraTx(tx_msg, 0u);
@@ -1043,11 +1043,11 @@ static void sendTxTimeoutWarning(void) {
   char tx_msg[TX_LEN];
   txCountNext();
 #if TX_COUNT_ENABLE
-  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|TXTO|%lu,%lu|%lu|",
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|txto|%lu,%lu|%lu|",
            MSG_TYPE_READINFO, deviceName, (unsigned long)TX_DONE_WAIT_MS,
            (unsigned long)txTimeoutSourceCount, (unsigned long)tx_count);
 #else
-  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|TXTO|%lu,%lu|",
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|txto|%lu,%lu|",
            MSG_TYPE_READINFO, deviceName, (unsigned long)TX_DONE_WAIT_MS,
            (unsigned long)txTimeoutSourceCount);
 #endif
@@ -1924,24 +1924,24 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
         Serial.printf("[CMD] 收到 %s %s %s\r\n", fields[1], fields[2],
                       field_count > 3 ? fields[3] : "");
 
-        if (strcmp(fields[2], "realyname") == 0 && field_count >= 4) {
+        if (strcmp(fields[2], "ren") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             if (strlen(fields[3]) > 5) {
-              Serial.printf("[CMD] realyname 名字过长(%d)，上限5\r\n", (int)strlen(fields[3]));
+              Serial.printf("[CMD] ren 名字过长(%d)，上限5\r\n", (int)strlen(fields[3]));
             } else {
               strncpy(deviceName, fields[3], sizeof(deviceName) - 1);
               deviceName[sizeof(deviceName) - 1] = '\0';
               saveStr("name", deviceName);
               Serial.printf("[CMD] 新设备名: %s\r\n", deviceName);
               if (debugEnabled) {
-                snprintf(comAckCmd, sizeof(comAckCmd), "realyname");
+                snprintf(comAckCmd, sizeof(comAckCmd), "ren");
                 snprintf(comAckVal, sizeof(comAckVal), "%s", deviceName);
                 comAckNeedReport = 1;
               }
             }
           }
         }
-        else if (strcmp(fields[2], "upgps") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "gps") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             if (!gpsBatteryOk()) {
               Serial.printf("[GPS] 电量低(%d%%)，跳过搜索\r\n", (int)cachedBatteryPercent);
@@ -1953,46 +1953,46 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
 
             gpsContTotalMin = (uint16_t)mins;
             gpsWaitReport = 1;
-            Serial.printf("[CMD] upgps: %d 分钟\r\n", mins);
+            Serial.printf("[CMD] gps: %d 分钟\r\n", mins);
 
             if (debugEnabled) {
-              snprintf(comAckCmd, sizeof(comAckCmd), "upgps");
+              snprintf(comAckCmd, sizeof(comAckCmd), "gps");
               snprintf(comAckVal, sizeof(comAckVal), "%u", gpsContTotalMin);
               comAckNeedReport = 1;
             }
           }
         }
-        else if (strcmp(fields[2], "sendmode") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "mode") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int m = atoi(fields[3]);
             if (m < 0) m = 0;
             if (m > 255) m = 255;
             sendModeVal = (uint8_t)m;
             saveUInt("sendmode", sendModeVal);
-            Serial.printf("[CMD] sendmode=%u\r\n", sendModeVal);
+            Serial.printf("[CMD] mode=%u\r\n", sendModeVal);
             if (debugEnabled) {
-              snprintf(comAckCmd, sizeof(comAckCmd), "sendmode");
+              snprintf(comAckCmd, sizeof(comAckCmd), "mode");
               snprintf(comAckVal, sizeof(comAckVal), "%u", sendModeVal);
               comAckNeedReport = 1;
             }
           }
         }
-        else if (strcmp(fields[2], "debug") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "dbg") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int d = atoi(fields[3]);
             if (d == 0 || d == 1) {
               debugEnabled = (uint8_t)d;
               saveUInt("debug", debugEnabled);
-              Serial.printf("[CMD] debug=%u\r\n", debugEnabled);
-              snprintf(comAckCmd, sizeof(comAckCmd), "debug");
+              Serial.printf("[CMD] dbg=%u\r\n", debugEnabled);
+              snprintf(comAckCmd, sizeof(comAckCmd), "dbg");
               snprintf(comAckVal, sizeof(comAckVal), "%u", debugEnabled);
               comAckNeedReport = 1;
             } else {
-              Serial.printf("[CMD] debug 非法(%s)，仅 0/1\r\n", fields[3]);
+              Serial.printf("[CMD] dbg 非法(%s)，仅 0/1\r\n", fields[3]);
             }
           }
         }
-        else if (strcmp(fields[2], "devicecount") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "dcnt") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int cnt = atoi(fields[3]);
             if (cnt >= 1 && cnt <= 60) {
@@ -2000,50 +2000,50 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
               saveUInt("devcnt", deviceCount);
               Serial.printf("[CMD] 组台数=%d\r\n", deviceCount);
               if (debugEnabled) {
-                snprintf(comAckCmd, sizeof(comAckCmd), "devicecount");
+                snprintf(comAckCmd, sizeof(comAckCmd), "dcnt");
                 snprintf(comAckVal, sizeof(comAckVal), "%u", deviceCount);
                 comAckNeedReport = 1;
               }
             } else {
-              Serial.printf("[CMD] devicecount 越界(%d)，1~60\r\n", cnt);
+              Serial.printf("[CMD] dcnt 越界(%d)，1~60\r\n", cnt);
             }
           }
         }
-        else if (strcmp(fields[2], "readinfo") == 0 && field_count >= 3) {
+        else if (strcmp(fields[2], "info") == 0 && field_count >= 3) {
           if (cmdIsForMe(fields)) {
             readInfoValue = (field_count >= 4) ? (uint8_t)atoi(fields[3]) : 0u;
             readInfoNeedReport = 1;
           }
         }
-        else if (strcmp(fields[2], "rxstat") == 0) {
+        else if (strcmp(fields[2], "stat") == 0) {
           if (cmdIsForMe(fields)) {
             readInfoValue = 8u;
             rxStatBothNeeded = 1u;
             readInfoNeedReport = 1;
-            Serial.printf("[CMD] rxstat: open=%lu ok=%lu crc=%lu fail=%lu\r\n",
+            Serial.printf("[CMD] stat: open=%lu ok=%lu crc=%lu fail=%lu\r\n",
                           (unsigned long)rxWinCount, (unsigned long)rxOkCount,
                           (unsigned long)rxCrcErrCount, (unsigned long)txFailCount);
           }
         }
-        else if (strcmp(fields[2], "txpower") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "pwr") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int newPwr = atoi(fields[3]);
             if (newPwr < 10 || newPwr > 20) {
-              Serial.printf("[CMD] txpower 越界(%d)，10~20\r\n", newPwr);
+              Serial.printf("[CMD] pwr 越界(%d)，10~20\r\n", newPwr);
             } else {
               currentTxPower = (uint8_t)newPwr;
               applyTxPower();
               saveUInt("txpwr", currentTxPower);
               Serial.printf("[CMD] 功率=%d dBm\r\n", newPwr);
               if (debugEnabled) {
-                snprintf(comAckCmd, sizeof(comAckCmd), "txpower");
+                snprintf(comAckCmd, sizeof(comAckCmd), "pwr");
                 snprintf(comAckVal, sizeof(comAckVal), "%u", currentTxPower);
                 comAckNeedReport = 1;
               }
             }
           }
         }
-        else if (strcmp(fields[2], "MAPCT") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "cent") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int32_t la = 0, lo = 0;
             const char *comma = strchr(fields[3], ',');
@@ -2061,13 +2061,13 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
               saveStr("center", centerStr);
               Serial.printf("[CMD] 中心坐标: %s\r\n", centerStr);
             } else {
-              Serial.printf("[CMD] MAPCT 无效，保留: %s\r\n",
+              Serial.printf("[CMD] cent 无效，保留: %s\r\n",
                             (centerStr[0] != '\0') ? centerStr : "(未设置)");
             }
             centerNeedReport = 1;
           }
         }
-        else if (strcmp(fields[2], "A") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "cfg") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             char wf[8], gf[8];
             getConfigFieldStrFrom(fields[3], 1, wf, sizeof(wf));
@@ -2088,11 +2088,11 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
             }
           }
         }
-        else if (strcmp(fields[2], "lorahz") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "freq") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             long mhz = atol(fields[3]);
             if (mhz < 400 || mhz > 960) {
-              Serial.printf("[CMD] lorahz 越界(%ld)，400~960 MHz\r\n", mhz);
+              Serial.printf("[CMD] freq 越界(%ld)，400~960 MHz\r\n", mhz);
             } else {
               currentFreqHz = (uint32_t)mhz * 1000000UL;
               saveUInt("freq", currentFreqHz);
@@ -2104,7 +2104,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
             }
           }
         }
-        else if (strcmp(fields[2], "relayreboot") == 0) {
+        else if (strcmp(fields[2], "reset") == 0) {
           if (cmdIsForMe(fields)) {
             Serial.printf("[CMD] 重启\r\n");
             delay(100);
@@ -2114,16 +2114,16 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
           }
         }
         /* 9|device|extendtime|minutes, optional trailing delimiter. */
-        else if (strcmp(fields[2], "extendtime") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "extm") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             uint32_t minutes;
             if ((field_count != 4 && !(field_count == 5 && !fields[4][0])) ||
                 !gpsParseExtension(fields[3], &minutes)) {
-              Serial.printf("[CMD] extendtime: expected 0..%u minutes\r\n", GPS_EXT_MAX_MIN);
+              Serial.printf("[CMD] extm: expected 0..%u minutes\r\n", GPS_EXT_MAX_MIN);
               break;
             }
             if (minutes != gpsExtendMin && !saveUInt("extendtime", minutes)) {
-              Serial.printf("[CMD] extendtime save failed\r\n");
+              Serial.printf("[CMD] extm save failed\r\n");
               break;
             }
             gpsExtendMin = minutes;
@@ -2133,15 +2133,15 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
               gpsExtLimit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
               if (!gpsExtLimit) gpsPowerOff();
             }
-            Serial.printf("[CMD] extendtime=%lu min\r\n", (unsigned long)minutes);
+            Serial.printf("[CMD] extm=%lu min\r\n", (unsigned long)minutes);
             if (debugEnabled) {
-              snprintf(comAckCmd, sizeof(comAckCmd), "extendtime");
+              snprintf(comAckCmd, sizeof(comAckCmd), "extm");
               snprintf(comAckVal, sizeof(comAckVal), "%lu", (unsigned long)minutes);
               comAckNeedReport = 1;
             }
           }
         }
-        else if (strcmp(fields[2], "searchtime") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "srch") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int newMin = atoi(fields[3]);
             if (newMin >= GPS_SEARCH_MIN_MIN && newMin <= GPS_SEARCH_MAX_MIN) {
@@ -2149,26 +2149,26 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
               saveUInt("search", gpsSearchMaxMs);
               Serial.printf("[CMD] 常规搜星时间: %d 分钟\r\n", newMin);
               if (debugEnabled) {
-                snprintf(comAckCmd, sizeof(comAckCmd), "searchtime");
+                snprintf(comAckCmd, sizeof(comAckCmd), "srch");
                 snprintf(comAckVal, sizeof(comAckVal), "%u", newMin);
                 comAckNeedReport = 1;
               }
             } else {
-              Serial.printf("[CMD] searchtime 越界(%d)，1~10\r\n", newMin);
+              Serial.printf("[CMD] srch 越界(%d)，1~10\r\n", newMin);
             }
           }
         }
         /* settxlen: 9|dev|settxlen|N - 单帧空口上限 N 字节，钳制到 24~48。
          * 运行时生效、不写 Flash，断电回默认56。默认56用于观察期完整帧。 */
-        else if (strcmp(fields[2], "settxlen") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "txlen") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int n = atoi(fields[3]);
             if (n < LORA_TX_CFG_MIN) n = LORA_TX_CFG_MIN;
             if (n > LORA_TX_CFG_MAX) n = LORA_TX_CFG_MAX;
             loraTxMax = (uint8_t)n;
-            Serial.printf("[CMD] settxlen=%u B\r\n", (unsigned)loraTxMax);
+            Serial.printf("[CMD] txlen=%u B\r\n", (unsigned)loraTxMax);
             if (debugEnabled) {
-              snprintf(comAckCmd, sizeof(comAckCmd), "settxlen");
+              snprintf(comAckCmd, sizeof(comAckCmd), "txlen");
               snprintf(comAckVal, sizeof(comAckVal), "%u", (unsigned)loraTxMax);
               comAckNeedReport = 1;
             }

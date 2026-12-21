@@ -1,0 +1,325 @@
+﻿
+### relaylist (4)
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:400: 'relaylist'  ||  } else if (obj.cmd === 'relaylist') {
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:444: '[蓝牙] 收到 relaylist 响应:'  ||  console.log('[蓝牙] 收到 relaylist 响应:', relayListRaw)
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:453: '[蓝牙] relaylist info 解析失败:'  ||  console.warn('[蓝牙] relaylist info 解析失败:', e)
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:464: '[蓝牙] relaylist 中继名:'  ||  console.log('[蓝牙] relaylist 中继名:', state.relayList.map(x => x.name).join(', '))
+
+### getDeviceList (3)
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:397: 'getDeviceList'  ||  } else if (obj.cmd === 'getDeviceList') {
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:420: '[蓝牙] 收到 getDeviceList 响应:'  ||  console.log('[蓝牙] 收到 getDeviceList 响应:', deviceListRaw)
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:429: '[蓝牙] getDeviceList info 解析失败:'  ||  console.warn('[蓝牙] getDeviceList info 解析失败:', e)
+
+### callname (11)
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_relay.c:117: "callname"  ||  if (!strcmp(text, "callname")) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:121: "callname"  ||  /* 收到整帧 "callname" 后，延迟 5~10s 回发 "name|<device>"。
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:984: "callname"  ||  else send_lora_now("callname");
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1330: "callname"  ||  /* 整帧就是 "callname"：不做 "<1..9>|<dev>|..." 解析，
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1332: "callname"  ||  if (strcmp(frame, "callname") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1336: "[RXDBG] callname -> reply in %lus\r\n"  ||  centen_debug_printf("[RXDBG] callname -> reply in %lus\r\n",
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:121: "callname"  ||  /* 收到整帧 "callname" 后，延迟 5~10s 回发 "name|<device>"。
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:984: "callname"  ||  else send_lora_now("callname");
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1330: "callname"  ||  /* 整帧就是 "callname"：不做 "<1..9>|<dev>|..." 解析，
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1332: "callname"  ||  if (strcmp(frame, "callname") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1336: "[RXDBG] callname -> reply in %lus\r\n"  ||  centen_debug_printf("[RXDBG] callname -> reply in %lus\r\n",
+
+### onebyone (18)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:798: 'onebyone'  ||  const sendText = JSON.stringify({ cmd: 'onebyone', value: name, deviceId, time: 0 })
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_relay.c:128: "|onebyone"  ||  if (n && !strncmp(text, name, n) && !strcmp(text + n, "|onebyone")) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:130: "<name>|onebyone"  ||  static char gCallnameSendText[40] = "";    /* 待发的 "<name>|onebyone" 点名帧 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:983: "<name>|onebyone"  ||  if (kind == 2) send_lora_now(gCallnameSendText); /* "<name>|onebyone" 点名帧 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1362: "<本机名>|onebyone"  ||  /* "<本机名>|onebyone"：被点名，开始把缓存帧逐条转发出去。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1363: "|onebyone"  ||  if (strstr(frame, "|onebyone") != NULL) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1672: "onebyone"  ||  } else if (strcmp(c, "onebyone") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1682: "[CMD] onebyone bad name: %s\r\n"  ||  centen_debug_printf("[CMD] onebyone bad name: %s\r\n", v);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1686: "|onebyone"  ||  strcpy(gCallnameSendText + n, "|onebyone");
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1688: "[CMD] onebyone -> %s\r\n"  ||  centen_debug_printf("[CMD] onebyone -> %s\r\n", gCallnameSendText);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:130: "<name>|onebyone"  ||  static char gCallnameSendText[40] = "";    /* 待发的 "<name>|onebyone" 点名帧 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:983: "<name>|onebyone"  ||  if (kind == 2) send_lora_now(gCallnameSendText); /* "<name>|onebyone" 点名帧 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1362: "<本机名>|onebyone"  ||  /* "<本机名>|onebyone"：被点名，开始把缓存帧逐条转发出去。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1363: "|onebyone"  ||  if (strstr(frame, "|onebyone") != NULL) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1655: "onebyone"  ||  } else if (strcmp(c, "onebyone") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1665: "[CMD] onebyone bad name: %s\r\n"  ||  centen_debug_printf("[CMD] onebyone bad name: %s\r\n", v);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1669: "|onebyone"  ||  strcpy(gCallnameSendText + n, "|onebyone");
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1671: "[CMD] onebyone -> %s\r\n"  ||  centen_debug_printf("[CMD] onebyone -> %s\r\n", gCallnameSendText);
+
+### synctime (4)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:641: 'synctime'  ||  this._openCmdModalWithPreset('', 'synctime')
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:752: 'synctime'  ||  if (this.data.cmdMode === 'synctime') {
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:753: 'synctime'  ||  cmdText = JSON.stringify({ cmd: 'synctime', time: getApp().formatTime() })
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxml:31: 'synctime'  ||  <view class="cmd-title">{{cmdMode === 'synctime' ? '同步时间' : '发送指令'}}</view>
+
+### bindDeviceId (7)
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:125: 'bindDeviceId'  ||  if (obj && obj.cmd === 'bindDeviceId' && obj.value === oldDevice.deviceId) {
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:196: 'bindDeviceId'  ||  cmdText: JSON.stringify({ cmd: 'bindDeviceId', value: device ? device.deviceId : '', time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2014: "bindDeviceId"  ||  if (strcmp(cmd, "bindDeviceId") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1561: "bindDeviceId"  ||  if (strcmp(c, "bindDeviceId") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1770: "bindDeviceId"  ||  strcmp(cmd.cmd, "bindDeviceId") != 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1561: "bindDeviceId"  ||  if (strcmp(c, "bindDeviceId") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1753: "bindDeviceId"  ||  strcmp(cmd.cmd, "bindDeviceId") != 0) {
+
+### getallinfo (6)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:681: 'getallinfo'  ||  this.setData({ cmdText: JSON.stringify({ cmd: 'getallinfo', value: 0, time: 0 }), cmdQuickSelected: 32 })
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1192: 'getallinfo'  ||  action: 'getallinfo',
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1663: "getallinfo"  ||  } else if (strcmp(c, "getallinfo") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1671: "[CMD] getallinfo -> callname, rx window 7s\r\n"  ||  centen_debug_printf("[CMD] getallinfo -> callname, rx window 7s\r\n");
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1646: "getallinfo"  ||  } else if (strcmp(c, "getallinfo") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1654: "[CMD] getallinfo -> callname, rx window 7s\r\n"  ||  centen_debug_printf("[CMD] getallinfo -> callname, rx window 7s\r\n");
+
+### devicecount (7)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:349: 'devicecount'  ||  cmdText: JSON.stringify({ cmd: 'devicecount', value: '15', time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2957: "devicecount"  ||  else if (strcmp(fields[2], "devicecount") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2970: "devicecount"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "devicecount");
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2975: "[CMD] devicecount 越界(%d)，范围1~60\r\n"  ||  printf("[CMD] devicecount 越界(%d)，范围1~60\r\n", cnt);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1995: "devicecount"  ||  else if (strcmp(fields[2], "devicecount") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2003: "devicecount"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "devicecount");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2008: "[CMD] devicecount 越界(%d)，1~60\r\n"  ||  Serial.printf("[CMD] devicecount 越界(%d)，1~60\r\n", cnt);
+
+### extendtime (15)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:46: '10 续搜时长 extendtime'  ||  '10 续搜时长 extendtime',
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:295: 'extendtime'  ||  cmdText: JSON.stringify({ cmd: 'extendtime', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1612: "extendtime"  ||  } else if (strcmp(c, "extendtime") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1626: "[CMD] extendtime +%lu -> %lu min\r\n"  ||  centen_debug_printf("[CMD] extendtime +%lu -> %lu min\r\n",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:942: "extendtime"  ||  sendComAckMessage("extendtime", minutes);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3098: "extendtime"  ||  else if (strcmp(fields[2], "extendtime") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3103: "[CMD] extendtime: expected 0..%u minutes\r\n"  ||  printf("[CMD] extendtime: expected 0..%u minutes\r\n", GPS_EXT_MAX_MIN);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3116: "extendtime"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "extendtime");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:497: "extendtime"  ||  uint32_t extra = prefs.getUInt("extendtime", GPS_EXT_DEFAULT_MIN);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:876: "extendtime"  ||  sendComAckMessage("extendtime", minutes);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2117: "extendtime"  ||  else if (strcmp(fields[2], "extendtime") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2122: "[CMD] extendtime: expected 0..%u minutes\r\n"  ||  Serial.printf("[CMD] extendtime: expected 0..%u minutes\r\n", GPS_EXT_MAX_MIN);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2125: "extendtime"  ||  if (minutes != gpsExtendMin && !saveUInt("extendtime", minutes)) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2126: "[CMD] extendtime save failed\r\n"  ||  Serial.printf("[CMD] extendtime save failed\r\n");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2138: "extendtime"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "extendtime");
+
+### relayreboot (9)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:685: 'relayreboot'  ||  this.setData({ cmdText: JSON.stringify({ cmd: 'relayreboot', value: 1, time: 0 }), cmdQuickSelected: 18 })
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:253: 'relayreboot'  ||  cmdText: JSON.stringify({ cmd: 'relayreboot', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:189: 'relayreboot'  ||  this.setData({ cmdText: JSON.stringify({ cmd: 'relayreboot', value: 1, time: Number(this.data.cmdTime) || 0 }), quickSelected: 18 })
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2048: "relayreboot"  ||  if (strcmp(cmd, "relayreboot") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2235: "relayreboot"  ||  *   {"cmd":"relayreboot","value":1,"time":0}
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1577: "relayreboot"  ||  if (strcmp(c, "relayreboot") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1577: "relayreboot"  ||  if (strcmp(c, "relayreboot") == 0) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3090: "relayreboot"  ||  else if (strcmp(fields[2], "relayreboot") == 0) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2107: "relayreboot"  ||  else if (strcmp(fields[2], "relayreboot") == 0) {
+
+### setfreq (1)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:646: 'setfreq'  ||  this._openCmdModalWithPreset(JSON.stringify({ cmd: 'setfreq', value: 5 }), 'custom')
+
+### settxlen (5)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:277: 'settxlen'  ||  cmdText: JSON.stringify({ cmd: 'settxlen', value: vals[idx], time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3144: "settxlen"  ||  else if (strcmp(fields[2], "settxlen") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3152: "settxlen"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "settxlen");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2163: "settxlen"  ||  else if (strcmp(fields[2], "settxlen") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2171: "settxlen"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "settxlen");
+
+### searchtime (7)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:286: 'searchtime'  ||  cmdText: JSON.stringify({ cmd: 'searchtime', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3124: "searchtime"  ||  else if (strcmp(fields[2], "searchtime") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3133: "searchtime"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "searchtime");
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3138: "[CMD] searchtime 越界(%d)，范围1~10分钟\r\n"  ||  printf("[CMD] searchtime 越界(%d)，范围1~10分钟\r\n", newMin);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2144: "searchtime"  ||  else if (strcmp(fields[2], "searchtime") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2152: "searchtime"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "searchtime");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2157: "[CMD] searchtime 越界(%d)，1~10\r\n"  ||  Serial.printf("[CMD] searchtime 越界(%d)，1~10\r\n", newMin);
+
+### txpower (12)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:677: 'txpower'  ||  this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: 0 }), cmdQuickSelected: 16 })
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:260: 'txpower'  ||  this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:169: 'txpower'  ||  this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2157: "txpower"  ||  } else if (strcmp(cmd, "txpower") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1640: "txpower"  ||  } else if (strcmp(c, "txpower") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1623: "txpower"  ||  } else if (strcmp(c, "txpower") == 0) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3003: "txpower"  ||  else if (strcmp(fields[2], "txpower") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3008: "[CMD] txpower 越界(%d)，范围10~20\r\n"  ||  printf("[CMD] txpower 越界(%d)，范围10~20\r\n", newPwr);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3015: "txpower"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "txpower");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2028: "txpower"  ||  else if (strcmp(fields[2], "txpower") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2032: "[CMD] txpower 越界(%d)，10~20\r\n"  ||  Serial.printf("[CMD] txpower 越界(%d)，10~20\r\n", newPwr);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2039: "txpower"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "txpower");
+
+### upgps (17)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:819: "upgps"  ||  * 当前应生效的 GPS 上报间隔（分钟），供 {"cmd":"upgps","value":X} 使用
+d:\oframesrc\cowsheepwechat\config\data-cache.js:876: 'upgps'  ||  if (callback) callback(JSON.stringify({ cmd: 'upgps', value: 0 }))
+d:\oframesrc\cowsheepwechat\config\data-cache.js:882: 'upgps'  ||  if (callback) callback(JSON.stringify({ cmd: 'upgps', value: localVal }))
+d:\oframesrc\cowsheepwechat\config\data-cache.js:886: 'upgps'  ||  if (callback) callback(JSON.stringify({ cmd: 'upgps', value: v || 0 }))
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:201: 'upgps'  ||  cmdText: JSON.stringify({ cmd: 'upgps', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:558: "upgps"  ||  len = centen_command_frame(txData, sizeof(txData), loraJobs[selected].deviceId, "upgps", "0");
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:957: "%d|%s|upgps|0"  ||  snprintf(out, sizeof(out), "%d|%s|upgps|0", CENTEN_MSG_COM, j->dev);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:957: "%d|%s|upgps|0"  ||  snprintf(out, sizeof(out), "%d|%s|upgps|0", CENTEN_MSG_COM, j->dev);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1382: "upgps 1 分钟 + 10 秒搜到星"  ||  *         —??这样"upgps 1 分钟 + 10 秒搜到星"只上??1 次，不会在剩??50 秒里连报 5 ??
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2877: "upgps"  ||  else if (strcmp(fields[2], "upgps") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2889: "[CMD] upgps: 分钟越界，钳到%d\r\n"  ||  printf("[CMD] upgps: 分钟越界，钳到%d\r\n",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2897: "[CMD] upgps: 连续%d分钟，每轮>=%us\r\n"  ||  printf("[CMD] upgps: 连续%d分钟，每轮>=%us\r\n",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2900: "[CMD] upgps: 单次(0，常规%lus)\r\n"  ||  printf("[CMD] upgps: 单次(0，常规%lus)\r\n",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2905: "upgps"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "upgps");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1944: "upgps"  ||  else if (strcmp(fields[2], "upgps") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1956: "[CMD] upgps: %d 分钟\r\n"  ||  Serial.printf("[CMD] upgps: %d 分钟\r\n", mins);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1959: "upgps"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "upgps");
+
+### realyname (18)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:689: 'realyname'  ||  this.setData({ cmdText: JSON.stringify({ cmd: 'realyname', value: 'v0-0=v0-0', time: 0 }), cmdQuickSelected: 25 })
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:204: 'realyname'  ||  cmdText: JSON.stringify({ cmd: 'realyname', value: 'v0-0=v0-0', time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2186: "realyname"  ||  } else if (strcmp(cmd, "realyname") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2197: "[DTU] realyname bad\r\n"  ||  printf("[DTU] realyname bad\r\n");
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1696: "realyname"  ||  } else if (strcmp(c, "realyname") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1723: "realyname"  ||  bool cached = cache_pending(target, "realyname", newName, cmd->timeMin);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1725: "realyname"  ||  schedule_relay_cmd_forward(target, "realyname", newName, cmd->timeMin);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1728: "[CMD] realyname bad\r\n"  ||  centen_debug_printf("[CMD] realyname bad\r\n");
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1679: "realyname"  ||  } else if (strcmp(c, "realyname") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1706: "realyname"  ||  bool cached = cache_pending(target, "realyname", newName, cmd->timeMin);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1708: "realyname"  ||  schedule_relay_cmd_forward(target, "realyname", newName, cmd->timeMin);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1711: "[CMD] realyname bad\r\n"  ||  centen_debug_printf("[CMD] realyname bad\r\n");
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2849: "realyname"  ||  if (strcmp(fields[2], "realyname") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2852: "[CMD] realyname 名字过长(%d字符)，上限5\r\n"  ||  printf("[CMD] realyname 名字过长(%d字符)，上限5\r\n",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2860: "realyname"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "realyname");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1927: "realyname"  ||  if (strcmp(fields[2], "realyname") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1930: "[CMD] realyname 名字过长(%d)，上限5\r\n"  ||  Serial.printf("[CMD] realyname 名字过长(%d)，上限5\r\n", (int)strlen(fields[3]));
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1937: "realyname"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "realyname");
+
+### lorasw (7)
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:183: 'lorasw'  ||  cmdText: JSON.stringify({ cmd: 'lorasw', value: newVal, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2122: "lorasw"  ||  } else if (strcmp(cmd, "lorasw") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2141: "[DTU] lorasw no\r\n"  ||  printf("[DTU] lorasw no\r\n");
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1629: "lorasw"  ||  } else if (strcmp(c, "lorasw") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1633: "[CMD] lorasw no\r\n"  ||  centen_debug_printf("[CMD] lorasw no\r\n");
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1612: "lorasw"  ||  } else if (strcmp(c, "lorasw") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1616: "[CMD] lorasw no\r\n"  ||  centen_debug_printf("[CMD] lorasw no\r\n");
+
+### lorahz (14)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:695: 'lorahz'  ||  cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:266: 'lorahz'  ||  cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:175: 'lorahz'  ||  cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2172: "lorahz"  ||  } else if (strcmp(cmd, "lorahz") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2178: "[DTU] lorahz bad %s\r\n"  ||  printf("[DTU] lorahz bad %s\r\n", val);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2183: "[DTU] lorahz %luMHz reboot\r\n"  ||  printf("[DTU] lorahz %luMHz reboot\r\n", (unsigned long)mhz);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1648: "lorahz"  ||  } else if (strcmp(c, "lorahz") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1653: "[CMD] lorahz %luMHz, reboot\r\n"  ||  centen_debug_printf("[CMD] lorahz %luMHz, reboot\r\n", (unsigned long)mhz);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1659: "[CMD] lorahz bad %s (400-960MHz)\r\n"  ||  centen_debug_printf("[CMD] lorahz bad %s (400-960MHz)\r\n", v);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1631: "lorahz"  ||  } else if (strcmp(c, "lorahz") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1636: "[CMD] lorahz %luMHz, reboot\r\n"  ||  centen_debug_printf("[CMD] lorahz %luMHz, reboot\r\n", (unsigned long)mhz);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1642: "[CMD] lorahz bad %s (400-960MHz)\r\n"  ||  centen_debug_printf("[CMD] lorahz bad %s (400-960MHz)\r\n", v);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2091: "lorahz"  ||  else if (strcmp(fields[2], "lorahz") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2095: "[CMD] lorahz 越界(%ld)，400~960 MHz\r\n"  ||  Serial.printf("[CMD] lorahz 越界(%ld)，400~960 MHz\r\n", mhz);
+
+### MAPCT (18)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:700: "MAPCT"  ||  // 快捷填充：农场中心 — 从登录信息读取 mapcenter，生成 {"cmd":"MAPCT","value":"lat,lng"}
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:732: 'MAPCT'  ||  cmdText: JSON.stringify({ cmd: 'MAPCT', value, time: 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:39: '3 农场中心 MAPCT'  ||  '3 农场中心 MAPCT',
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:302: "MAPCT"  ||  // 指令格式：{"cmd":"MAPCT","value":"lat,lng"}，lat/lng 保留 5 位小数（逗号分隔）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:339: 'MAPCT'  ||  cmdText: JSON.stringify({ cmd: 'MAPCT', value, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\settings\settings.js:117: "MAPCT"  ||  // 小按钮：向所有"工作期间"的中继发送 {"cmd":"MAPCT","value":坐标}
+d:\oframesrc\cowsheepwechat\pages\settings\settings.js:124: 'MAPCT'  ||  const cmdText = JSON.stringify({ cmd: 'MAPCT', value: center })
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2052: "MAPCT"  ||  } else if (strcmp(cmd, "MAPCT") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1582: "MAPCT"  ||  } else if (strcmp(c, "MAPCT") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1582: "MAPCT"  ||  } else if (strcmp(c, "MAPCT") == 0) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1045: "%d|%s|MAPCT|%s|%lu|"  ||  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|%lu|",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1050: "%d|%s|MAPCT|%s|"  ||  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3023: "MAPCT"  ||  else if (strcmp(fields[2], "MAPCT") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3045: "[CMD] MAPCT: 无效，保留%s: %s\r\n"  ||  printf("[CMD] MAPCT: 无效，保留%s: %s\r\n",
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:962: "%d|%s|MAPCT|%s|%lu|"  ||  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|%lu|",
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:966: "%d|%s|MAPCT|%s|"  ||  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|",
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2046: "MAPCT"  ||  else if (strcmp(fields[2], "MAPCT") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2064: "[CMD] MAPCT 无效，保留: %s\r\n"  ||  Serial.printf("[CMD] MAPCT 无效，保留: %s\r\n",
+
+### gpstm (5)
+d:\oframesrc\cowsheepwechat\pages\map\map.js:1220: 'gpstm'  ||  const cmdText = JSON.stringify({ cmd: 'gpstm', value: 30 })
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2110: "gpstm"  ||  } else if (strcmp(cmd, "gpstm") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2121: "[DTU] gpstm %lu\r\n"  ||  printf("[DTU] gpstm %lu\r\n", (unsigned long)gpstmTimeoutMin);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1607: "gpstm"  ||  } else if (strcmp(c, "gpstm") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1607: "gpstm"  ||  } else if (strcmp(c, "gpstm") == 0) {
+
+### action (7)
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:31: "action"  ||  // action 快捷指令弹框（value 由用户输入，指令体 {"cmd":"action","value":...,"time":...}）
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:371: '请输入 action 的 value'  ||  wx.showToast({ title: '请输入 action 的 value', icon: 'none' })
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:377: 'action'  ||  cmdText: JSON.stringify({ cmd: 'action', value, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.wxml:50: "action"  ||  <view class="action-hint">将生成：{"cmd":"action","value":value,"time":time参数}</view>
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2086: "action"  ||  } else if (strcmp(cmd, "action") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2089: "[DTU] action restdtu\r\n"  ||  printf("[DTU] action restdtu\r\n");
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2092: "[DTU] action ? %s\r\n"  ||  printf("[DTU] action ? %s\r\n", val);
+
+### debug (15)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:366: 'debug'  ||  cmdText: JSON.stringify({ cmd: 'debug', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:358: 'debug'  ||  cmdText: JSON.stringify({ cmd: 'debug', value: newVal, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2077: "debug"  ||  } else if (strcmp(cmd, "debug") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1690: "debug"  ||  } else if (strcmp(c, "debug") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1694: "[CMD] debug %lu\r\n"  ||  else centen_debug_printf("[CMD] debug %lu\r\n", (unsigned long)d);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1673: "debug"  ||  } else if (strcmp(c, "debug") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1677: "[CMD] debug %lu\r\n"  ||  else centen_debug_printf("[CMD] debug %lu\r\n", (unsigned long)d);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2936: "debug"  ||  else if (strcmp(fields[2], "debug") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2944: "debug"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "debug");
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2948: "[CMD] debug 参数非法(%s)，仅接受 0/1\r\n"  ||  printf("[CMD] debug 参数非法(%s)，仅接受 0/1\r\n", fields[3]);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:495: "debug"  ||  debugEnabled   = (uint8_t)prefs.getUInt("debug", debugEnabled);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1980: "debug"  ||  else if (strcmp(fields[2], "debug") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1985: "debug"  ||  saveUInt("debug", debugEnabled);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1987: "debug"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "debug");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1991: "[CMD] debug 非法(%s)，仅 0/1\r\n"  ||  Serial.printf("[CMD] debug 非法(%s)，仅 0/1\r\n", fields[3]);
+
+### reboot (1)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:651: 'reboot'  ||  this._openCmdModalWithPreset(JSON.stringify({ cmd: 'reboot' }), 'custom')
+
+### rxstat (5)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:357: 'rxstat'  ||  cmdText: JSON.stringify({ cmd: 'rxstat', value: '0', time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2993: "rxstat"  ||  else if (strcmp(fields[2], "rxstat") == 0) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2998: "[CMD] rxstat: open=%lu ok=%lu crcErr=%lu txFail=%lu\r\n"  ||  printf("[CMD] rxstat: open=%lu ok=%lu crcErr=%lu txFail=%lu\r\n",
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2018: "rxstat"  ||  else if (strcmp(fields[2], "rxstat") == 0) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2023: "[CMD] rxstat: open=%lu ok=%lu crc=%lu fail=%lu\r\n"  ||  Serial.printf("[CMD] rxstat: open=%lu ok=%lu crc=%lu fail=%lu\r\n",
+
+### sendmode (7)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:210: 'sendmode'  ||  cmdText: JSON.stringify({ cmd: 'sendmode', value: newVal, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2916: "sendmode"  ||  else if (strcmp(fields[2], "sendmode") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2928: "sendmode"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "sendmode");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:494: "sendmode"  ||  sendModeVal    = (uint8_t)prefs.getUInt("sendmode", sendModeVal);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1965: "sendmode"  ||  else if (strcmp(fields[2], "sendmode") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1971: "sendmode"  ||  saveUInt("sendmode", sendModeVal);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1974: "sendmode"  ||  snprintf(comAckCmd, sizeof(comAckCmd), "sendmode");
+
+### readinfo (10)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:671: 'readinfo'  ||  cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:234: 'readinfo'  ||  cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:244: 'readinfo'  ||  cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:152: 'readinfo'  ||  cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2201: "readinfo"  ||  } else if (strcmp(cmd, "readinfo") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1661: "readinfo"  ||  } else if (strcmp(c, "readinfo") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1644: "readinfo"  ||  } else if (strcmp(c, "readinfo") == 0) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:630: "[VER] %s readinfo x11\r\n"  ||  printf("[VER] %s readinfo x11\r\n", DEMO_VER);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2981: "readinfo"  ||  else if (strcmp(fields[2], "readinfo") == 0 && field_count >= 3) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2012: "readinfo"  ||  else if (strcmp(fields[2], "readinfo") == 0 && field_count >= 3) {
+
+### A (26)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:526: 'A'  ||  cmdText: JSON.stringify({ cmd: 'A', value, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\index\index.test.js:164: 'A'  ||  const result = page.textToAb('A');
+d:\oframesrc\cowsheepwechat\pages\index\index.test.js:166: 'A'  ||  expect(view[0]).toBe(0x41); // 'A' = 65
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:350: 'A'  ||  cmdText: JSON.stringify({ cmd: 'A', value, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2094: "A"  ||  } else if (strcmp(cmd, "A") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\tests\test_support.c:49: "A"  ||  CHECK(strcmp(command.cmd, "A") == 0 && strcmp(command.deviceId, "v3-100") == 0);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\tests\test_support.c:92: "A"  ||  CHECK(centen_command_frame(out, sizeof(out), "v3-1", "A", "x|y") == -1);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_recovery.c:11: 'A'  ||  if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_support.c:126: 'A' 'A'  ||  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_support.c:301: 'A'  ||  (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:301: 'A'  ||  bool ok = (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1038: 'A'  ||  static char relay_code(uint8_t v) { return v < 10u ? (char)('0' + v) : (char)('A' + (v - 10u)); }
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1040: 'A' 'A'  ||  (c >= 'A' && c <= 'Z') ? (c - 'A' + 10) : -1; }
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1598: "A"  ||  } else if (strcmp(c, "A") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:301: 'A'  ||  bool ok = (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1038: 'A'  ||  static char relay_code(uint8_t v) { return v < 10u ? (char)('0' + v) : (char)('A' + (v - 10u)); }
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1040: 'A' 'A'  ||  (c >= 'A' && c <= 'Z') ? (c - 'A' + 10) : -1; }
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1598: "A"  ||  } else if (strcmp(c, "A") == 0) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Inc\gps_signal.h:33: 'A' 'A'  ||  if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1360: 'A'  ||  gpsSuccessStatus(gpsPreStatus, 'A', gpsFix.sats);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3054: "A"  ||  else if (strcmp(fields[2], "A") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3398: 'A'  ||  gpsSuccessStatus(gpsPreStatus, 'A', gpsFix.sats);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1611: 'A'  ||  gpsSuccessStatus(gpsPreStatus, 'A', gpsFix.sats);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2070: "A"  ||  else if (strcmp(fields[2], "A") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2247: 'A'  ||  gpsSuccessStatus(gpsPreStatus, 'A', gpsFix.sats);
+d:\oframesrc\arduino\esp32_only_send_433\gps_signal.h:33: 'A' 'A'  ||  if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+
+### B (10)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:217: 'B'  ||  this.setData({ cmdText: JSON.stringify({ cmd: 'B', value: '30,5', time: Number(this.data.cmdTime) || 0 }), quickSelected: 15 })
+d:\oframesrc\cowsheepwechat\scripts\make-tab-icons.js:137: 'B'  ||  console.log(file.split('/').pop(), SIZE + 'x' + SIZE, png.length + 'B');
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1240: 'B'  ||  else if (gpsExtendMin && cachedBatteryPercent < 40u) reason = 'B';
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1365: 'B'  ||  reason = 'B';
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3404: 'B'  ||  gpsFailureStatus(gpsPreStatus, NULL, 0, 0, gpsBatteryOk() ? 'S' : 'B');
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3410: 'B'  ||  gpsBudget(cachedBatteryPercent, gpsExtendMin) ? 'E' : 'B');
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1499: 'B'  ||  else if (gpsExtendMin && cachedBatteryPercent < 40u) reason = 'B';
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1616: 'B'  ||  reason = 'B';
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2253: 'B'  ||  gpsFailureStatus(gpsPreStatus, NULL, 0, 0, gpsBatteryOk() ? 'S' : 'B');
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2259: 'B'  ||  gpsBudget(cachedBatteryPercent, gpsExtendMin) ? 'E' : 'B');

@@ -394,10 +394,10 @@ function handleBleData(res) {
     if (obj.cmd === 'tip') {
       isTip = true
       tipInfo = obj.info || ''
-    } else if (obj.cmd === 'getDeviceList') {
+    } else if (obj.cmd === 'dlist') {
       isDeviceList = true
       deviceListRaw = obj.info || ''
-    } else if (obj.cmd === 'relaylist') {
+    } else if (obj.cmd === 'rlist') {
       isRelayList = true
       relayListRaw = obj.info || ''
     }

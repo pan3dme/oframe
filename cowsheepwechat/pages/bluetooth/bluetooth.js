@@ -638,17 +638,17 @@ Page({
 
   // 同步时间 — 只选设备，确定时以即时时间为准
   onPresetSyncTime() {
-    this._openCmdModalWithPreset('', 'synctime')
+    this._openCmdModalWithPreset('', 'sync')
   },
 
   // 改变频率预填
   onPresetSetFreq() {
-    this._openCmdModalWithPreset(JSON.stringify({ cmd: 'setfreq', value: 5 }), 'custom')
+    this._openCmdModalWithPreset(JSON.stringify({ cmd: 'sfreq', value: 5 }), 'custom')
   },
 
   // 重启设备预填
   onPresetReboot() {
-    this._openCmdModalWithPreset(JSON.stringify({ cmd: 'reboot' }), 'custom')
+    this._openCmdModalWithPreset(JSON.stringify({ cmd: 'boot' }), 'custom')
   },
 
   closeCmdModal() {
@@ -668,36 +668,36 @@ Page({
     this.setData({
       readInfoSheetShow: false,
       readinfoIndex: idx,
-      cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: 0 }),
+      cmdText: JSON.stringify({ cmd: 'info', value: this.data.readinfoValues[idx], time: 0 }),
       cmdQuickSelected: 21
     })
   },
   // 快捷填充：发射功率（与设备DTU指令页一致，默认 20）
   onQuickTxPower() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: 0 }), cmdQuickSelected: 16 })
+    this.setData({ cmdText: JSON.stringify({ cmd: 'pwr', value: 20, time: 0 }), cmdQuickSelected: 16 })
   },
   // 快捷填充：获取数据 getallinfo（点名收集其它中继 name 信息，固件开 10s 接收窗口）
   onQuickGetAllInfo() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'getallinfo', value: 0, time: 0 }), cmdQuickSelected: 32 })
+    this.setData({ cmdText: JSON.stringify({ cmd: 'scan', value: 0, time: 0 }), cmdQuickSelected: 32 })
   },
   // 快捷填充：重启中继
   onQuickRelayReboot() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'relayreboot', value: 1, time: 0 }), cmdQuickSelected: 18 })
+    this.setData({ cmdText: JSON.stringify({ cmd: 'reset', value: 1, time: 0 }), cmdQuickSelected: 18 })
   },
   // 快捷填充：修改设备名（value 格式 "目标设备名=新设备名"，如 v0-0=v0-0，用户改成实际名字后发送）
   onQuickRelayName() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'realyname', value: 'v0-0=v0-0', time: 0 }), cmdQuickSelected: 25 })
+    this.setData({ cmdText: JSON.stringify({ cmd: 'ren', value: 'v0-0=v0-0', time: 0 }), cmdQuickSelected: 25 })
   },
   // 快捷填充：LoRa 频段 433↔915 切换（点击发当前值，再翻转；按钮显示下一次将发送的值）
   onQuickLoraHz() {
     const val = this.data.loraHzValue
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: 0 }),
+      cmdText: JSON.stringify({ cmd: 'freq', value: val, time: 0 }),
       cmdQuickSelected: 28,
       loraHzValue: val === 433 ? 915 : 433
     })
   },
-  // 快捷填充：农场中心 — 从登录信息读取 mapcenter，生成 {"cmd":"MAPCT","value":"lat,lng"}
+  // 快捷填充：农场中心 — 从登录信息读取 mapcenter，生成 {"cmd":"cent","value":"lat,lng"}
   onQuickFarmCenter() {
     let serverData = null
     try {
@@ -729,7 +729,7 @@ Page({
     }
     const value = lat.toFixed(5) + ',' + lng.toFixed(5)
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'MAPCT', value, time: 0 }),
+      cmdText: JSON.stringify({ cmd: 'cent', value, time: 0 }),
       cmdQuickSelected: 20
     })
   },
@@ -749,8 +749,8 @@ Page({
     }
 
     // 同步时间模式：以点击确定时的即时时间为准
-    if (this.data.cmdMode === 'synctime') {
-      cmdText = JSON.stringify({ cmd: 'synctime', time: getApp().formatTime() })
+    if (this.data.cmdMode === 'sync') {
+      cmdText = JSON.stringify({ cmd: 'sync', time: getApp().formatTime() })
     }
 
     if (!cmdText) {
@@ -795,7 +795,7 @@ Page({
       wx.showToast({ title: '未连接蓝牙设备', icon: 'none' })
       return
     }
-    const sendText = JSON.stringify({ cmd: 'onebyone', value: name, deviceId, time: 0 })
+    const sendText = JSON.stringify({ cmd: 'pull', value: name, deviceId, time: 0 })
     bleManager.send(sendText, () => {
       wx.showToast({ title: '已转发 → ' + name, icon: 'success' })
       console.log('ONEBYONE 指令已发送:', sendText)

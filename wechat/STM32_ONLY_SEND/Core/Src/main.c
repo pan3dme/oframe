@@ -46,7 +46,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER     "V2.25"
+#define DEMO_VER     "V2.26"
 #define GPS_MIN_BATTERY_PCT 30u /* below this: GPS off; LoRa remains available */
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
@@ -66,7 +66,7 @@
 #define MSG_TYPE_CONFIG   6   /* 配置消息 */
 #define MSG_TYPE_SYN_TIME 4   /* 下发对时信息（中继→本设备） */
 #define MSG_TYPE_READINFO 8   /* 设备信息上报（readinfo 指令回复??
- * frame: 8|name|INFO|deviceCount|tx power(dBm)|reserved(currently count)|
+ * frame: 8|name|info|deviceCount|tx power(dBm)|reserved(currently count)|
                                * @note 类型 8 曾预留给告警（WARN），告警从未实现??
                                *       若将来要做告警，必须换一个类型号 */
 #define MSG_TYPE_UP_GPS   5   /* GPS 上传 */
@@ -107,7 +107,7 @@ static uint8_t debugEnabled = 1;   /* debug 指令值（0/1，Flash 持久化，
 #define SRCHTM_MAGIC        0xA5A55A5F  /* change to invalidate flash data */
 #define VER_FLASH_ADDR      0x0800E000  /* firmware version marker (8th page from end) */
 #define VER_MAGIC           0xA5A55A60  /* change to invalidate version marker */
-#define APP_VERSION         34u          /* bump on EVERY new program: if it differs
+#define APP_VERSION         35u          /* bump on EVERY new program: if it differs
                                        * from the Flash marker, the first cycle
                                        * reports all readinfo items once, then
                                        * the new version is stored */
@@ -627,7 +627,7 @@ static void checkVersionReportFlag(void)
   /* Unknown or version-only records keep the compiled defaults. */
   readInfoNeedReport = 1;
   readInfoValue = 0;
-  printf("[VER] %s readinfo x11\r\n", DEMO_VER);
+  printf("[VER] %s info x11\r\n", DEMO_VER);
   saveRuntimeSettings();
 }
 
@@ -926,7 +926,7 @@ static void sendComAckMessage(const char *cmd, const char *val)
 /**
  * @brief  发送设备信息消息（readinfo 指令回复，每次只发一条，帧长 ??2 字节??
  * @note   ??readInfoValue 组帧??
- *           0(default):    8|name|INFO|countT|freqHZ|powerdbm|version|txcnt| (26~38 bytes)
+ *           0(default):    8|name|info|countT|freqHZ|powerdbm|version|txcnt| (26~38 bytes)
  *           1:            8|设备|偏差s/h|计数|             (19 字节, 偏差范围±300)
  *           2:            8|设备|Rssi,Snr|计数|            (20 字节; 开机未收过包报 noRX)
  * @note   INFO frame kept compact - TX_LEN=64, max ~33 bytes, safe
@@ -939,11 +939,11 @@ static void sendReadInfoMessage(void)
   if (readInfoValue == 10u) {
     char minutes[12];
     snprintf(minutes, sizeof(minutes), "%lu", (unsigned long)gpsExtendMin);
-    sendComAckMessage("extendtime", minutes);
+    sendComAckMessage("extm", minutes);
     return;
   }
   if (readInfoValue == 11u) {
-    /* 当天累计搜星时间 8|dev|DAYTM|HH:MM|cnt|。先做一次跨天检查，
+    /* 当天累计搜星时间 8|dev|daytm|HH:MM|cnt|。先做一次跨天检查，
      * 保证查询到的就是"今天"的累计值（跨天瞬间读取也不会带出昨天数据） */
     uint32_t day = getCurrentTimestamp() / 86400u;
     if (gpsDaySearchDay != day) {
@@ -955,11 +955,11 @@ static void sendReadInfoMessage(void)
     uint32_t mm = (totalSec % 3600u) / 60u;
     txCountNext();
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DAYTM|%02lu:%02lu|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|daytm|%02lu:%02lu|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)hh, (unsigned long)mm, (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DAYTM|%02lu:%02lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|daytm|%02lu:%02lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)hh, (unsigned long)mm);
 #endif
@@ -1000,54 +1000,54 @@ static void sendReadInfoMessage(void)
   /* 默认帧 = INFO（value 4 device overview 及任何未匹配值沿用）。
    * 下面各 value 分支会覆盖 tx_msg；value 4 走末尾显式分支并保持此默认。 */
 #if TX_COUNT_ENABLE
-  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|%lu|",
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|info|%uT|%luHZ|%ddbm|%s|%lu|",
            MSG_TYPE_READINFO, deviceName, (unsigned int)deviceCount,
            (unsigned long)(DEFAULT_FREQ / 1000000u), (int)currentTxPower,
            DEMO_VER, (unsigned long)tx_count);
 #else
-  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|INFO|%uT|%luHZ|%ddbm|%s|",
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|info|%uT|%luHZ|%ddbm|%s|",
            MSG_TYPE_READINFO, deviceName, (unsigned int)deviceCount,
            (unsigned long)(DEFAULT_FREQ / 1000000u), (int)currentTxPower, DEMO_VER);
 #endif
   if (readInfoValue == 1) {
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DRIFT|%ds/h|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|drift|%ds/h|%lu|",
              MSG_TYPE_READINFO, deviceName, (int)rtcDriftPerHour,
              (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|DRIFT|%ds/h|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|drift|%ds/h|",
              MSG_TYPE_READINFO, deviceName, (int)rtcDriftPerHour);
 #endif
   } else if (readInfoValue == 2) {
     if (lastRxSeen) {
 #if TX_COUNT_ENABLE
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RSSI|%ddBm,%d|%lu|",
+      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|rssi|%ddBm,%d|%lu|",
                MSG_TYPE_READINFO, deviceName,
                (int)lastRxRssi - 256, (int)lastRxSnr,
                (unsigned long)tx_count);
 #else
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RSSI|%ddBm,%d|",
+      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|rssi|%ddBm,%d|",
                MSG_TYPE_READINFO, deviceName,
                (int)lastRxRssi - 256, (int)lastRxSnr);
 #endif
     } else {
 #if TX_COUNT_ENABLE
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RSSI|noRX|%lu|",
+      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|rssi|noRX|%lu|",
                MSG_TYPE_READINFO, deviceName, (unsigned long)tx_count);
 #else
-      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RSSI|noRX|",
+      snprintf(tx_msg, sizeof(tx_msg), "%d|%s|rssi|noRX|",
                MSG_TYPE_READINFO, deviceName);
 #endif
     }
   } else if (readInfoValue == 3) {
     /* 农场中心坐标：未设置过回 "0,0"（与 MAPCT 指令回包逻辑一致） */
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|cent|%s|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (centerStr[0] != '\0') ? centerStr : "0,0",
              (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|cent|%s|",
              MSG_TYPE_READINFO, deviceName,
              (centerStr[0] != '\0') ? centerStr : "0,0");
 #endif
@@ -1057,21 +1057,21 @@ static void sendReadInfoMessage(void)
     uint32_t uidW = *(volatile uint32_t *)0x1FFFF7F0u;
 
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|UID|%08lX|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|uid|%08lX|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)uidW, (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|UID|%08lX|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|uid|%08lX|",
              MSG_TYPE_READINFO, deviceName, (unsigned long)uidW);
 #endif
   } else if (readInfoValue == 7) {
     /* configured max GPS search time (searchtime cmd, 1~10 min) */
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|SRCH|%lus|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|srch|%lus|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)(gpsSearchMaxMs / 1000u), (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|SRCH|%lus|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|srch|%lus|",
              MSG_TYPE_READINFO, deviceName, (unsigned long)(gpsSearchMaxMs / 1000u));
 #endif
   } else if (readInfoValue == 8) {
@@ -1088,14 +1088,14 @@ static void sendReadInfoMessage(void)
              (unsigned long)rxWinCount, (unsigned long)rxOkCount);
 #endif
   } else if (readInfoValue == 9) {
-    /* 帧B 8|dev|errstat||crc,fail|cnt|  CRC错误数,带窗上行发送失败数（开机起累计） */
+    /* 帧B 8|dev|err||crc,fail|cnt|  CRC错误数,带窗上行发送失败数（开机起累计） */
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|err||%lu,%lu|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)rxCrcErrCount, (unsigned long)txFailCount,
              (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|err||%lu,%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)rxCrcErrCount, (unsigned long)txFailCount);
 #endif
@@ -1113,12 +1113,12 @@ static void sendReadInfoMessage(void)
     gpsRadioDelay(2000u);
     txCountNext();
 #if TX_COUNT_ENABLE
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|err||%lu,%lu|%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)rxCrcErrCount, (unsigned long)txFailCount,
              (unsigned long)tx_count);
 #else
-    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|errstat||%lu,%lu|",
+    snprintf(tx_msg, sizeof(tx_msg), "%d|%s|err||%lu,%lu|",
              MSG_TYPE_READINFO, deviceName,
              (unsigned long)rxCrcErrCount, (unsigned long)txFailCount);
 #endif
@@ -2846,10 +2846,10 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
         /* realyname: 9|v3-10|realyname|v3-11  ?? 本机改名
          * @note 新名最??5 字符（前缀2字符 + '-' + 2位序号，??v3-23）：
          *       设备名嵌在所有上报帧里，长了会把帧推??32 字节 */
-        if (strcmp(fields[2], "realyname") == 0 && field_count >= 4) {
+        if (strcmp(fields[2], "ren") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             if (strlen(fields[3]) > 5) {
-              printf("[CMD] realyname 名字过长(%d字符)，上限5\r\n",
+              printf("[CMD] ren 名字过长(%d字符)，上限5\r\n",
                      (int)strlen(fields[3]));
             } else {
               strncpy(deviceName, fields[3], sizeof(deviceName) - 1);
@@ -2857,7 +2857,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               saveDeviceNameToFlash(deviceName);
               printf("[CMD] 新设备名: %s\r\n", deviceName);
               if (debugEnabled) {
-                snprintf(comAckCmd, sizeof(comAckCmd), "realyname");
+                snprintf(comAckCmd, sizeof(comAckCmd), "ren");
                 snprintf(comAckVal, sizeof(comAckVal), "%s", deviceName);
                 comAckNeedReport = 1;
               }
@@ -2874,7 +2874,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
          *           之后没拿到坐标的重试轮改??1|...|（MSG_TYPE_GPS??
          *        3) calcNextTxTime() 重新算下次时????再进深度休眠
          *        不能在中??解析上下文里长时间等待，否则会堵死整个流??*/
-        else if (strcmp(fields[2], "upgps") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "gps") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             if (!gpsBatteryOk()) {
               printf("[GPS] 电量低(%d%%)，跳过搜星\r\n", (int)cachedBatteryPercent);
@@ -2886,7 +2886,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               mins = 0;
             if ((unsigned int)mins > (unsigned int)GPS_CONT_MAX_MIN) {
               mins = GPS_CONT_MAX_MIN;
-              printf("[CMD] upgps: 分钟越界，钳到%d\r\n",
+              printf("[CMD] gps: 分钟越界，钳到%d\r\n",
                      GPS_CONT_MAX_MIN);
             }
 
@@ -2894,15 +2894,15 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
             gpsWaitReport = 1;
 
             if (mins > 0)
-              printf("[CMD] upgps: 连续%d分钟，每轮>=%us\r\n",
+              printf("[CMD] gps: 连续%d分钟，每轮>=%us\r\n",
                      mins, (unsigned int)GPS_CONT_INTERVAL_SEC);
             else
-              printf("[CMD] upgps: 单次(0，常规%lus)\r\n",
+              printf("[CMD] gps: 单次(0，常规%lus)\r\n",
                      (unsigned long)(gpsSearchMaxMs / 1000u));
 
             /* debug=1：收到即回 8|dev|upgps|N|计数|，不必等搜完星的类型5 */
             if (debugEnabled) {
-              snprintf(comAckCmd, sizeof(comAckCmd), "upgps");
+              snprintf(comAckCmd, sizeof(comAckCmd), "gps");
               snprintf(comAckVal, sizeof(comAckVal), "%u", gpsContTotalMin);
               comAckNeedReport = 1;
             }
@@ -2913,7 +2913,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
          * 保留本分支占位，后续在此追加新功??*/
         /* sendmode: 9|v0-0|sendmode|N  → 模式值存 Flash（0~255），掉电保持，
          * 上电默认 0。当前仅存储（供后续功能读取），不触发其他动作 */
-        else if (strcmp(fields[2], "sendmode") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "mode") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int m = atoi(fields[3]);
 
@@ -2923,9 +2923,9 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               m = 255;
             sendModeVal = (uint8_t)m;
             saveRuntimeSettings();
-            printf("[CMD] sendmode=%u (saved flash)\r\n", sendModeVal);
+            printf("[CMD] mode=%u (saved flash)\r\n", sendModeVal);
             if (debugEnabled) {
-              snprintf(comAckCmd, sizeof(comAckCmd), "sendmode");
+              snprintf(comAckCmd, sizeof(comAckCmd), "mode");
               snprintf(comAckVal, sizeof(comAckVal), "%u", sendModeVal);
               comAckNeedReport = 1;
             }
@@ -2933,19 +2933,19 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
         }
         /* debug: 9|v0-0|debug|0|1 → debug 标志写入 Flash（默认 0），掉电保持。
          * 仅接受 0/1，其他值拒收且不写 Flash */
-        else if (strcmp(fields[2], "debug") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "dbg") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int d = atoi(fields[3]);
             if (d == 0 || d == 1) {
               debugEnabled = (uint8_t)d;
               saveRuntimeSettings();
-              printf("[CMD] debug=%u (saved flash)\r\n", debugEnabled);
+              printf("[CMD] dbg=%u (saved flash)\r\n", debugEnabled);
               /* debug|0 也回确认帧：用执行后的值，云端可确认已切出 debug 模式 */
-              snprintf(comAckCmd, sizeof(comAckCmd), "debug");
+              snprintf(comAckCmd, sizeof(comAckCmd), "dbg");
               snprintf(comAckVal, sizeof(comAckVal), "%u", debugEnabled);
               comAckNeedReport = 1;
             } else {
-              printf("[CMD] debug 参数非法(%s)，仅接受 0/1\r\n", fields[3]);
+              printf("[CMD] dbg 参数非法(%s)，仅接受 0/1\r\n", fields[3]);
             }
           }
         }
@@ -2954,7 +2954,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
          * @note 范围 1~60：周期最??1 分钟(60????0 台刚好每??1 秒时??
          * @note 改了台数后时隙立刻重排（每台设备各自收到指令才改），
          *       要在所有设备上广播同一条指令，否则各台的时隙划分会不一??*/
-        else if (strcmp(fields[2], "devicecount") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "dcnt") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int cnt = atoi(fields[3]);   /* atoi 会自动跳过前导空??*/
 
@@ -2967,18 +2967,18 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
                          ((fastStartRounds > 0) && (getConfigIntervalSec() > 60u))
                              ? 60u : getConfigIntervalSec()));
               if (debugEnabled) {
-                snprintf(comAckCmd, sizeof(comAckCmd), "devicecount");
+                snprintf(comAckCmd, sizeof(comAckCmd), "dcnt");
                 snprintf(comAckVal, sizeof(comAckVal), "%u", deviceCount);
                 comAckNeedReport = 1;
               }
             } else {
-              printf("[CMD] devicecount 越界(%d)，范围1~60\r\n", cnt);
+              printf("[CMD] dcnt 越界(%d)，范围1~60\r\n", cnt);
             }
           }
         }
         /* readinfo: 9|v0-0|readinfo|[value]  ?? 上报设备信息帧（每次一条，帧长??2字节??
          * value: 0/缺省/乱码=设备概况  1=晶振偏差  2=最近收??RSSI/SNR */
-        else if (strcmp(fields[2], "readinfo") == 0 && field_count >= 3) {
+        else if (strcmp(fields[2], "info") == 0 && field_count >= 3) {
           if (cmdIsForMe(fields)) {
             readInfoValue = (field_count >= 4) ? (uint8_t)atoi(fields[3]) : 0u;
             readInfoNeedReport = 1;   /* 触发确认??[设备信息] 发送日??*/
@@ -2987,32 +2987,32 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
         /* txpower: 9|v3-3|txpower|15  ?? 动态修改发射功??
          * @note 范围 10~20 dBm（保证接收范围下??模块上限）；乱码 atoi=0 也被??*/
         /* rxstat: 9|v0-0|rxstat  → 上报 RX 收发统计两条 8 帧（间隔 1 秒）
-         * 帧A 8|dev|txrx||win,ok|cnt|  帧B 8|dev|errstat||crc,fail|cnt|
+         * 帧A 8|dev|txrx||win,ok|cnt|  帧B 8|dev|err||crc,fail|cnt|
          * readinfo 8=只报 txrx，readinfo 9=只报 errstat（可单独点播）；
          * 收到指令后同轮窗口结束即回包 */
-        else if (strcmp(fields[2], "rxstat") == 0) {
+        else if (strcmp(fields[2], "stat") == 0) {
           if (cmdIsForMe(fields)) {
             readInfoValue = 8u;
             rxStatBothNeeded = 1u;
             readInfoNeedReport = 1;
-            printf("[CMD] rxstat: open=%lu ok=%lu crcErr=%lu txFail=%lu\r\n",
+            printf("[CMD] stat: open=%lu ok=%lu crcErr=%lu txFail=%lu\r\n",
                    (unsigned long)rxWinCount, (unsigned long)rxOkCount,
                    (unsigned long)rxCrcErrCount, (unsigned long)txFailCount);
           }
         }
-        else if (strcmp(fields[2], "txpower") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "pwr") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int newPwr = atoi(fields[3]);
 
             if (newPwr < 10 || newPwr > 20) {
-              printf("[CMD] txpower 越界(%d)，范围10~20\r\n", newPwr);
+              printf("[CMD] pwr 越界(%d)，范围10~20\r\n", newPwr);
             } else {
               currentTxPower = (uint8_t)newPwr;
               rf_set_tx_power((uint8_t)newPwr);
               saveTxPowerToFlash((uint8_t)newPwr);
               printf("[CMD] 功率设置: %d dBm\r\n", newPwr);
               if (debugEnabled) {
-                snprintf(comAckCmd, sizeof(comAckCmd), "txpower");
+                snprintf(comAckCmd, sizeof(comAckCmd), "pwr");
                 snprintf(comAckVal, sizeof(comAckVal), "%u", currentTxPower);
                 comAckNeedReport = 1;
               }
@@ -3020,7 +3020,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
           }
         }
         /* C: 9|v0-0|C|26.52958,109.39087  ?? 设置农场中心坐标并持久化 */
-        else if (strcmp(fields[2], "MAPCT") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "cent") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int32_t la = 0, lo = 0;
             const char *comma = strchr(fields[3], ',');
@@ -3042,7 +3042,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               printf("[CMD] 中心坐标已存: %s\r\n", centerStr);
             } else {
               /* 非法：不写内存、不??Flash，保留上一次的合法??*/
-              printf("[CMD] MAPCT: 无效，保留%s: %s\r\n",
+              printf("[CMD] cent: 无效，保留%s: %s\r\n",
                      (centerStr[0] != '\0') ? centerStr : "(未设??", fields[3]);
             }
             /* 无论本次是否合法都上报当前坐标：
@@ -3051,7 +3051,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
           }
         }
         /* A: 9|v3-17|A|10,0M,3t,6  ?? 更新配置并标记上??*/
-        else if (strcmp(fields[2], "A") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "cfg") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             /* 合法性检??1：时间段字段（第 2/3 段）必须??2 ??base62 字符
              * （LoRa 乱码防护：位数不对或字符越界一律拒绝，不写??Flash??*/
@@ -3087,7 +3087,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
          *       RAM 全部清零（fastStartRounds/对时状??重试标志都回到初始）??
          *       不是 STOP 深度休眠那种"睡一觉继??，重新走完整开机流程：
          *       快速上??3 ????等对????恢复正常调度 */
-        else if (strcmp(fields[2], "relayreboot") == 0) {
+        else if (strcmp(fields[2], "reset") == 0) {
           if (cmdIsForMe(fields)) {
             printf("[CMD] 中继重启指令，即将复位\r\n");
             HAL_Delay(100);            /* 让日志从串口发完 */
@@ -3095,12 +3095,12 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
           }
         }
         /* 9|device|extendtime|minutes, optional trailing delimiter. */
-        else if (strcmp(fields[2], "extendtime") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "extm") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             uint32_t minutes;
             if ((field_count != 4 && !(field_count == 5 && !fields[4][0])) ||
                 !gpsParseExtension(fields[3], &minutes)) {
-              printf("[CMD] extendtime: expected 0..%u minutes\r\n", GPS_EXT_MAX_MIN);
+              printf("[CMD] extm: expected 0..%u minutes\r\n", GPS_EXT_MAX_MIN);
               break;
             }
             saveGpsSearchSettings(gpsSearchMaxMs, minutes);
@@ -3111,9 +3111,9 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               gpsExtLimit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
               if (!gpsExtLimit) gpsPowerOff();
             }
-            printf("[CMD] extendtime=%lu min\r\n", (unsigned long)minutes);
+            printf("[CMD] extm=%lu min\r\n", (unsigned long)minutes);
             if (debugEnabled) {
-              snprintf(comAckCmd, sizeof(comAckCmd), "extendtime");
+              snprintf(comAckCmd, sizeof(comAckCmd), "extm");
               snprintf(comAckVal, sizeof(comAckVal), "%lu", (unsigned long)minutes);
               comAckNeedReport = 1;
             }
@@ -3121,7 +3121,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
         }
         /* searchtime: 9|dev|searchtime|N - GPS search max N minutes (1~10),
          * saved to flash, applied immediately (presearch/tracking follow it) */
-        else if (strcmp(fields[2], "searchtime") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "srch") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int newMin = atoi(fields[3]);
 
@@ -3130,26 +3130,26 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               saveGpsSearchSettings(gpsSearchMaxMs, gpsExtendMin);
               printf("[CMD] 常规搜星时间: %d分钟\r\n", newMin);
               if (debugEnabled) {
-                snprintf(comAckCmd, sizeof(comAckCmd), "searchtime");
+                snprintf(comAckCmd, sizeof(comAckCmd), "srch");
                 snprintf(comAckVal, sizeof(comAckVal), "%u", newMin);
                 comAckNeedReport = 1;
               }
             } else {
-              printf("[CMD] searchtime 越界(%d)，范围1~10分钟\r\n", newMin);
+              printf("[CMD] srch 越界(%d)，范围1~10分钟\r\n", newMin);
             }
           }
         }
         /* settxlen: 9|dev|settxlen|N - 单帧空口上限 N 字节，钳制到 24~48。
          * 运行时生效、不写 Flash，断电回默认56。默认56用于观察期完整帧。 */
-        else if (strcmp(fields[2], "settxlen") == 0 && field_count >= 4) {
+        else if (strcmp(fields[2], "txlen") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
             int n = atoi(fields[3]);
             if (n < LORA_TX_CFG_MIN) n = LORA_TX_CFG_MIN;
             if (n > LORA_TX_CFG_MAX) n = LORA_TX_CFG_MAX;
             loraTxMax = (uint8_t)n;
-            printf("[CMD] settxlen=%u B\r\n", (unsigned)loraTxMax);
+            printf("[CMD] txlen=%u B\r\n", (unsigned)loraTxMax);
             if (debugEnabled) {
-              snprintf(comAckCmd, sizeof(comAckCmd), "settxlen");
+              snprintf(comAckCmd, sizeof(comAckCmd), "txlen");
               snprintf(comAckVal, sizeof(comAckVal), "%u", (unsigned)loraTxMax);
               comAckNeedReport = 1;
             }
@@ -3282,7 +3282,7 @@ static void openRxWindow5000(void)
   *         否则末尾窗口里收到的设置指令要拖到下一轮才回包
   */
 /* =====================================================================
- * @brief  boot reset report frame: 8|dev|RST|rst:CAUSE|cnt| (type 8)
+ * @brief  boot reset report frame: 8|dev|rst|rst:CAUSE|cnt| (type 8)
  * @note   sent once per reboot, first pending-report slot of the first
  *         window; cloud sees every reboot incl. watchdog/SW resets
  * ===================================================================== */
@@ -3292,17 +3292,17 @@ static void sendResetInfoMessage(void)
 
   txCountNext();
 #if TX_COUNT_ENABLE
-  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RST|rst:%s-%u|%lu|",
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|rst|rst:%s-%u|%lu|",
            MSG_TYPE_READINFO, deviceName, bootRstCause, (unsigned)Safety_LastStage(),
             (unsigned long)tx_count);
 #else
-  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|RST|rst:%s-%u|",
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|rst|rst:%s-%u|",
            MSG_TYPE_READINFO, deviceName, bootRstCause, (unsigned)Safety_LastStage());
 #endif
   loraTx(tx_msg, 0u);
 }
 
-/* Test diagnostic: 8|dev|TXTO|timeout_ms,affected_uplink_count|report_count|.
+/* Test diagnostic: 8|dev|txto|timeout_ms,affected_uplink_count|report_count|.
  * No RX window for this auxiliary frame, so it cannot recursively report.
  * Keep the pending marker until the normal TX completion path returns. */
 static void sendTxTimeoutWarning(void)
@@ -3311,11 +3311,11 @@ static void sendTxTimeoutWarning(void)
 
   txCountNext();
 #if TX_COUNT_ENABLE
-  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|TXTO|%lu,%lu|%lu|",
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|txto|%lu,%lu|%lu|",
            MSG_TYPE_READINFO, deviceName, (unsigned long)TX_DONE_WAIT_MS,
            (unsigned long)txTimeoutSourceCount, (unsigned long)tx_count);
 #else
-  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|TXTO|%lu,%lu|",
+  snprintf(tx_msg, sizeof(tx_msg), "%d|%s|txto|%lu,%lu|",
            MSG_TYPE_READINFO, deviceName, (unsigned long)TX_DONE_WAIT_MS,
            (unsigned long)txTimeoutSourceCount);
 #endif
@@ -3334,7 +3334,7 @@ static void reportPendingMessages(void)
   }
 
   /* 配置需要上报时，延??1 秒发送配置消息（开机首次或收到配置更新指令??*/
-  /* reboot report: 8|dev|RST|rst:CAUSE|cnt| (once per boot) */
+  /* reboot report: 8|dev|rst|rst:CAUSE|cnt| (once per boot) */
   if (bootRstPending) {
     gpsRadioDelay(delayMs);
     delayMs = 2000u;  /* 后续队列间隔 2 秒 */

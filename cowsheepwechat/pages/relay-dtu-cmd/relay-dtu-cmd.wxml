@@ -41,13 +41,13 @@
   <!-- action 指令弹框 -->
   <view class="modal-overlay" wx:if="{{showActionModal}}" bindtap="onActionCancel">
     <view class="modal-container" catchtap="noop">
-      <view class="modal-title">🎬 action 指令</view>
+      <view class="modal-title">🎬 act 指令</view>
       <view class="modal-body">
         <view class="action-input-row">
           <text class="action-input-label">value</text>
           <input class="action-input" value="{{actionValue}}" bindinput="onActionValueInput" placeholder="输入 value（数字或文本）" />
         </view>
-        <view class="action-hint">将生成：{"cmd":"action","value":value,"time":time参数}</view>
+        <view class="action-hint">将生成：{"cmd":"act","value":value,"time":time参数}</view>
       </view>
       <view class="modal-footer">
         <button class="modal-btn modal-btn-cancel" bindtap="onActionCancel">取消</button>

@@ -1200,14 +1200,14 @@ Page({
           wx.showToast({ title: '服务器异常', icon: 'none' })
           return
         }
-        // data 为按帧类型分组的对象：{ DRIFT, RSSI, COORD, INFO, UID, SRCH }
-        // 各帧含义（STM32_TEST_SEND readinfo 上报，段2=帧标识，段3=内容）：
-        //   DRIFT  RTC漂移   8|dev|DRIFT|0s/h|3|
-        //   RSSI   收包质量  8|dev|RSSI|-60dBm,3|4|（开机未收过包为 noRX）
-        //   COORD  农场中心  8|dev|COORD|lat,lng|5|（未设置为 0,0）
-        //   INFO   概况     8|dev|INFO|15T|433HZ|20dbm|V2.6|6|
-        //   UID    芯片UID  8|dev|UID|67183727|7|（96位UID尾字，8位hex）
-        //   SRCH   搜星时间  8|dev|SRCH|240s|9|
+        // data 为按帧类型分组的对象：{ drift, rssi, cent, info, uid, srch }
+        // 各帧含义（定位器 readinfo 上报，段2=帧标识，段3=内容）：
+        //   drift  RTC漂移   8|dev|drift|0s/h|3|
+        //   rssi   收包质量  8|dev|rssi|-60dBm,3|4|（开机未收过包为 noRX）
+        //   cent   农场中心  8|dev|cent|lat,lng|5|（未设置为 0,0）
+        //   info   概况     8|dev|info|15T|433HZ|20dbm|V2.6|6|
+        //   uid    芯片UID  8|dev|uid|67183727|7|（96位UID尾字，8位hex）
+        //   srch   搜星时间  8|dev|srch|240s|9|
         // 兼容旧数组结构：取首条当 INFO 处理
         const raw = res.data && res.data.data
         let groups = null
@@ -1231,12 +1231,18 @@ Page({
           } catch (err) { /* 单帧畸形不影响其它帧 */ }
           return a
         }
-        const infoF = pick('INFO')
-        const driftF = pick('DRIFT')
-        const rssiF = pick('RSSI')
-        const coordF = pick('COORD')
-        const uidF = pick('UID')
-        const srchF = pick('SRCH')
+        const pickAny = (...keys) => {
+          for (const k of keys) {
+            if (groups && groups[k] && typeof groups[k] === 'object') return pick(k)
+          }
+          return {}
+        }
+        const infoF = pickAny('info', 'INFO')
+        const driftF = pickAny('drift', 'DRIFT')
+        const rssiF = pickAny('rssi', 'RSSI')
+        const coordF = pickAny('cent', 'mapct', 'coord', 'MAPCT', 'COORD')
+        const uidF = pickAny('uid', 'UID')
+        const srchF = pickAny('srch', 'SRCH')
         // 各帧内容段（8|设备|标识|内容|上报数| → 索引3）
         const segOf = (a) => (String((a && a.lorastr) || '').split(/[｜|]/)[3] || '').trim()
         // INFO 帧逐段解析（模式匹配，段数可变）

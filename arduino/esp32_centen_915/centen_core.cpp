@@ -954,7 +954,7 @@ static void service_replies(void) {
                  gPending[slot].dev, gPending[slot].cmd, gPending[slot].val);
         send_lora_now(out, slot);
     } else if (gGpstmActive && now - gGpstmTick < gGpstmMin * 60000UL) {
-        snprintf(out, sizeof(out), "%d|%s|upgps|0", CENTEN_MSG_COM, j->dev);
+        snprintf(out, sizeof(out), "%d|%s|gps|0", CENTEN_MSG_COM, j->dev);
         send_lora_now(out);
     } else if (gTimeValid) {
         uint32_t ts = centen_now_sec();
@@ -981,7 +981,7 @@ static void service_callname(void) {
         gCallnameSendPending = 0;
         centenRadioWake();                /* 发送后回到接收 */
         if (kind == 2) send_lora_now(gCallnameSendText); /* "<name>|onebyone" 点名帧 */
-        else send_lora_now("callname");
+        else send_lora_now("find");
         return;
     }
     if (!gCallnamePending) return;
@@ -1192,7 +1192,7 @@ static void service_getallinfo(void) {
             }
             list[pos++] = ']';
             list[pos] = 0;
-            centen_debug_printf("{\"cmd\":\"relaylist\",\"info\":%s}\r\n", list);
+            centen_debug_printf("{\"cmd\":\"rlist\",\"info\":%s}\r\n", list);
             centen_debug_printf("[ALLINFO] 发现 %u 个中继，已发列表(含信号)等待小程序选择\r\n",
                                 (unsigned)gFoundCount);
         }
@@ -1329,11 +1329,11 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     frame[size] = 0;
     /* 整帧就是 "callname"：不做 "<1..9>|<dev>|..." 解析，
      * 重新随机 2~5s 后回发 "name|<device>"。 */
-    if (strcmp(frame, "callname") == 0) {
+    if (strcmp(frame, "find") == 0) {
         gCallnamePending = 1;
         gCallnameDue = millis() + 2000UL + (esp_random() % 3001UL);
         /* 前缀用 [RXDBG] 而非 [LORA RX]，避免被 sketch 误当真实帧缓存转发。 */
-        centen_debug_printf("[RXDBG] callname -> reply in %lus\r\n",
+        centen_debug_printf("[RXDBG] find -> reply in %lus\r\n",
                             (unsigned long)((gCallnameDue - millis()) / 1000UL));
         return;
     }
@@ -1360,7 +1360,7 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
         return;
     }
     /* "<本机名>|onebyone"：被点名，开始把缓存帧逐条转发出去。 */
-    if (strstr(frame, "|onebyone") != NULL) {
+    if (strstr(frame, "|pull") != NULL) {
         char *bar = strchr(frame, '|');
         if (bar && (size_t)(bar - frame) == strlen(gName) &&
             strncmp(frame, gName, strlen(gName)) == 0) {
@@ -1501,7 +1501,7 @@ static void send_time_sync_to_dtu(void) {
 
 static void send_readinfo(void) {
     char s[96];
-    snprintf(s, sizeof(s), "%d|%s|INFO|0T|%luHZ|%udbm|V1.4|%lu|",
+    snprintf(s, sizeof(s), "%d|%s|INFO|0T|%luHZ|%udbm|V1.5|%lu|",
              CENTEN_MSG_READINFO, gName, (unsigned long)(gFreqHz / 1000000UL),
              (unsigned int)gPower, (unsigned long)gSendCount);
     send_frame_to_dtu(s);
@@ -1558,7 +1558,7 @@ static void service_ping_watchdog(void) {
 static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
     const char *c = cmd->cmd;
     char *v = cmd->value;
-    if (strcmp(c, "bindDeviceId") == 0) {
+    if (strcmp(c, "bind") == 0) {
         const char *status = "invalid";
         if (!device_name_valid(v)) {
             status = "invalid";
@@ -1574,12 +1574,12 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
         send_frame_to_dtu(ack);
         return;
     }
-    if (strcmp(c, "relayreboot") == 0) {
-        centen_debug_printf("[CMD] reboot\r\n");
+    if (strcmp(c, "reset") == 0) {
+        centen_debug_printf("[CMD] boot\r\n");
         save_reboot_reason(CENTEN_RST_REASON_RELAY);
         delay(500);
         esp_restart();
-    } else if (strcmp(c, "MAPCT") == 0) {
+    } else if (strcmp(c, "cent") == 0) {
         double la = 0, lo = 0;
         if (center_parse(v, &la, &lo)) {
             int32_t laI = (int32_t)(la * 100000.0 + (la >= 0 ? 0.5 : -0.5));
@@ -1595,7 +1595,7 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
             centen_debug_printf("[CMD] center bad\r\n");
         }
         send_center();
-    } else if (strcmp(c, "A") == 0) {
+    } else if (strcmp(c, "cfg") == 0) {
         if (config_valid(v) && config_windows_valid(v)) {
             strncpy(gConfig, v, sizeof(gConfig) - 1); gConfig[sizeof(gConfig) - 1] = 0;
             centen_save_settings();
@@ -1604,23 +1604,23 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
         } else {
             centen_debug_printf("[CMD] badwin %s\r\n", v);
         }
-    } else if (strcmp(c, "gpstm") == 0) {
+    } else if (strcmp(c, "gwin") == 0) {
         if (parse_uint(v, 0, 120, &gGpstmMin)) {
             if (!gGpstmMin) gGpstmMin = 30;
             gGpstmActive = 1; gGpstmTick = millis();
         }
-    } else if (strcmp(c, "lorasw") == 0) {
+    } else if (strcmp(c, "rfsw") == 0) {
         uint32_t on = 0;
         if (parse_uint(v, 0, 1, &on)) {
             if (on && !in_lora_window()) {
-                centen_debug_printf("[CMD] lorasw no\r\n");
+                centen_debug_printf("[CMD] rfsw no\r\n");
             } else {
                 gLoraSw = (uint8_t)on;
                 if (on) centenRadioWake(); else centenRadioSleep();
                 centen_debug_printf("[CMD] rf %s\r\n", on ? "on" : "off");
             }
         }
-    } else if (strcmp(c, "txpower") == 0) {
+    } else if (strcmp(c, "pwr") == 0) {
         uint32_t p = 0;
         if (parse_uint(v, 1, max_tx_power(), &p)) {
             gPower = (uint8_t)p;
@@ -1628,22 +1628,22 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
             centen_save_settings();
             centen_debug_printf("[CMD] txp %u\r\n", (unsigned int)p);
         }
-    } else if (strcmp(c, "lorahz") == 0) {
+    } else if (strcmp(c, "freq") == 0) {
         uint32_t mhz = 0;
         if (parse_uint(v, 400, 960, &mhz)) {
             gFreqHz = mhz * 1000000UL;
             centen_save_settings();
-            centen_debug_printf("[CMD] lorahz %luMHz, reboot\r\n", (unsigned long)mhz);
+            centen_debug_printf("[CMD] freq %luMHz, boot\r\n", (unsigned long)mhz);
             save_reboot_reason(CENTEN_RST_REASON_RELAY);
             Serial.flush();
             delay(300);
             esp_restart();
         } else {
-            centen_debug_printf("[CMD] lorahz bad %s (400-960MHz)\r\n", v);
+            centen_debug_printf("[CMD] freq bad %s (400-960MHz)\r\n", v);
         }
-    } else if (strcmp(c, "readinfo") == 0) {
+    } else if (strcmp(c, "info") == 0) {
         send_readinfo();
-    } else if (strcmp(c, "getallinfo") == 0) {
+    } else if (strcmp(c, "scan") == 0) {
         /* 发 callname 点名，开 7s 窗口收集其它中继回发的 name|<dev>。
          * 回包延迟 2~5s，窗口 7s 留出 LoRa 空中时间+抖动余量，确保收齐。
          * 实际发送在 service_callname() 里等 radio 空闲后进行。 */
@@ -1651,8 +1651,8 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
         gGetAllInfoUntil = millis() + 7000UL;
         gCallnameSendPending = 1;
         gFoundCount = 0;   /* 清空上一轮发现的中继名 */
-        centen_debug_printf("[CMD] getallinfo -> callname, rx window 7s\r\n");
-    } else if (strcmp(c, "onebyone") == 0) {
+        centen_debug_printf("[CMD] scan -> find, rx window 7s\r\n");
+    } else if (strcmp(c, "pull") == 0) {
         /* 小程序在多个中继名中选择后下发：value=选中的中继名。
          * 校验该名字确实在最近一次发现列表里，再借用 callname 槽发点名帧。 */
         uint8_t found = 0;
@@ -1662,21 +1662,21 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
             }
         }
         if (!found) {
-            centen_debug_printf("[CMD] onebyone bad name: %s\r\n", v);
+            centen_debug_printf("[CMD] pull bad name: %s\r\n", v);
         } else {
             strncpy(gCallnameSendText, v, sizeof(gCallnameSendText) - 10);
             size_t n = strlen(gCallnameSendText);
-            strcpy(gCallnameSendText + n, "|onebyone");
+            strcpy(gCallnameSendText + n, "|pull");
             gCallnameSendPending = 2;
-            centen_debug_printf("[CMD] onebyone -> %s\r\n", gCallnameSendText);
+            centen_debug_printf("[CMD] pull -> %s\r\n", gCallnameSendText);
         }
-    } else if (strcmp(c, "debug") == 0) {
+    } else if (strcmp(c, "dbg") == 0) {
         uint32_t d = 0;
         if (parse_uint(v, 0, 2, &d)) {
             if (d == 2) soft_reset_dtu(CENTEN_RST_REASON_DTU_CMD);
-            else centen_debug_printf("[CMD] debug %lu\r\n", (unsigned long)d);
+            else centen_debug_printf("[CMD] dbg %lu\r\n", (unsigned long)d);
         }
-    } else if (strcmp(c, "realyname") == 0) {
+    } else if (strcmp(c, "ren") == 0) {
         /* value: "<targetDevId>=<newName>". If the target is the relay's own
          * name, rename ourselves (gName) instead of queueing a useless
          * downlink addressed to ourselves. */
@@ -1695,7 +1695,7 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
                     strncpy(gName, newName, sizeof(gName) - 1);
                     gName[sizeof(gName) - 1] = 0;
                     centen_save_settings();
-                    centen_debug_printf("[CMD] relay renamed -> %s, reboot\r\n", gName);
+                    centen_debug_printf("[CMD] relay renamed -> %s, boot\r\n", gName);
                     /* BLE advertised name is fixed at init(); restart so it
                      * comes back up advertising the new device name. */
                     Serial.flush();
@@ -1703,12 +1703,12 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
                     esp_restart();
                 }
             } else {
-                bool cached = cache_pending(target, "realyname", newName, cmd->timeMin);
+                bool cached = cache_pending(target, "ren", newName, cmd->timeMin);
                 if (cached && from_ble)
-                    schedule_relay_cmd_forward(target, "realyname", newName, cmd->timeMin);
+                    schedule_relay_cmd_forward(target, "ren", newName, cmd->timeMin);
             }
         } else {
-            centen_debug_printf("[CMD] realyname bad\r\n");
+            centen_debug_printf("[CMD] ren bad\r\n");
         }
     } else {
         centen_debug_printf("[CMD] ? %s\r\n", c);
@@ -1750,7 +1750,7 @@ static void process_command_frame(char *buf, bool from_ble) {
     centen_debug_printf("[DBG CMD] %s\r\n", buf);
     if (strcmp(cmd.deviceId, gName) != 0 &&
         !(gBleAlias[0] && strcmp(cmd.deviceId, gBleAlias) == 0) &&
-        strcmp(cmd.cmd, "bindDeviceId") != 0) {
+        strcmp(cmd.cmd, "bind") != 0) {
         bool cached = cache_pending(cmd.deviceId, cmd.cmd, cmd.value, cmd.timeMin);
         if (cached && from_ble) {
             schedule_relay_cmd_forward(cmd.deviceId, cmd.cmd, cmd.value, cmd.timeMin);

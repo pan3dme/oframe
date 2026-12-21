@@ -28,14 +28,14 @@
       <view class="cmd-mask" bindtap="closeCmdModal"></view>
       <view class="cmd-dialog">
         <view class="cmd-close" bindtap="closeCmdModal">✕</view>
-        <view class="cmd-title">{{cmdMode === 'synctime' ? '同步时间' : '发送指令'}}</view>
+        <view class="cmd-title">{{cmdMode === 'sync' ? '同步时间' : '发送指令'}}</view>
 
         <!-- 目标设备：固定为当前蓝牙连接设备，无需选择 -->
         <view class="cmd-label">目标设备</view>
         <view class="cmd-picker">{{connectedDeviceName || '未连接设备'}}</view>
 
         <!-- 指令输入（同步时间模式隐藏） -->
-        <block wx:if="{{cmdMode !== 'synctime'}}">
+        <block wx:if="{{cmdMode !== 'sync'}}">
           <view class="cmd-label">指令内容</view>
           <textarea class="cmd-input" value="{{cmdText}}" placeholder="输入指令..." bindinput="onCmdInput" auto-height maxlength="-1" />
           <!-- 快捷指令 -->

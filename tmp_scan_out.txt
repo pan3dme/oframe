@@ -1,0 +1,1177 @@
+﻿
+### relaylist (15)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:60: // （页面实例重建后 _relaySeqSeen 会归零，若不对齐，历史 relaylist 会再次触发弹框）
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:127: // getallinfo 发现中继(1个或多个)：中继经蓝牙发来 relaylist(含信号强度)，弹列表让用户选一个转发 ONEBYONE
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:400: } else if (obj.cmd === 'relaylist') {
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:441: // relaylist 响应：getallinfo 发现中继名(含信号强度)，交给页面弹列表让用户选择 ONEBYONE 目标。
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:444: console.log('[蓝牙] 收到 relaylist 响应:', relayListRaw)
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:453: console.warn('[蓝牙] relaylist info 解析失败:', e)
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:464: console.log('[蓝牙] relaylist 中继名:', state.relayList.map(x => x.name).join(', '))
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1179: * ble_serial_sink 识别 relaylist 后强推，绕过 syncing 门控。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1195: centen_debug_printf("{\"cmd\":\"relaylist\",\"info\":%s}\r\n", list);
+d:\oframesrc\arduino\esp32_centen_433\esp32_centen_433.ino:169: /* relaylist JSON 行（getallinfo 发现多个中继名）：无视 syncing 门控强推，
+d:\oframesrc\arduino\esp32_centen_433\esp32_centen_433.ino:171: if (gBleConnected && strncmp(text, "{\"cmd\":\"relaylist\"", 18) == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1179: * ble_serial_sink 识别 relaylist 后强推，绕过 syncing 门控。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1195: centen_debug_printf("{\"cmd\":\"relaylist\",\"info\":%s}\r\n", list);
+d:\oframesrc\arduino\esp32_centen_915\esp32_centen_915.ino:169: /* relaylist JSON 行（getallinfo 发现多个中继名）：无视 syncing 门控强推，
+d:\oframesrc\arduino\esp32_centen_915\esp32_centen_915.ino:171: if (gBleConnected && strncmp(text, "{\"cmd\":\"relaylist\"", 18) == 0) {
+
+### getDeviceList (32)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:153: function getDeviceList(callback, forceRefresh) {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:197: getDeviceList(callback, true)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:1344: getDeviceList,
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:90: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:342: dataCache.getDeviceList((cacheData) => {
+d:\oframesrc\cowsheepwechat\pages\cloud-records\cloud-records.js:39: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\detail\detail.js:87: dataCache.getDeviceList((cachedData) => {
+d:\oframesrc\cowsheepwechat\pages\device\device.js:140: dataCache.getDeviceList((data) => { deviceData = data; merge() }, forceRefresh)
+d:\oframesrc\cowsheepwechat\pages\device\device.js:209: // deviceData 可能为 null（网络失败且无本地缓存兜底时 getDeviceList 回传 null），此处做空值保护
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:186: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:878: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:1381: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:82: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\features\features.js:103: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\index\index.js:331: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\index\index.js:655: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1316: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\livestock\livestock.js:58: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.js:117: dataCache.getDeviceList((cached) => {
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.js:869: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.js:956: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\map\map.js:349: dataCache.getDeviceList((devData) => {
+d:\oframesrc\cowsheepwechat\pages\map\map.js:1259: dataCache.getDeviceList((d) => { devData = d; finish() })
+d:\oframesrc\cowsheepwechat\pages\places\detail\detail.js:113: dataCache.getDeviceList((cached) => {
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:61: dataCache.getDeviceList((deviceData) => {
+d:\oframesrc\cowsheepwechat\pages\settings\settings.js:175: dataCache.getDeviceList((d) => { devData = d; finish() })
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:374: // tip 弹框 / getDeviceList 响应 / 调试日志等一律静音。
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:397: } else if (obj.cmd === 'getDeviceList') {
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:418: // getDeviceList 响应：更新指令弹窗的设备下拉列表
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:420: console.log('[蓝牙] 收到 getDeviceList 响应:', deviceListRaw)
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:429: console.warn('[蓝牙] getDeviceList info 解析失败:', e)
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:743: dataCache.getDeviceList((cacheData) => {
+
+### tip (79)
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:3: multipleSlots: true // 在组件定义时的选项中启用多slot支持
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.wxml:72: <view class="tip-panel">
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.wxml:73: <text class="tip-text">时间跨度：{{summary.firstTime}} → {{summary.lastTime}}（{{summary.spanText}}）</text>
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.wxml:74: <text class="tip-text tip-text-sub">橙色圆圈 = 电量回升≥15%（疑似换电/重新上电）</text>
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.wxml:75: <text class="tip-text tip-text-sub">下图紫虚线 = TIME与设备时间偏差（按最大偏差开方压缩，偏差越大波峰越高）；偏差超过上报周期一半的点已剔除</text>
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.wxss:154: .tip-panel {
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.wxss:164: .tip-text {
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.wxss:169: .tip-text-sub {
+d:\oframesrc\cowsheepwechat\pages\cloud-records\cloud-records.wxml:52: <view class="load-more-tip" wx:if="{{!tabLoaded}}">⏳ 加载中...</view>
+d:\oframesrc\cowsheepwechat\pages\cloud-records\cloud-records.wxml:54: <view class="empty-tip" wx:elif="{{filteredRecords.length === 0}}">暂无记录</view>
+d:\oframesrc\cowsheepwechat\pages\cloud-records\cloud-records.wxml:56: <view class="load-more-tip" wx:elif="{{loadingMore}}">加载中...</view>
+d:\oframesrc\cowsheepwechat\pages\cloud-records\cloud-records.wxml:57: <view class="load-more-tip" wx:elif="{{!hasMore && filteredRecords.length > 0}}">— 没有更多了 —</view>
+d:\oframesrc\cowsheepwechat\pages\cloud-records\cloud-records.wxss:242: .empty-tip {
+d:\oframesrc\cowsheepwechat\pages\cloud-records\cloud-records.wxss:251: .load-more-tip {
+d:\oframesrc\cowsheepwechat\pages\device\device.wxml:46: <view class="empty-tip">{{activeCategory === 'relay' ? '暂无中继设备' : (activeCategory === 'offline' ? '暂无离线设备' : (activeCategory === 'device' ? (deviceOnlineOnly ? '暂无在线设备' : '暂无设备') : '暂无设备数据'))}}</view>
+d:\oframesrc\cowsheepwechat\pages\device\device.wxss:539: .empty-tip {
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.wxml:130: <view class="load-more-tip" wx:if="{{isLoadingMore}}">加载中...</view>
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.wxml:131: <view class="load-more-tip" wx:elif="{{!hasMore && recordList.length > 0}}">— 没有更多了 —</view>
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.wxml:133: <view class="empty-tip" wx:elif="{{recordServerError}}">⚠️ {{recordServerError}}</view>
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.wxml:134: <view class="empty-tip" wx:else>{{recordType === 1 ? '暂无定位记录' : recordType === 2 ? '暂无对时记录' : '暂无轨迹记录'}}</view>
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.wxml:139: <view class="empty-tip" wx:else>加载中...</view>
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.wxss:397: .empty-tip {
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.wxss:638: .load-more-tip {
+d:\oframesrc\cowsheepwechat\pages\index\index.test.js:130: it('should convert multiple bytes to space-separated hex', () => {
+d:\oframesrc\cowsheepwechat\pages\index\index.wxml:19: <view class="empty-tip" wx:if="{{loading && !deviceInfo}}">加载中...</view>
+d:\oframesrc\cowsheepwechat\pages\livestock\livestock.wxml:28: <view class="empty-tip">暂无牛羊数据</view>
+d:\oframesrc\cowsheepwechat\pages\livestock\livestock.wxss:410: .empty-tip {
+d:\oframesrc\cowsheepwechat\pages\login\login.wxml:30: <view class="login-tip">勾选后，下次打开小程序免密进入首页</view>
+d:\oframesrc\cowsheepwechat\pages\login\login.wxss:94: .login-tip {
+d:\oframesrc\cowsheepwechat\pages\map\map.js:1030: const tipY = textH + dotH - 2
+d:\oframesrc\cowsheepwechat\pages\map\map.js:1035: ctx.quadraticCurveTo(cx + headR * 0.4, headCy + headR + 2, cx, tipY)
+d:\oframesrc\cowsheepwechat\pages\map\map.js:1056: success: (fileRes) => cb(fileRes.tempFilePath, W, H, tipY / H),
+d:\oframesrc\cowsheepwechat\pages\places\picker\picker.js:441: const tipY = textH + dotH - 2
+d:\oframesrc\cowsheepwechat\pages\places\picker\picker.js:446: ctx.quadraticCurveTo(cx + headR * 0.4, headCy + headR + 2, cx, tipY)
+d:\oframesrc\cowsheepwechat\pages\places\picker\picker.js:467: success: (fileRes) => cb(fileRes.tempFilePath, W, H, tipY / H),
+d:\oframesrc\cowsheepwechat\pages\places\places.wxml:17: <view wx:if="{{loading}}" class="loading-tip">
+d:\oframesrc\cowsheepwechat\pages\places\places.wxml:22: <view wx:elif="{{placeList.length === 0}}" class="empty-tip">
+d:\oframesrc\cowsheepwechat\pages\places\places.wxss:41: .loading-tip,
+d:\oframesrc\cowsheepwechat\pages\places\places.wxss:42: .empty-tip {
+d:\oframesrc\cowsheepwechat\pages\road\road.wxml:19: <view wx:if="{{loading}}" class="loading-tip">
+d:\oframesrc\cowsheepwechat\pages\road\road.wxml:24: <view wx:elif="{{roadList.length === 0}}" class="empty-tip">
+d:\oframesrc\cowsheepwechat\pages\road\road.wxss:44: .loading-tip,
+d:\oframesrc\cowsheepwechat\pages\road\road.wxss:45: .empty-tip {
+d:\oframesrc\cowsheepwechat\pages\road-optimize\road-optimize.wxml:32: <view wx:if="{{loading}}" class="loading-tip">
+d:\oframesrc\cowsheepwechat\pages\road-optimize\road-optimize.wxss:111: .loading-tip {
+d:\oframesrc\cowsheepwechat\pages\trackmap\trackmap.js:807: // 红点尖端对准坐标点（与地图中心 anchorY 一致 = tipY/H）
+d:\oframesrc\cowsheepwechat\pages\trackmap\trackmap.js:922: const tipY = textH + dotH - 2
+d:\oframesrc\cowsheepwechat\pages\trackmap\trackmap.js:927: ctx.quadraticCurveTo(cx + headR * 0.4, headCy + headR + 2, cx, tipY)
+d:\oframesrc\cowsheepwechat\pages\trackmap\trackmap.js:948: success: (fileRes) => cb(fileRes.tempFilePath, W, H, tipY / H),
+d:\oframesrc\cowsheepwechat\scripts\make-tab-icons.js:113: const tip = sdPolygon(x, y, [[12, 21.5], [5.9, 10.8], [18.1, 10.8]]);
+d:\oframesrc\cowsheepwechat\scripts\make-tab-icons.js:115: return sub(min(head, tip), hole);
+d:\oframesrc\cowsheepwechat\utils\aliyun-mqtt.js:96: let multiplier = 1
+d:\oframesrc\cowsheepwechat\utils\aliyun-mqtt.js:101: remainingLength += (encodedByte & 127) * multiplier
+d:\oframesrc\cowsheepwechat\utils\aliyun-mqtt.js:102: multiplier *= 128
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:374: // tip 弹框 / getDeviceList 响应 / 调试日志等一律静音。
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:386: let tipInfo = ''
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:394: if (obj.cmd === 'tip') {
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:396: tipInfo = obj.info || ''
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:406: // tip 消息：弹框提示，不缓存
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:408: console.log('[蓝牙] ⚠️ 收到tip消息，弹框提示，不缓存')
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:411: content: tipInfo,
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\system_stm32f1xx.c:9: *      - SystemInit(): Setups the system clock (System clock source, PLL Multiplier
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\system_stm32f1xx.c:105: This value must be a multiple of 0x200. */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\system_stm32f1xx.c:107: This value must be a multiple of 0x200. */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\system_stm32f1xx.c:110: This value must be a multiple of 0x200. */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\system_stm32f1xx.c:112: This value must be a multiple of 0x200. */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\system_stm32f1xx.c:210: *             or HSI_VALUE(*) multiplied by the PLL factors.
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\system_stm32f1xx.c:251: /* Get PLL clock source and multiplication factor ----------------------*/
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\system_stm32f1xx.c:289: { /* PLL multiplication factor = PLL input clock * 6.5 */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\system_stm32f1xx.c:313: /* Get PREDIV2 division factor and PLL2 multiplication factor */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\system_stm32f1xx.c:9: *      - SystemInit(): Setups the system clock (System clock source, PLL Multiplier
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\system_stm32f1xx.c:104: This value must be a multiple of 0x200. */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\system_stm32f1xx.c:106: This value must be a multiple of 0x200. */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\system_stm32f1xx.c:109: This value must be a multiple of 0x200. */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\system_stm32f1xx.c:111: This value must be a multiple of 0x200. */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\system_stm32f1xx.c:208: *             or HSI_VALUE(*) multiplied by the PLL factors.
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\system_stm32f1xx.c:249: /* Get PLL clock source and multiplication factor ----------------------*/
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\system_stm32f1xx.c:287: { /* PLL multiplication factor = PLL input clock * 6.5 */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\system_stm32f1xx.c:311: /* Get PREDIV2 division factor and PLL2 multiplication factor */
+
+### callname (31)
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_relay.c:117: if (!strcmp(text, "callname")) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:121: /* 收到整帧 "callname" 后，延迟 5~10s 回发 "name|<device>"。
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:126: /* 蓝牙 getallinfo：发 callname 后开 10s 窗口，收集其它中继回发的 name|<dev>。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:129: static uint8_t gCallnameSendPending = 0;   /* 1=发callname 2=发gCallnameSendText，radio空闲时由service发 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:975: /* 统一在 radio 空闲时发出 callname / name|<device>（系统自动补 NUL+CRC）。
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:976: * getallinfo 触发的 callname 优先；其次才是收到 callname 后的延迟应答。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:977: static void service_callname(void) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:984: else send_lora_now("callname");
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1330: /* 整帧就是 "callname"：不做 "<1..9>|<dev>|..." 解析，
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1332: if (strcmp(frame, "callname") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1336: centen_debug_printf("[RXDBG] callname -> reply in %lus\r\n",
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1664: /* 发 callname 点名，开 7s 窗口收集其它中继回发的 name|<dev>。
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1666: * 实际发送在 service_callname() 里等 radio 空闲后进行。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1671: centen_debug_printf("[CMD] getallinfo -> callname, rx window 7s\r\n");
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1674: * 校验该名字确实在最近一次发现列表里，再借用 callname 槽发点名帧。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1968: service_callname();
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:121: /* 收到整帧 "callname" 后，延迟 5~10s 回发 "name|<device>"。
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:126: /* 蓝牙 getallinfo：发 callname 后开 10s 窗口，收集其它中继回发的 name|<dev>。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:129: static uint8_t gCallnameSendPending = 0;   /* 1=发callname 2=发gCallnameSendText，radio空闲时由service发 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:975: /* 统一在 radio 空闲时发出 callname / name|<device>（系统自动补 NUL+CRC）。
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:976: * getallinfo 触发的 callname 优先；其次才是收到 callname 后的延迟应答。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:977: static void service_callname(void) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:984: else send_lora_now("callname");
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1330: /* 整帧就是 "callname"：不做 "<1..9>|<dev>|..." 解析，
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1332: if (strcmp(frame, "callname") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1336: centen_debug_printf("[RXDBG] callname -> reply in %lus\r\n",
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1647: /* 发 callname 点名，开 7s 窗口收集其它中继回发的 name|<dev>。
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1649: * 实际发送在 service_callname() 里等 radio 空闲后进行。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1654: centen_debug_printf("[CMD] getallinfo -> callname, rx window 7s\r\n");
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1657: * 校验该名字确实在最近一次发现列表里，再借用 callname 槽发点名帧。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1951: service_callname();
+
+### onebyone (48)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:266: //   1=定位(蓝) 2=对时(橙) 3=转发(绿，onebyone 缓存帧转发) 5=跟踪(紫) 6=设置(灰蓝) 其它(含8)=原样显示数字(灰)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:789: // 选中某个中继名：下发 onebyone 指令让当前中继转发该中继的缓存数据
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:798: const sendText = JSON.stringify({ cmd: 'onebyone', value: name, deviceId, time: 0 })
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_relay.c:128: if (n && !strncmp(text, name, n) && !strcmp(text + n, "|onebyone")) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:130: static char gCallnameSendText[40] = "";    /* 待发的 "<name>|onebyone" 点名帧 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:133: * 收到小程序下发的 onebyone 指令后才点名。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:140: /* ===== onebyone 缓存转发：分片发送 + 接收重组（类型 3）=====
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:186: bool centen_onebyone_tx_active(void) { return gOneByOneActive != 0; }
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:983: if (kind == 2) send_lora_now(gCallnameSendText); /* "<name>|onebyone" 点名帧 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1046: static void service_onebyone(void) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1170: * 由用户选择目标后再下发 onebyone 指令点名。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1362: /* "<本机名>|onebyone"：被点名，开始把缓存帧逐条转发出去。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1363: if (strstr(frame, "|onebyone") != NULL) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1672: } else if (strcmp(c, "onebyone") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1682: centen_debug_printf("[CMD] onebyone bad name: %s\r\n", v);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1686: strcpy(gCallnameSendText + n, "|onebyone");
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1688: centen_debug_printf("[CMD] onebyone -> %s\r\n", gCallnameSendText);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1971: service_onebyone();
+d:\oframesrc\arduino\esp32_centen_433\centen_core.h:91: /* onebyone 逐条转发：core 负责状态机与发送，sketch 提供缓存帧访问。
+d:\oframesrc\arduino\esp32_centen_433\centen_core.h:102: /* onebyone 发送期间为 true，radio.cpp 据此在 TX 完成后不立即恢复接收。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.h:103: bool centen_onebyone_tx_active(void);
+d:\oframesrc\arduino\esp32_centen_433\centen_radio.cpp:25: /* onebyone 逐条转发期间不发完就回接收，等全部发完由 core 统一 centenRadioWake()。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_radio.cpp:26: if (centen_lora_enabled() && !centen_onebyone_tx_active()) Radio.Rx(0);
+d:\oframesrc\arduino\esp32_centen_433\centen_radio.cpp:32: if (centen_lora_enabled() && !centen_onebyone_tx_active()) Radio.Rx(0);
+d:\oframesrc\arduino\esp32_centen_433\esp32_centen_433.ino:135: /* onebyone 取帧：弹出最旧一条缓存，提取 LoRa 帧本体
+d:\oframesrc\arduino\esp32_centen_433\esp32_centen_433.ino:389: centen_set_cache_sink(cache_pop_frame, cache_clear_all);  /* onebyone 逐条转发用 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:130: static char gCallnameSendText[40] = "";    /* 待发的 "<name>|onebyone" 点名帧 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:133: * 收到小程序下发的 onebyone 指令后才点名。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:140: /* ===== onebyone 缓存转发：分片发送 + 接收重组（类型 3）=====
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:186: bool centen_onebyone_tx_active(void) { return gOneByOneActive != 0; }
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:983: if (kind == 2) send_lora_now(gCallnameSendText); /* "<name>|onebyone" 点名帧 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1046: static void service_onebyone(void) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1170: * 由用户选择目标后再下发 onebyone 指令点名。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1362: /* "<本机名>|onebyone"：被点名，开始把缓存帧逐条转发出去。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1363: if (strstr(frame, "|onebyone") != NULL) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1655: } else if (strcmp(c, "onebyone") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1665: centen_debug_printf("[CMD] onebyone bad name: %s\r\n", v);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1669: strcpy(gCallnameSendText + n, "|onebyone");
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1671: centen_debug_printf("[CMD] onebyone -> %s\r\n", gCallnameSendText);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1954: service_onebyone();
+d:\oframesrc\arduino\esp32_centen_915\centen_core.h:91: /* onebyone 逐条转发：core 负责状态机与发送，sketch 提供缓存帧访问。
+d:\oframesrc\arduino\esp32_centen_915\centen_core.h:102: /* onebyone 发送期间为 true，radio.cpp 据此在 TX 完成后不立即恢复接收。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.h:103: bool centen_onebyone_tx_active(void);
+d:\oframesrc\arduino\esp32_centen_915\centen_radio.cpp:25: /* onebyone 逐条转发期间不发完就回接收，等全部发完由 core 统一 centenRadioWake()。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_radio.cpp:26: if (centen_lora_enabled() && !centen_onebyone_tx_active()) Radio.Rx(0);
+d:\oframesrc\arduino\esp32_centen_915\centen_radio.cpp:32: if (centen_lora_enabled() && !centen_onebyone_tx_active()) Radio.Rx(0);
+d:\oframesrc\arduino\esp32_centen_915\esp32_centen_915.ino:135: /* onebyone 取帧：弹出最旧一条缓存，提取 LoRa 帧本体
+d:\oframesrc\arduino\esp32_centen_915\esp32_centen_915.ino:389: centen_set_cache_sink(cache_pop_frame, cache_clear_all);  /* onebyone 逐条转发用 */
+
+### synctime (7)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:641: this._openCmdModalWithPreset('', 'synctime')
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:752: if (this.data.cmdMode === 'synctime') {
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:753: cmdText = JSON.stringify({ cmd: 'synctime', time: getApp().formatTime() })
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxml:31: <view class="cmd-title">{{cmdMode === 'synctime' ? '同步时间' : '发送指令'}}</view>
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxml:38: <block wx:if="{{cmdMode !== 'synctime'}}">
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxml:53: <view class="cmd-synctime-hint" wx:else>
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxss:247: .cmd-synctime-hint {
+
+### bindDeviceId (19)
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:51: bindDeviceId: '',
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:1023: bindDeviceId: info.deviceId,
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:1040: const deviceId = this.data.bindDeviceId
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.wxml:148: <view class="modal-label">绑定设备：{{bindDeviceId}}</view>
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:125: if (obj && obj.cmd === 'bindDeviceId' && obj.value === oldDevice.deviceId) {
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:196: cmdText: JSON.stringify({ cmd: 'bindDeviceId', value: device ? device.deviceId : '', time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:112: static char deviceName[16] = "v0-100"; /* default; bindDeviceId renames+persists */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:317: static int device_name_valid(const char *name); /* bindDeviceId value check */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:386: /* bindDeviceId value check: 1..15 chars, alnum plus '-' and '_'. */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2011: /* bindDeviceId renames THIS relay. Self-executed regardless of the
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2014: if (strcmp(cmd, "bindDeviceId") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2664: /* Device name: default v0-100. A bound name (bindDeviceId command) is
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2669: loadNameFromFlash();   /* override default if a bindDeviceId was saved */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1561: if (strcmp(c, "bindDeviceId") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1770: strcmp(cmd.cmd, "bindDeviceId") != 0) {
+d:\oframesrc\arduino\esp32_centen_433\esp32_centen_433.ino:281: /* 命令回包（readinfo/config/MAPCT/bindDeviceId 等）：不受 syncing 门控。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1561: if (strcmp(c, "bindDeviceId") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1753: strcmp(cmd.cmd, "bindDeviceId") != 0) {
+d:\oframesrc\arduino\esp32_centen_915\esp32_centen_915.ino:281: /* 命令回包（readinfo/config/MAPCT/bindDeviceId 等）：不受 syncing 门控。 */
+
+### getallinfo (35)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:35: // 中继名选择弹层（getallinfo 发现多个中继时由中继经蓝牙发来列表）
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:127: // getallinfo 发现中继(1个或多个)：中继经蓝牙发来 relaylist(含信号强度)，弹列表让用户选一个转发 ONEBYONE
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:679: // 快捷填充：获取数据 getallinfo（点名收集其它中继 name 信息，固件开 10s 接收窗口）
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:681: this.setData({ cmdText: JSON.stringify({ cmd: 'getallinfo', value: 0, time: 0 }), cmdQuickSelected: 32 })
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:785: // ===== 中继名选择弹层（getallinfo → 选一个 → ONEBYONE 转发）=====
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxml:128: <!-- 中继名选择弹层：getallinfo 发现中继(1个或多个)时，选一个让中继转发 ONEBYONE -->
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1185: console.log('[getallinfo] 请求 deviceId=' + deviceId)
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1191: // getallinfo：返回该设备最新的全部 type=8 帧（INFO参数/ICCID/IMSI等，最多6条）
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1192: action: 'getallinfo',
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1197: console.log('[getallinfo] statusCode=' + res.statusCode + ' 返回:', res.data)
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1198: console.log('[getallinfo] 返回JSON:', JSON.stringify(res.data))
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1286: console.error('[getallinfo] 面板渲染异常:', err)
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1295: console.error('[getallinfo] 请求失败:', JSON.stringify(err))
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:41: relayList: [],             // getallinfo 发现的中继名列表（供选择 ONEBYONE 目标）
+d:\oframesrc\cowsheepwechat\utils\ble-manager.js:441: // relaylist 响应：getallinfo 发现中继名(含信号强度)，交给页面弹列表让用户选择 ONEBYONE 目标。
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:126: /* 蓝牙 getallinfo：发 callname 后开 10s 窗口，收集其它中继回发的 name|<dev>。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:131: /* getallinfo 窗口内收集到的其它中继名（去重）及其信号强度。
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:976: * getallinfo 触发的 callname 优先；其次才是收到 callname 后的延迟应答。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1168: /* getallinfo 收集窗口到点自动关闭：
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1171: static void service_getallinfo(void) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1340: /* getallinfo 窗口内收到其它中继回发的 "name|<设备名>"：原样上报给小程序。
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1663: } else if (strcmp(c, "getallinfo") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1671: centen_debug_printf("[CMD] getallinfo -> callname, rx window 7s\r\n");
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1970: service_getallinfo();
+d:\oframesrc\arduino\esp32_centen_433\esp32_centen_433.ino:169: /* relaylist JSON 行（getallinfo 发现多个中继名）：无视 syncing 门控强推，
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:126: /* 蓝牙 getallinfo：发 callname 后开 10s 窗口，收集其它中继回发的 name|<dev>。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:131: /* getallinfo 窗口内收集到的其它中继名（去重）及其信号强度。
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:976: * getallinfo 触发的 callname 优先；其次才是收到 callname 后的延迟应答。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1168: /* getallinfo 收集窗口到点自动关闭：
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1171: static void service_getallinfo(void) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1340: /* getallinfo 窗口内收到其它中继回发的 "name|<设备名>"：原样上报给小程序。
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1646: } else if (strcmp(c, "getallinfo") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1654: centen_debug_printf("[CMD] getallinfo -> callname, rx window 7s\r\n");
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1953: service_getallinfo();
+d:\oframesrc\arduino\esp32_centen_915\esp32_centen_915.ino:169: /* relaylist JSON 行（getallinfo 发现多个中继名）：无视 syncing 门控强推，
+
+### devicecount (13)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:349: cmdText: JSON.stringify({ cmd: 'devicecount', value: '15', time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:250: * devicecount 指令下发并持久化??Flash??*/
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:387: static void loadDeviceCountFromFlash(void);  /* 子设备总台??默认30, devicecount 指令可改) */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:527: * @brief  ??Flash 加载子设备总台数（devicecount 指令持久化的值）
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1899: *         总台??deviceCount 默认 30，可??devicecount 指令下发??~60，持久化??
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2952: /* devicecount: 9|v0-0|devicecount|30  ?? 设置分时隙上报的子设备总台??
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2957: else if (strcmp(fields[2], "devicecount") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2970: snprintf(comAckCmd, sizeof(comAckCmd), "devicecount");
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2975: printf("[CMD] devicecount 越界(%d)，范围1~60\r\n", cnt);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:14: *   - 下发指令: realyname / upgps / sendmode / debug / devicecount / readinfo /
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1995: else if (strcmp(fields[2], "devicecount") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2003: snprintf(comAckCmd, sizeof(comAckCmd), "devicecount");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2008: Serial.printf("[CMD] devicecount 越界(%d)，1~60\r\n", cnt);
+
+### extendtime (26)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:46: '10 续搜时长 extendtime',
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:52: extendtimeValue: 0, // 延长搜星时间：下一次点击将发送的 value（0→1→…→10→0 循环，单位分钟）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:293: const val = this.data.extendtimeValue
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:295: cmdText: JSON.stringify({ cmd: 'extendtime', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:297: extendtimeValue: val >= 10 ? 0 : val + 1
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:63: <button class="quick-btn {{quickSelected === 29 ? 'quick-active' : ''}}" bindtap="onQuickExtendTime">⏱️ 延长搜星({{extendtimeValue}}分)</button>
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1612: } else if (strcmp(c, "extendtime") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1626: centen_debug_printf("[CMD] extendtime +%lu -> %lu min\r\n",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:176: * 10=extendtime in minutes, requested separately;
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:942: sendComAckMessage("extendtime", minutes);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3097: /* 9|device|extendtime|minutes, optional trailing delimiter. */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3098: else if (strcmp(fields[2], "extendtime") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3103: printf("[CMD] extendtime: expected 0..%u minutes\r\n", GPS_EXT_MAX_MIN);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3114: printf("[CMD] extendtime=%lu min\r\n", (unsigned long)minutes);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3116: snprintf(comAckCmd, sizeof(comAckCmd), "extendtime");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:15: *     rxstat / txpower / MAPCT / A / relayreboot / searchtime / extendtime / lorahz
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:16: *   - readinfo 1~10 全部子项（DRIFT/RSSI/MAPCT/UID/SRCH/txrx/errstat/INFO/config/extendtime）
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:497: uint32_t extra = prefs.getUInt("extendtime", GPS_EXT_DEFAULT_MIN);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:876: sendComAckMessage("extendtime", minutes);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2116: /* 9|device|extendtime|minutes, optional trailing delimiter. */
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2117: else if (strcmp(fields[2], "extendtime") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2122: Serial.printf("[CMD] extendtime: expected 0..%u minutes\r\n", GPS_EXT_MAX_MIN);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2125: if (minutes != gpsExtendMin && !saveUInt("extendtime", minutes)) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2126: Serial.printf("[CMD] extendtime save failed\r\n");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2136: Serial.printf("[CMD] extendtime=%lu min\r\n", (unsigned long)minutes);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2138: snprintf(comAckCmd, sizeof(comAckCmd), "extendtime");
+
+### relayreboot (15)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:685: this.setData({ cmdText: JSON.stringify({ cmd: 'relayreboot', value: 1, time: 0 }), cmdQuickSelected: 18 })
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:53: relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:251: const val = this.data.relayrebootValue
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:253: cmdText: JSON.stringify({ cmd: 'relayreboot', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:255: relayrebootValue: val === 0 ? 1 : 0
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:58: <button class="quick-btn {{quickSelected === 22 ? 'quick-active' : ''}}" bindtap="onQuickRelayReboot">🔁 设备重启({{relayrebootValue}})</button>
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:189: this.setData({ cmdText: JSON.stringify({ cmd: 'relayreboot', value: 1, time: Number(this.data.cmdTime) || 0 }), quickSelected: 18 })
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2048: if (strcmp(cmd, "relayreboot") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2235: *   {"cmd":"relayreboot","value":1,"time":0}
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1577: if (strcmp(c, "relayreboot") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1577: if (strcmp(c, "relayreboot") == 0) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3085: /* relayreboot: 9|v0-0|relayreboot|  ?? 远程重启设备
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3090: else if (strcmp(fields[2], "relayreboot") == 0) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:15: *     rxstat / txpower / MAPCT / A / relayreboot / searchtime / extendtime / lorahz
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2107: else if (strcmp(fields[2], "relayreboot") == 0) {
+
+### setfreq (1)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:646: this._openCmdModalWithPreset(JSON.stringify({ cmd: 'setfreq', value: 5 }), 'custom')
+
+### settxlen (18)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:56: settxlenIndex: 0,  // 单帧字节上限：下一次点击将发送的档位索引（24/32/40/44/48 循环）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:57: settxlenValues: [24, 32, 40, 44, 48], // 常用空口上限档位，覆盖 24~48 范围
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:271: // 单帧字节上限 settxlen：每点一次发当前档位，再翻到下一档（24→32→40→44→48→24）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:274: const vals = this.data.settxlenValues
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:275: const idx = this.data.settxlenIndex % vals.length
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:277: cmdText: JSON.stringify({ cmd: 'settxlen', value: vals[idx], time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:279: settxlenIndex: idx + 1
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:70: <button class="quick-btn {{quickSelected === 30 ? 'quick-active' : ''}}" bindtap="onQuickSetTxLen">📏 字节上限({{settxlenValues[settxlenIndex % settxlenValues.length]}})</button>
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:228: static uint8_t  loraTxMax = LORA_TX_MAX; /* 运行时单帧空口上限，默认56；settxlen 指令可设24~48 */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3142: /* settxlen: 9|dev|settxlen|N - 单帧空口上限 N 字节，钳制到 24~48。
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3144: else if (strcmp(fields[2], "settxlen") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3150: printf("[CMD] settxlen=%u B\r\n", (unsigned)loraTxMax);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3152: snprintf(comAckCmd, sizeof(comAckCmd), "settxlen");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:124: static uint8_t  loraTxMax = LORA_TX_MAX;  /* 运行时单帧空口上限，默认56；settxlen 指令可设24~48 */
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2161: /* settxlen: 9|dev|settxlen|N - 单帧空口上限 N 字节，钳制到 24~48。
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2163: else if (strcmp(fields[2], "settxlen") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2169: Serial.printf("[CMD] settxlen=%u B\r\n", (unsigned)loraTxMax);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2171: snprintf(comAckCmd, sizeof(comAckCmd), "settxlen");
+
+### searchtime (18)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:51: searchtimeValue: 1, // 搜星时间：下一次点击将发送的 value（1→2→…→10，到顶回1）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:284: const val = this.data.searchtimeValue
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:286: cmdText: JSON.stringify({ cmd: 'searchtime', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:288: searchtimeValue: val >= 10 ? 1 : val + 1
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:62: <button class="quick-btn {{quickSelected === 23 ? 'quick-active' : ''}}" bindtap="onQuickSearchTime">🔍 搜星时间({{searchtimeValue}})</button>
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:114: #define GPS_SEARCH_MIN_MIN  1           /* searchtime cmd: min (minutes) */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:115: #define GPS_SEARCH_MAX_MIN  10          /* searchtime cmd: max (minutes) */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:173: * 7=configured max GPS search time (SRCH, searchtime cmd);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:214: static uint32_t gpsSearchMaxMs = GPS_SEARCH_DEFAULT_MIN * 60000UL; /* GPS search max ms; searchtime cmd 1~10 min, flash-saved */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1068: /* configured max GPS search time (searchtime cmd, 1~10 min) */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3122: /* searchtime: 9|dev|searchtime|N - GPS search max N minutes (1~10),
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3124: else if (strcmp(fields[2], "searchtime") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3133: snprintf(comAckCmd, sizeof(comAckCmd), "searchtime");
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3138: printf("[CMD] searchtime 越界(%d)，范围1~10分钟\r\n", newMin);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:15: *     rxstat / txpower / MAPCT / A / relayreboot / searchtime / extendtime / lorahz
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2144: else if (strcmp(fields[2], "searchtime") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2152: snprintf(comAckCmd, sizeof(comAckCmd), "searchtime");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2157: Serial.printf("[CMD] searchtime 越界(%d)，1~10\r\n", newMin);
+
+### txpower (17)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:677: this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: 0 }), cmdQuickSelected: 16 })
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:260: this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:169: this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:226: /* txpower persistence: 16-byte record at +320 inside the config page
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2040: * txpower 不再排除：云端对子节点的 txpower 同样缓存转发，
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2157: } else if (strcmp(cmd, "txpower") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2158: /* txpower: 走到这里必是本机（子设备目标已在 Step 3 缓存）—�?
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1640: } else if (strcmp(c, "txpower") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1623: } else if (strcmp(c, "txpower") == 0) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2987: /* txpower: 9|v3-3|txpower|15  ?? 动态修改发射功??
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3003: else if (strcmp(fields[2], "txpower") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3008: printf("[CMD] txpower 越界(%d)，范围10~20\r\n", newPwr);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3015: snprintf(comAckCmd, sizeof(comAckCmd), "txpower");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:15: *     rxstat / txpower / MAPCT / A / relayreboot / searchtime / extendtime / lorahz
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2028: else if (strcmp(fields[2], "txpower") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2032: Serial.printf("[CMD] txpower 越界(%d)，10~20\r\n", newPwr);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2039: snprintf(comAckCmd, sizeof(comAckCmd), "txpower");
+
+### upgps (72)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:501: // 同一 deviceId 有多条记录时不再"后写覆盖"（返回顺序不稳定会导致 upgps value 来回跳），
+d:\oframesrc\cowsheepwechat\config\data-cache.js:783: // ==================== 上报GPS(upgps)取值：按目标设备工作周期/大周期 ====================
+d:\oframesrc\cowsheepwechat\config\data-cache.js:819: * 当前应生效的 GPS 上报间隔（分钟），供 {"cmd":"upgps","value":X} 使用
+d:\oframesrc\cowsheepwechat\config\data-cache.js:845: * 取指定设备当前应使用的 upgps value（分钟）；无配置返回 0
+d:\oframesrc\cowsheepwechat\config\data-cache.js:853: console.log('[upgps] 设备 ' + deviceId + ' 上报间隔(缓存): ' + v + ' 分钟, 配置=' + cached.lorastr)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:862: console.log('[upgps] 设备 ' + deviceId + ' 上报间隔: ' + v + ' 分钟(工作周期/大周期判定), 配置=' + ((cfg && cfg.lorastr) || '无'))
+d:\oframesrc\cowsheepwechat\config\data-cache.js:868: * 生成 upgps 指令文本：优先用调用方内存中已解析的配置 lorastr（免网络），
+d:\oframesrc\cowsheepwechat\config\data-cache.js:876: if (callback) callback(JSON.stringify({ cmd: 'upgps', value: 0 }))
+d:\oframesrc\cowsheepwechat\config\data-cache.js:881: console.log('[upgps] 设备 ' + deviceId + ' 上报间隔(内存配置): ' + localVal + ' 分钟')
+d:\oframesrc\cowsheepwechat\config\data-cache.js:882: if (callback) callback(JSON.stringify({ cmd: 'upgps', value: localVal }))
+d:\oframesrc\cowsheepwechat\config\data-cache.js:886: if (callback) callback(JSON.stringify({ cmd: 'upgps', value: v || 0 }))
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:1212: // 否则才发送 upgps DTU 指令让设备立即上报一次。
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:1234: // 2) 缓存中无该设备/记录已过期 → 发送 upgps DTU 指令（保持原行为）
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:1284: // 走原 upgps DTU 指令流程（缓存没有/已过期时调用）
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:1301: // upgps value = 目标设备当前应生效的上报间隔（工作周期用上报周期，大周期用主周期），取不到配置保持 0
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:32: upgpsIndex: 0,     // 上报GPS循环取值索引（0→1→10→59→0 循环）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:198: const idx = this.data.upgpsIndex % CYCLE.length
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:201: cmdText: JSON.stringify({ cmd: 'upgps', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:203: upgpsIndex: idx + 1
+d:\oframesrc\cowsheepwechat\pages\index\index.js:592: // upgps value = 目标设备当前应生效的上报间隔（工作周期用上报周期，大周期用主周期），取不到配置保持 0
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.js:727: // 左上角按钮：请求设备上报最新位置（先找信号最好的中继 → 发送 upgps 指令）
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.js:859: // ==================== 刷新位置（左上角"上报"按钮触发，向DTU下发 upgps） ====================
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.js:867: // upgps value = 目标设备当前应生效的上报间隔（工作周期用上报周期，大周期用主周期），取不到配置保持 0
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.js:997: // 实际执行DTU发送：向中继的DTU下发给目标设备的 upgps 指令
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.js:1036: // 定位刷新双中继发送：同一条 upgps 指令经信号最好的至多 2 台中继各发送一条
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.wxml:20: <!-- 左上角：请求设备上报最新位置（向DTU发送 upgps 指令） -->
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.wxml:21: <view class="upgps-btn" bindtap="onRefreshUpgpsTap">
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.wxml:22: <text class="upgps-icon">📡</text>
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.wxml:23: <text class="upgps-label">上报</text>
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.wxss:55: /* 左上角：请求设备上报定位（向DTU发送 upgps 指令，样式与右下功能按钮一致） */
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.wxss:56: .upgps-btn {
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.wxss:72: .upgps-btn:active {
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.wxss:76: .upgps-icon {
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.wxss:82: .upgps-label {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:87: /* LoRa 接收后延时下发时间（ms）：指令�?upgps �?1000，对时帧�?1500 */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:268: /* gpstm 中继指令状态：收到 gpstm 后在有效期内下发 upgps 指令 */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:558: len = centen_command_frame(txData, sizeof(txData), loraJobs[selected].deviceId, "upgps", "0");
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:115: uint8_t kind;   /* 0=timesync, 1=pending cmd, 2=gpstm upgps */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:957: snprintf(out, sizeof(out), "%d|%s|upgps|0", CENTEN_MSG_COM, j->dev);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:115: uint8_t kind;   /* 0=timesync, 1=pending cmd, 2=gpstm upgps */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:957: snprintf(out, sizeof(out), "%d|%s|upgps|0", CENTEN_MSG_COM, j->dev);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:9: （固定发对时帧；GPS 坐标由 upgps 指令单独触发上报）
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:148: static uint16_t gpsContTotalMin = 0;   /* upgps 指令带的分钟数参数：
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:183: static uint8_t  gpsWaitReport = 0;     /* 收到 upgps 指令=1，处理完自动清零 */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:196: /* gpsNeedRetry removed: a failed upgps search reports once and is DONE - no automatic re-search at later slots (each retry cycle burned ~4-8min of GPS power when no satellites were visible). */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:272: #define GPS_WAIT_MIN_MS     5000   /* upgps 最短搜星时间 = 5 秒
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:286: #define GPS_CONT_MAX_MIN      60   /* upgps 分钟数参数上??= 60 分钟 */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:350: * 收到 upgps 后临时置 1，处理完自动恢复原值；
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1207: * @brief  搜星 + 上报坐标（upgps 指令 ??失败自动重试 共用同一套流程）
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1382: *         —??这样"upgps 1 分钟 + 10 秒搜到星"只上??1 次，不会在剩??50 秒里连报 5 ??
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1414: /* ??1 轮无条件执行：收??upgps 指令就是要立刻搜星上??*/
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1439: /* upgps 跟踪不受工作时段/GPS 时段约束：云端主动指令，
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1765: *         2) 类型 5（gpsWaitReport，upgps 指令触发）：**不受时间约束** —??
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1782: return 0;                        /* 类型5：upgps 不受约束，现场搜 */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2582: * @brief  阻塞等待"新鲜的有效定??（用??upgps 指令??
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2607: * 预搜、upgps、连续跟踪的等待都由 gpsWaitForFix 统计，续搜由
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2867: /* upgps: 9|v0-0|upgps|N  ?? 等待有效定位后上??GPS 坐标
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2877: else if (strcmp(fields[2], "upgps") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2889: printf("[CMD] upgps: 分钟越界，钳到%d\r\n",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2897: printf("[CMD] upgps: 连续%d分钟，每轮>=%us\r\n",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2900: printf("[CMD] upgps: 单次(0，常规%lus)\r\n",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2903: /* debug=1：收到即回 8|dev|upgps|N|计数|，不必等搜完星的类型5 */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2905: snprintf(comAckCmd, sizeof(comAckCmd), "upgps");
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3469: /* An upgps|0 received in this window shares the scheduled acquisition. */
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:8: *   帧类型: 1=GPS上报 2=定时对时 4=下发对时 5=upgps上报 6=配置 8=信息/确认 9=指令
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:13: *   - GPS 自动时段上报、提前搜星、连续跟踪（upgps|N）、卫星授时兜底
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:14: *   - 下发指令: realyname / upgps / sendmode / debug / devicecount / readinfo /
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1374: /* 当天累计搜星时间：预搜/upgps/连续跟踪由 gpsWaitForFix 统计，
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1944: else if (strcmp(fields[2], "upgps") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1956: Serial.printf("[CMD] upgps: %d 分钟\r\n", mins);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1959: snprintf(comAckCmd, sizeof(comAckCmd), "upgps");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2315: /* An upgps|0 received in this window shares the scheduled acquisition. */
+
+### realyname (21)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:689: this.setData({ cmdText: JSON.stringify({ cmd: 'realyname', value: 'v0-0=v0-0', time: 0 }), cmdQuickSelected: 25 })
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:204: cmdText: JSON.stringify({ cmd: 'realyname', value: 'v0-0=v0-0', time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2186: } else if (strcmp(cmd, "realyname") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2187: /* realyname 更换设备名字 */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2197: printf("[DTU] realyname bad\r\n");
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1696: } else if (strcmp(c, "realyname") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1723: bool cached = cache_pending(target, "realyname", newName, cmd->timeMin);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1725: schedule_relay_cmd_forward(target, "realyname", newName, cmd->timeMin);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1728: centen_debug_printf("[CMD] realyname bad\r\n");
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1679: } else if (strcmp(c, "realyname") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1706: bool cached = cache_pending(target, "realyname", newName, cmd->timeMin);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1708: schedule_relay_cmd_forward(target, "realyname", newName, cmd->timeMin);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1711: centen_debug_printf("[CMD] realyname bad\r\n");
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2846: /* realyname: 9|v3-10|realyname|v3-11  ?? 本机改名
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2849: if (strcmp(fields[2], "realyname") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2852: printf("[CMD] realyname 名字过长(%d字符)，上限5\r\n",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2860: snprintf(comAckCmd, sizeof(comAckCmd), "realyname");
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:14: *   - 下发指令: realyname / upgps / sendmode / debug / devicecount / readinfo /
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1927: if (strcmp(fields[2], "realyname") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1930: Serial.printf("[CMD] realyname 名字过长(%d)，上限5\r\n", (int)strlen(fields[3]));
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1937: snprintf(comAckCmd, sizeof(comAckCmd), "realyname");
+
+### lorasw (22)
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:183: cmdText: JSON.stringify({ cmd: 'lorasw', value: newVal, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:273: /* lorasw 指令状态：LoRa 射频开�?
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:277: *       所以云端仍可经 4G 下发 lorasw|1 远程唤醒
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:280: *          若要�?lorasw|0 跨重启保持，必须落盘，但那会引入上述风险 */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:285: *       区间内部不强制，这样区间内手�?lorasw|0 关掉后会一直保持关闭，
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:287: * @warning 工作区间优先级高�?lorasw 指令�?
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:288: *          区间外一律休眠，且拒�?lorasw|1 开�?*/
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:678: *         因此云端仍可�?4G 下发 lorasw|1 远程唤醒
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:680: *          否则中继一旦被 lorasw|0 关掉，就再也收不到唤醒指令，只能现场断电
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2122: } else if (strcmp(cmd, "lorasw") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2123: /* lorasw 中继 LoRa 射频开�?
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2128: * 云端可经 4G 下发 lorasw|1 远程唤醒 */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2139: *          lorasw 只能在区间内生效，不能越权把区间外的射频打开 */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2141: printf("[DTU] lorasw no\r\n");
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2803: * 边沿触发而非全程强制：区间内手动 lorasw|0 关掉后会一直保持关闭，
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2805: * 工作区间优先级高�?lorasw 指令：区间外一律休�?*/
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2815: * 窗外或手动 lorasw|0 关射频期间不计时，恢复后从零重算 */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\tests\test_support.c:54: CHECK(centen_parse_command("{\"cominfo\":\"{\\\"cmd\\\":\\\"lorasw\\\",\\\"deviceId\\\":\\\"v3-100\\\",\\\"value\\\":1}\"}", &command));
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1629: } else if (strcmp(c, "lorasw") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1633: centen_debug_printf("[CMD] lorasw no\r\n");
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1612: } else if (strcmp(c, "lorasw") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1616: centen_debug_printf("[CMD] lorasw no\r\n");
+
+### lorahz (21)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:695: cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:266: cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:175: cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:194: static uint32_t currentFreqHz = DEFAULT_FREQ; /* lorahz: saved separately, applied on RF wake */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:232: /* lorahz frequency record: 16 bytes at +336 in the config page. Kept separate
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2172: } else if (strcmp(cmd, "lorahz") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2178: printf("[DTU] lorahz bad %s\r\n", val);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2183: printf("[DTU] lorahz %luMHz reboot\r\n", (unsigned long)mhz);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1648: } else if (strcmp(c, "lorahz") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1653: centen_debug_printf("[CMD] lorahz %luMHz, reboot\r\n", (unsigned long)mhz);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1659: centen_debug_printf("[CMD] lorahz bad %s (400-960MHz)\r\n", v);
+d:\oframesrc\arduino\esp32_centen_433\esp32_centen_433.ino:5: * LoRa:  SX1262, 915MHz default (lorahz cmd: 400-960MHz) / SF11 / BW125 /
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1631: } else if (strcmp(c, "lorahz") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1636: centen_debug_printf("[CMD] lorahz %luMHz, reboot\r\n", (unsigned long)mhz);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1642: centen_debug_printf("[CMD] lorahz bad %s (400-960MHz)\r\n", v);
+d:\oframesrc\arduino\esp32_centen_915\esp32_centen_915.ino:5: * LoRa:  SX1262, 915MHz default (lorahz cmd: 400-960MHz) / SF11 / BW125 /
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:15: *     rxstat / txpower / MAPCT / A / relayreboot / searchtime / extendtime / lorahz
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:22: * 硬件（Heltec WiFi LoRa 32 V3 / V4，SX1262 默认915MHz，lorahz 可切 400~960MHz，
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:68: #define DEFAULT_FREQ_HZ     915000000UL   /* lorahz 指令可改，value 单位 MHz */
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2091: else if (strcmp(fields[2], "lorahz") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2095: Serial.printf("[CMD] lorahz 越界(%ld)，400~960 MHz\r\n", mhz);
+
+### MAPCT (27)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:700: // 快捷填充：农场中心 — 从登录信息读取 mapcenter，生成 {"cmd":"MAPCT","value":"lat,lng"}
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:732: cmdText: JSON.stringify({ cmd: 'MAPCT', value, time: 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:39: '3 农场中心 MAPCT',
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:302: // 指令格式：{"cmd":"MAPCT","value":"lat,lng"}，lat/lng 保留 5 位小数（逗号分隔）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:339: cmdText: JSON.stringify({ cmd: 'MAPCT', value, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\settings\settings.js:117: // 小按钮：向所有"工作期间"的中继发送 {"cmd":"MAPCT","value":坐标}
+d:\oframesrc\cowsheepwechat\pages\settings\settings.js:124: const cmdText = JSON.stringify({ cmd: 'MAPCT', value: center })
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:199: * �?centerStr �?加载Flash / MAPCT 设置 两处同步 */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:1740: * @note   加载 Flash 后、MAPCT 设置后调用；解析失败置无�?
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2052: } else if (strcmp(cmd, "MAPCT") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:195: * 蓝牙连接即推送，保证未开同步时 readinfo/config/MAPCT 等回包不被丢弃。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1582: } else if (strcmp(c, "MAPCT") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\esp32_centen_433.ino:281: /* 命令回包（readinfo/config/MAPCT/bindDeviceId 等）：不受 syncing 门控。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:195: * 蓝牙连接即推送，保证未开同步时 readinfo/config/MAPCT 等回包不被丢弃。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1582: } else if (strcmp(c, "MAPCT") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\esp32_centen_915.ino:281: /* 命令回包（readinfo/config/MAPCT/bindDeviceId 等）：不受 syncing 门控。 */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1043: /* 农场中心坐标：未设置过回 "0,0"（与 MAPCT 指令回包逻辑一致） */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1045: snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|%lu|",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1050: snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3023: else if (strcmp(fields[2], "MAPCT") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3045: printf("[CMD] MAPCT: 无效，保留%s: %s\r\n",
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:15: *     rxstat / txpower / MAPCT / A / relayreboot / searchtime / extendtime / lorahz
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:16: *   - readinfo 1~10 全部子项（DRIFT/RSSI/MAPCT/UID/SRCH/txrx/errstat/INFO/config/extendtime）
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:962: snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|%lu|",
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:966: snprintf(tx_msg, sizeof(tx_msg), "%d|%s|MAPCT|%s|",
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2046: else if (strcmp(fields[2], "MAPCT") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2064: Serial.printf("[CMD] MAPCT 无效，保留: %s\r\n",
+
+### gpstm (22)
+d:\oframesrc\cowsheepwechat\pages\map\map.js:1220: const cmdText = JSON.stringify({ cmd: 'gpstm', value: 30 })
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:88: #define LORA_CMD_DELAY_MS      800 // 有缓存指令或 gpstm 有效时，收到上行后延时下发指�?
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:268: /* gpstm 中继指令状态：收到 gpstm 后在有效期内下发 upgps 指令 */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:269: static uint8_t gpstmActive = 0;      // gpstm 中继是否激活（0=未激�? 1=激活）
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:270: static uint32_t gpstmRecvTick = 0;   // 收到 gpstm 时的 HAL_GetTick() �?
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:271: static uint32_t gpstmTimeoutMin = 0; // gpstm 有效时长（分钟），来�?value 字段
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:557: } else if (gpstmActive && now - gpstmRecvTick < gpstmTimeoutMin * 60000u) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:657: (gpstmActive && HAL_GetTick() - gpstmRecvTick < gpstmTimeoutMin * 60000u ? 2u : 0u);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2110: } else if (strcmp(cmd, "gpstm") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2111: /* gpstm 中继指令：仅�?deviceId 匹配本机时激活，记录当前时间和有效时�?*/
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2116: if (!centen_parse_uint(val, 0, 120, &gpstmTimeoutMin)) return;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2117: gpstmActive = 1;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2118: gpstmRecvTick = HAL_GetTick();
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2119: if (gpstmTimeoutMin == 0)
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2120: gpstmTimeoutMin = 30; // 默认 30 分钟
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2121: printf("[DTU] gpstm %lu\r\n", (unsigned long)gpstmTimeoutMin);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:115: uint8_t kind;   /* 0=timesync, 1=pending cmd, 2=gpstm upgps */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1447: /* No pending command, no gpstm window and no valid relay clock:
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1607: } else if (strcmp(c, "gpstm") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:115: uint8_t kind;   /* 0=timesync, 1=pending cmd, 2=gpstm upgps */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1447: /* No pending command, no gpstm window and no valid relay clock:
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1607: } else if (strcmp(c, "gpstm") == 0) {
+
+### action (164)
+d:\oframesrc\cowsheepwechat\app.js:93: // 从服务器登录返回的用户数据中解析 wechatid（除登录外，所有 action 请求的 info 都需携带）
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:215: action: 'getDeviceLogbyId',
+d:\oframesrc\cowsheepwechat\config\data-cache.js:158: data: { action: 'getDeviceTaleAll', info: { limit: 30, wechatid: _getWechatId() } },
+d:\oframesrc\cowsheepwechat\config\data-cache.js:257: data: { action: 'getLivestockList', info: { wechatid: _getWechatId() } },
+d:\oframesrc\cowsheepwechat\config\data-cache.js:319: data: { action: 'getDevicesyncAll', info: { limit: 30, wechatid: _getWechatId() } },
+d:\oframesrc\cowsheepwechat\config\data-cache.js:422: data: { action: 'getDeviceConfigAll', info: { wechatid: _getWechatId() } },
+d:\oframesrc\cowsheepwechat\config\data-cache.js:608: data: { action: 'getDeviceGpsAll', info: { wechatid: _getWechatId() } },
+d:\oframesrc\cowsheepwechat\config\data-cache.js:921: data: { action: 'getroutetableall', info: { wechatid: _getWechatId() } },
+d:\oframesrc\cowsheepwechat\config\data-cache.js:1021: data: { action: 'getplacetableall', info: { wechatid: _getWechatId() } },
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:5: // 拉取方式：action=getDeviceLogbyId，每页 100 条翻页，直到凑够目标电量点数或没有更多数据
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:221: action: 'getDeviceLogbyId',
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxml:7: <view class="action-bar">
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxml:8: <button class="action-btn {{bluetoothConnected ? 'btn-disconnect' : 'btn-connect'}}" bindtap="{{bluetoothConnected ? 'disconnectBluetooth' : 'connectBluetooth'}}">
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxml:11: <button class="action-btn {{bluetoothConnected ? (isSyncing ? 'btn-stop-sync' : 'btn-start-sync') : 'btn-disabled'}}"
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxss:22: .action-bar {
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxss:28: .action-btn {
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxss:39: .action-btn::after { border: none; }
+d:\oframesrc\cowsheepwechat\pages\cloud-records\cloud-records.js:107: action: 'getlastlog',
+d:\oframesrc\cowsheepwechat\pages\detail\detail.js:172: action: 'bindDeviceCow',
+d:\oframesrc\cowsheepwechat\pages\detail\detail.js:216: action: 'getcowsheepvideo',
+d:\oframesrc\cowsheepwechat\pages\detail\detail.js:370: action: 'deletecowsheepvideo',
+d:\oframesrc\cowsheepwechat\pages\detail\detail.js:465: action: 'uploadLivestockPhoto',
+d:\oframesrc\cowsheepwechat\pages\detail\detail.js:584: action: 'updateLivestock',
+d:\oframesrc\cowsheepwechat\pages\detail\detail.js:655: action: 'bindDeviceCow',
+d:\oframesrc\cowsheepwechat\pages\detail\detail.wxml:19: <view class="info-row-actions" wx:if="{{isAdmin}}">
+d:\oframesrc\cowsheepwechat\pages\detail\detail.wxml:20: <view class="detail-action-btn" bindtap="onEditTap">
+d:\oframesrc\cowsheepwechat\pages\detail\detail.wxml:23: <view class="detail-action-btn" bindtap="onConnectTap">
+d:\oframesrc\cowsheepwechat\pages\detail\detail.wxss:169: .info-row-actions {
+d:\oframesrc\cowsheepwechat\pages\detail\detail.wxss:174: .detail-action-btn {
+d:\oframesrc\cowsheepwechat\pages\detail\detail.wxss:183: .detail-action-btn:active {
+d:\oframesrc\cowsheepwechat\pages\device\device.js:750: action: 'addDevice',
+d:\oframesrc\cowsheepwechat\pages\device\device.wxss:114: .action-btn {
+d:\oframesrc\cowsheepwechat\pages\device\device.wxss:125: .action-btn:active {
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:289: action: 'getDeviceLogbyId',
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:433: action: 'getDeviceConfigById',
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:574: action: 'getDeviceLogbyId',
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:982: action: 'updateDevice',
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:1060: action: 'bindDeviceCow',
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:1182: action: 'insertlog',
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:1313: action: 'getDeviceBestRssibyId',
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.js:1416: action: 'com',
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.wxml:74: <view class="header-actions" wx:if="{{isAdmin}}">
+d:\oframesrc\cowsheepwechat\pages\device-detail\device-detail.wxss:294: .header-actions {
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:50: readInfoSheetShow: false, // 获取信息选择弹层（12项，actionSheet 上限6项故自定义）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:646: action: 'com',
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:714: action: 'com',
+d:\oframesrc\cowsheepwechat\pages\features\features.js:189: action: 'insertlog',
+d:\oframesrc\cowsheepwechat\pages\index\index.js:264: action: 'getDeviceLogbyId',
+d:\oframesrc\cowsheepwechat\pages\index\index.js:495: action: 'getDeviceLogbyId',
+d:\oframesrc\cowsheepwechat\pages\index\index.js:602: action: 'getDeviceBestRssibyId',
+d:\oframesrc\cowsheepwechat\pages\index\index.js:687: action: 'com',
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1055: action: 'insertlog',
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1192: action: 'getallinfo',
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1420: action: 'updateDevice',
+d:\oframesrc\cowsheepwechat\pages\index\index.test.js:245: it('should send POST request with action="getrow" and info.id=4', () => {
+d:\oframesrc\cowsheepwechat\pages\index\index.test.js:253: expect(callArgs.data.action).toBe('getrow');
+d:\oframesrc\cowsheepwechat\pages\index\index.test.js:325: it('should send POST request with action="insert"', () => {
+d:\oframesrc\cowsheepwechat\pages\index\index.test.js:329: expect(callArgs.data.action).toBe('insert');
+d:\oframesrc\cowsheepwechat\pages\index\index.test.js:377: it('should have action="" when no special handler exists', () => {
+d:\oframesrc\cowsheepwechat\pages\index\index.test.js:381: expect(callArgs.data.action).toBe('');
+d:\oframesrc\cowsheepwechat\pages\index\index.test.js:394: it('should still send POST request with default action=""', () => {
+d:\oframesrc\cowsheepwechat\pages\index\index.test.js:398: expect(callArgs.data.action).toBe('');
+d:\oframesrc\cowsheepwechat\pages\index\index.wxml:68: <view class="header-actions">
+d:\oframesrc\cowsheepwechat\pages\livestock\livestock.js:189: action: 'addLivestock',
+d:\oframesrc\cowsheepwechat\pages\livestock\livestock.wxss:61: .action-btn {
+d:\oframesrc\cowsheepwechat\pages\livestock\livestock.wxss:72: .action-btn:active {
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.js:891: action: 'getDeviceBestRssibyId',
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.js:1009: action: 'com',
+d:\oframesrc\cowsheepwechat\pages\location-map\location-map.js:1067: action: 'com',
+d:\oframesrc\cowsheepwechat\pages\login\login.js:104: // 服务器根据 data.action === 'login' 判断登录请求
+d:\oframesrc\cowsheepwechat\pages\login\login.js:111: data: { action: 'login', info: { username, password, code } },
+d:\oframesrc\cowsheepwechat\pages\map\map.js:1315: action: 'com',
+d:\oframesrc\cowsheepwechat\pages\places\places.js:133: action: 'addPlace',
+d:\oframesrc\cowsheepwechat\pages\places\places.js:193: action: 'updatePlace',
+d:\oframesrc\cowsheepwechat\pages\places\places.js:236: action: 'deletePlace',
+d:\oframesrc\cowsheepwechat\pages\places\places.wxml:43: <view class="place-actions" wx:if="{{isAdmin}}">
+d:\oframesrc\cowsheepwechat\pages\places\places.wxml:44: <view class="place-action-btn place-action-map" catchtap="onItemEdit" data-placeid="{{item.placeId}}">编辑</view>
+d:\oframesrc\cowsheepwechat\pages\places\places.wxml:45: <view class="place-action-btn place-action-delete" catchtap="onItemDelete" data-placeid="{{item.placeId}}">删除</view>
+d:\oframesrc\cowsheepwechat\pages\places\places.wxss:141: .place-actions {
+d:\oframesrc\cowsheepwechat\pages\places\places.wxss:146: .place-action-btn {
+
+### debug (288)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:54: debugValue: 0,     // debug：下一次点击将发送的 value（0↔1 切换）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:362: // debug：调试指令，每点一次 value 在 0↔1 间切换（按钮显示下一次将发送的值）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:364: const val = this.data.debugValue
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:366: cmdText: JSON.stringify({ cmd: 'debug', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:368: debugValue: val === 0 ? 1 : 0
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:69: <button class="quick-btn {{quickSelected === 27 ? 'quick-active' : ''}}" bindtap="onQuickDebug">🐞 debug({{debugValue}})</button>
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:36: debugValue: 0,
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:356: const newVal = this.data.debugValue === 0 ? 1 : 0
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:358: cmdText: JSON.stringify({ cmd: 'debug', value: newVal, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:360: debugValue: newVal
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2077: } else if (strcmp(cmd, "debug") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2078: /* debug: value=2 时复�?DTU 模块（远程手动触发异常恢复） */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2079: uint32_t debugVal;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2080: if (!centen_parse_uint(val, 0, 2, &debugVal)) return;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2081: if (debugVal == 2) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2084: printf("[DTU] dbg=%d\r\n", debugVal);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2087: /* action|restdtu: 远程手动重启 DTU（与 debug|2 同一硬件复位动作） */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2671: centen_debug_set_cmd_handler(processDebugCommandFrame); /* Pi USB-TTL commands */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2711: service_debug_uart_input();  /* 打印 USB 串口(USART1)收到的数据 */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2997: debug_uart_receive_start(&huart1);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:3022: *              拉低 100ms 脉冲复位 DTU 模块（debug|2 指令/注网失败恢复�?
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:11: /* USART1 debug port: RX bytes are queued in ISR, printed from the main loop.
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:14: static uint8_t  debugReceiveByte;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:15: static volatile uint8_t  debugRxRing[DEBUG_RX_RING_SIZE];
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:16: static volatile uint16_t debugRxHead, debugRxTail;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:17: static volatile uint32_t debugRxDropped;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:18: static uint8_t  debugLine[DEBUG_RX_RING_SIZE + 1u];
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:19: static uint16_t debugLineLen;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:20: static uint32_t debugFlushTick;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:21: static uint8_t  debugLastCr;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:23: /* USART1 command framing: JSON frames from the Pi are longer than a debug line,
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:25: static CentenFramer debugFrame;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:26: static void (*debugCmdHandler)(char *) = 0;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:28: void centen_debug_set_cmd_handler(void (*handler)(char *frame))
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:30: debugCmdHandler = handler;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:31: memset(&debugFrame, 0, sizeof(debugFrame));
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:39: void debug_uart_receive_start(UART_HandleTypeDef *uart)
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:41: if (HAL_UART_Receive_IT(uart, &debugReceiveByte, 1) != HAL_OK)
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:42: debugRxDropped++;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:48: uint16_t next = (uint16_t)((debugRxHead + 1u) % DEBUG_RX_RING_SIZE);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:49: if (next != debugRxTail) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:50: debugRxRing[debugRxHead] = debugReceiveByte;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:51: debugRxHead = next;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:53: debugRxDropped++;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:55: debug_uart_receive_start(uart);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:72: debugRxDropped++;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:73: debug_uart_receive_start(uart);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:77: static void debug_dump_line(void)
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:79: debugLine[debugLineLen] = '\0';
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:80: printf("[DBG RX] %s\r\n", (char *)debugLine);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:81: debugLineLen = 0;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:82: debugLastCr = 0;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:85: void service_debug_uart_input(void)
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:89: while (debugRxTail != debugRxHead) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:90: b = debugRxRing[debugRxTail];
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:91: debugRxTail = (uint16_t)((debugRxTail + 1u) % DEBUG_RX_RING_SIZE);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:95: if (centen_frame_feed(&debugFrame, b) && debugCmdHandler)
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:96: debugCmdHandler(debugFrame.data);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:99: if (debugLastCr && b == '\n') {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:100: debugLastCr = 0;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:103: debugLastCr = (b == '\r');
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:106: debug_dump_line();
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:110: if (debugLineLen >= DEBUG_RX_RING_SIZE)
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:111: debug_dump_line();
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:113: debugLine[debugLineLen++] = (char)b;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:114: debugFlushTick = HAL_GetTick() + 200u;
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:118: if (debugLineLen && (int32_t)(HAL_GetTick() - debugFlushTick) >= 0)
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.c:119: debug_dump_line();
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.h:10: void debug_uart_receive_start(UART_HandleTypeDef *uart);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.h:11: void service_debug_uart_input(void);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\user\centen_uart.h:13: void centen_debug_set_cmd_handler(void (*handler)(char *frame));
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:213: void centen_debug_printf(const char *fmt, ...) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:278: /* BLE app is a local debug link: stop cyclic DTU queries when the
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:620: centen_debug_printf("[DTU] off, skip reset reason=%u\r\n", (unsigned int)reason);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:624: centen_debug_printf("[DTU] RST reason=%u\r\n", (unsigned int)reason);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:666: centen_debug_printf("[CFG] name=%s cfg=%s center=%s p=%u f=%luMHz\r\n",
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:732: centen_debug_printf("[DTU Q TX] %s\r\n", out);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:753: centen_debug_printf("[DTU QUERY] %s\r\n", cmd);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:814: centen_debug_printf("[PND] exp %s\r\n", p->cmd);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:886: centen_debug_printf("[FWD] full, replace %s\r\n", gRelayFwd[slot].dev);
+
+### reboot (51)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:651: this._openCmdModalWithPreset(JSON.stringify({ cmd: 'reboot' }), 'custom')
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:685: this.setData({ cmdText: JSON.stringify({ cmd: 'relayreboot', value: 1, time: 0 }), cmdQuickSelected: 18 })
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:53: relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:251: const val = this.data.relayrebootValue
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:253: cmdText: JSON.stringify({ cmd: 'relayreboot', value: val, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:255: relayrebootValue: val === 0 ? 1 : 0
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:58: <button class="quick-btn {{quickSelected === 22 ? 'quick-active' : ''}}" bindtap="onQuickRelayReboot">🔁 设备重启({{relayrebootValue}})</button>
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:189: this.setData({ cmdText: JSON.stringify({ cmd: 'relayreboot', value: 1, time: Number(this.data.cmdTime) || 0 }), quickSelected: 18 })
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2048: if (strcmp(cmd, "relayreboot") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2049: printf("[DTU] reboot\r\n");
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2173: /* value = frequency in MHz (405-960). Save first, then reboot so
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2183: printf("[DTU] lorahz %luMHz reboot\r\n", (unsigned long)mhz);
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2235: *   {"cmd":"relayreboot","value":1,"time":0}
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2614: /* Unlike a user reboot, this software reset must increment the streak. */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:610: static void save_reboot_reason(uint8_t reason) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:619: if (!CENTEN_DTU_ENABLE) { /* never reboot just because no DTU is present */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:623: save_reboot_reason(reason);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:766: * otherwise put the relay into a ~40s reboot loop. */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1548: if (!CENTEN_DTU_ENABLE) return; /* no DTU -> no PING->reboot watchdog */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1551: * cloud pass-through mode never sends PING and must not be rebooted. */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1577: if (strcmp(c, "relayreboot") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1578: centen_debug_printf("[CMD] reboot\r\n");
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1579: save_reboot_reason(CENTEN_RST_REASON_RELAY);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1653: centen_debug_printf("[CMD] lorahz %luMHz, reboot\r\n", (unsigned long)mhz);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1654: save_reboot_reason(CENTEN_RST_REASON_RELAY);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1715: centen_debug_printf("[CMD] relay renamed -> %s, reboot\r\n", gName);
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1897: * receiver recovers without a reboot. */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.h:38: * (config,get,csq/nettime/iccid/imsi) and the DTU/PING reboot watchdogs.
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:610: static void save_reboot_reason(uint8_t reason) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:619: if (!CENTEN_DTU_ENABLE) { /* never reboot just because no DTU is present */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:623: save_reboot_reason(reason);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:766: * otherwise put the relay into a ~40s reboot loop. */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1548: if (!CENTEN_DTU_ENABLE) return; /* no DTU -> no PING->reboot watchdog */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1551: * cloud pass-through mode never sends PING and must not be rebooted. */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1577: if (strcmp(c, "relayreboot") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1578: centen_debug_printf("[CMD] reboot\r\n");
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1579: save_reboot_reason(CENTEN_RST_REASON_RELAY);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1636: centen_debug_printf("[CMD] lorahz %luMHz, reboot\r\n", (unsigned long)mhz);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1637: save_reboot_reason(CENTEN_RST_REASON_RELAY);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1698: centen_debug_printf("[CMD] relay renamed -> %s, reboot\r\n", gName);
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1880: * receiver recovers without a reboot. */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.h:38: * (config,get,csq/nettime/iccid/imsi) and the DTU/PING reboot watchdogs.
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:402: * field deployments have no serial port, so the cloud must see reboots */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3085: /* relayreboot: 9|v0-0|relayreboot|  ?? 远程重启设备
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3090: else if (strcmp(fields[2], "relayreboot") == 0) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3286: * @note   sent once per reboot, first pending-report slot of the first
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3287: *         window; cloud sees every reboot incl. watchdog/SW resets
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3337: /* reboot report: 8|dev|RST|rst:CAUSE|cnt| (once per boot) */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\reliability.c:168: /* Only repeated faults back off; remote reboot and healthy boots don't. */
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:15: *     rxstat / txpower / MAPCT / A / relayreboot / searchtime / extendtime / lorahz
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2107: else if (strcmp(fields[2], "relayreboot") == 0) {
+
+### rxstat (15)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:357: cmdText: JSON.stringify({ cmd: 'rxstat', value: '0', time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:167: static uint8_t  rxStatBothNeeded = 0; /* rxstat 指令=1：txrx 帧后再补发 errstat 帧 */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:174: * 8=txrx 帧（窗口开启/成功收到计数，rxstat cmd 也用 8 并连带 9）
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:186: * 通过 rxstat / readinfo 8 指令触发 8|dev|RXW|开窗数/收到数|cnt| 上报 */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:189: static uint32_t rxCrcErrCount = 0; /* 窗口内 CRC 错误帧累计（rxstat） */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:190: static uint32_t txFailCount = 0;    /* 带窗上行发送超时/失败累计（rxstat） */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1079: * readinfo 8 只报这一条；rxstat 指令=8+连发标记，报完再补 errstat */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1110: /* rxstat 连发第二条：errstat 帧（延迟 2 秒，与 reportPendingMessages 队列间隔一致） */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2989: /* rxstat: 9|v0-0|rxstat  → 上报 RX 收发统计两条 8 帧（间隔 1 秒）
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2993: else if (strcmp(fields[2], "rxstat") == 0) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2998: printf("[CMD] rxstat: open=%lu ok=%lu crcErr=%lu txFail=%lu\r\n",
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3212: rxCrcErrCount++;       /* 统计：窗口内 CRC 错误帧，供 rxstat 查询 */
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:15: *     rxstat / txpower / MAPCT / A / relayreboot / searchtime / extendtime / lorahz
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2018: else if (strcmp(fields[2], "rxstat") == 0) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2023: Serial.printf("[CMD] rxstat: open=%lu ok=%lu crc=%lu fail=%lu\r\n",
+
+### sendmode (18)
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:31: sendmodeValue: 0,  // 上报模式当前值（0/1 循环切换）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:208: const newVal = this.data.sendmodeValue === 0 ? 1 : 0
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:210: cmdText: JSON.stringify({ cmd: 'sendmode', value: newVal, time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:212: sendmodeValue: newVal
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:55: <button class="quick-btn {{quickSelected === 12 ? 'quick-active' : ''}}" bindtap="onQuickNormalMode">📶 上报模式({{sendmodeValue}})</button>
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:92: static uint8_t sendModeVal  = 0;   /* sendmode 指令值（0~255，Flash 持久化，默认 0） */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2911: /* sendmode: 9|v0-0|sendmode|1  ?? 预留：原??GPS 工作模式控制逻辑已移??
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2914: /* sendmode: 9|v0-0|sendmode|N  → 模式值存 Flash（0~255），掉电保持，
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2916: else if (strcmp(fields[2], "sendmode") == 0 && field_count >= 4) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2926: printf("[CMD] sendmode=%u (saved flash)\r\n", sendModeVal);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2928: snprintf(comAckCmd, sizeof(comAckCmd), "sendmode");
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3564: checkVersionReportFlag();  /* also restores sendmode and debug */
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:14: *   - 下发指令: realyname / upgps / sendmode / debug / devicecount / readinfo /
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:494: sendModeVal    = (uint8_t)prefs.getUInt("sendmode", sendModeVal);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1965: else if (strcmp(fields[2], "sendmode") == 0 && field_count >= 4) {
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1971: saveUInt("sendmode", sendModeVal);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1972: Serial.printf("[CMD] sendmode=%u\r\n", sendModeVal);
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:1974: snprintf(comAckCmd, sizeof(comAckCmd), "sendmode");
+
+### B (2814)
+d:\oframesrc\cowsheepwechat\app.js:5: console.log("✅ 小程序启动成功ABCD！")
+d:\oframesrc\cowsheepwechat\app.js:73: // 从服务器登录返回的用户数据中解析用户 level（权限等级，<=2 才显示底部"功能列表"TAB）
+d:\oframesrc\cowsheepwechat\app.json:27: "tabBar": {
+d:\oframesrc\cowsheepwechat\app.json:61: "navigationBarTextStyle": "black",
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:26: type: Boolean,
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:30: type: Boolean,
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:33: homeButton: {
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:34: type: Boolean,
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:39: type: Boolean,
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:44: type: Boolean,
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:62: const rect = wx.getMenuButtonBoundingClientRect()
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:95: wx.navigateBack({
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.wxml:6: <block wx:if="{{back || homeButton}}">
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.wxml:23: <block wx:if="{{homeButton}}">
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.wxss:53: -webkit-mask: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='24' viewBox='0 0 12 24'%3E  %3Cpath fill-opacity='.9' fill-rule='evenodd' d='M10 19.438L8.955 20.5l-7.666-7.
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.wxss:54: mask: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='24' viewBox='0 0 12 24'%3E  %3Cpath fill-opacity='.9' fill-rule='evenodd' d='M10 19.438L8.955 20.5l-7.666-7.79a1.02 
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.wxss:83: background: transparent url("data:image/svg+xml,%3C%3Fxml version='1.0' encoding='UTF-8'%3F%3E%3Csvg width='80px' height='80px' viewBox='0 0 80 80' version='1.1' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:16: const MIN_VALID_BATTERY = 0.05 // 忽略过低无效读数
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:48: function parseBatteryValue(v) {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:56: function parseBatteryFromLorastr(lorastr) {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:60: return parseBatteryValue(parts[3])
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:66: function extractBatterySamples(data, deviceId) {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:118: let b = lorastrParts.length >= 4 ? parseBatteryValue(lorastrParts[3]) : null
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:120: b = parseBatteryValue(attr.battery != null ? attr.battery : record.battery)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:140: .filter(s => s.b >= MIN_VALID_BATTERY && s.t >= MIN_VALID_SWAP_TIME)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:221: const samples = extractBatterySamples(res.data, deviceId)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:306: function getBatterySummary(deviceId) {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:347: getBatterySummary,
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:349: parseBatteryFromLorastr,
+d:\oframesrc\cowsheepwechat\config\data-cache.js:72: deviceLastBattery: 'cache_device_last_battery',
+d:\oframesrc\cowsheepwechat\config\data-cache.js:150: * @param {function} callback - 回调 (cachedData)，cachedData 为 { recordList, deviceIdOptions, deviceBindMap }
+d:\oframesrc\cowsheepwechat\config\data-cache.js:174: const cachedData = { recordList, deviceIdOptions, deviceBindMap: bindMap }
+d:\oframesrc\cowsheepwechat\config\data-cache.js:562: * 将 getDeviceConfigById 返回的单条配置记录合并进 deviceConfigAll 表（deviceConfigCache.configMap）
+d:\oframesrc\cowsheepwechat\config\data-cache.js:567: * @param {object} record - getDeviceConfigById 返回的单条记录（兼容 attributes/primaryKey/lorastr 三种形态）
+d:\oframesrc\cowsheepwechat\config\data-cache.js:570: function setDeviceConfigById(deviceId, record) {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:692: function getCachedDeviceLastBattery(deviceId) {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:694: const map = _loadFromStorage(_STORAGE_KEYS.deviceLastBattery) || {}
+d:\oframesrc\cowsheepwechat\config\data-cache.js:701: * @param {string|number} battery  - 归一化前的原始电量（直接缓存原始值，显示时再 _formatBatteryPercent）
+d:\oframesrc\cowsheepwechat\config\data-cache.js:704: function setCachedDeviceLastBattery(deviceId, battery) {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:706: const map = _loadFromStorage(_STORAGE_KEYS.deviceLastBattery) || {}
+d:\oframesrc\cowsheepwechat\config\data-cache.js:709: _saveToStorage(_STORAGE_KEYS.deviceLastBattery, map)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:714: * 强制刷新设备GPS数据（地图TAB无感刷新时调用）
+d:\oframesrc\cowsheepwechat\config\data-cache.js:1355: getCachedDeviceLastBattery,
+d:\oframesrc\cowsheepwechat\config\data-cache.js:1356: setCachedDeviceLastBattery,
+d:\oframesrc\cowsheepwechat\config\data-cache.js:1362: setDeviceConfigById,
+d:\oframesrc\cowsheepwechat\config\oss-config.js:6: accessKeySecret: 'CtzUDcrxOygDDJfHwSOIpv1Dmz3kBL',
+d:\oframesrc\cowsheepwechat\config\report-interval.js:58: const hasConfigBetween = type6Times.some(t6 => t6 > a && t6 < b)
+d:\oframesrc\cowsheepwechat\config\report-interval.js:59: if (hasConfigBetween) continue // 中间有设置操作，忽略这对，继续向前找
+d:\oframesrc\cowsheepwechat\custom-tab-bar\index.js:1: // custom-tab-bar/index.js — 自定义 tabBar
+d:\oframesrc\cowsheepwechat\custom-tab-bar\index.js:2: // 目的：底部"设备详情"/"设备"/"地图"TAB 在无感刷新（已在对应页面时单击该 TAB）期间显示"转圈"加载态
+d:\oframesrc\cowsheepwechat\custom-tab-bar\index.js:3: // 说明：原生 tabBar 无法做旋转动画，故改为自定义 tabBar；图标仍复用 images/ 下的原生图标
+d:\oframesrc\cowsheepwechat\custom-tab-bar\index.js:16: // "功能列表"TAB 是否显示（用户 level<=2 才显示，attached 时读取）
+d:\oframesrc\cowsheepwechat\custom-tab-bar\index.js:47: // 组件挂载时按用户 level 决定"功能列表"TAB 是否显示（level<=2 才显示）
+d:\oframesrc\cowsheepwechat\custom-tab-bar\index.js:55: // 读取当前用户 level，更新"功能列表"TAB 可见性（<=2 可见）
+d:\oframesrc\cowsheepwechat\custom-tab-bar\index.js:76: // 底部"设备详情"TAB（首页）：
+d:\oframesrc\cowsheepwechat\custom-tab-bar\index.js:99: // 底部"设备"TAB：只要当前就停留在设备列表页，单击即触发无感刷新（无需双击/再次点击）
+d:\oframesrc\cowsheepwechat\custom-tab-bar\index.js:105: // 底部"地图"TAB：只要当前就停留在地图页，单击即触发无感刷新（地图数据静默重载 + TAB 转圈）
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:42: function parseBatteryValue(v) {
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:291: let b = parts.length >= 4 ? parseBatteryValue(parts[3]) : null
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:292: if (b === null) b = parseBatteryValue(attr.battery != null ? attr.battery : record.battery)
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:490: const padB = 30
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:492: const plotH = H - padT - padB
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:523: ctx.textBaseline = 'middle'
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:583: ctx.textBaseline = 'middle'
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:597: ctx.textBaseline = 'top'
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:667: const padB = 24
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:669: const plotH = H - padT - padB
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:724: ctx.textBaseline = 'middle'
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.js:731: ctx.textBaseline = 'top'
+d:\oframesrc\cowsheepwechat\pages\battery-chart\battery-chart.json:2: "navigationBarTitleText": "电量走势",
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:75: this.connectBluetooth()
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:81: if (!this._onBleUpdateBound) {
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:82: this._onBleUpdateBound = this._onBleUpdate.bind(this)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:84: bleManager.subscribe(this._onBleUpdateBound)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:106: if (this._onBleUpdateBound) bleManager.unsubscribe(this._onBleUpdateBound)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:111: if (this._onBleUpdateBound) bleManager.unsubscribe(this._onBleUpdateBound)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:113: wx.stopBluetoothDevicesDiscovery({ complete: () => {} })
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:115: try { wx.offBluetoothDeviceFound(this._onDeviceFound) } catch (e) { /* ignore */ }
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:120: _onBleUpdate() {
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:127: // getallinfo 发现中继(1个或多个)：中继经蓝牙发来 relaylist(含信号强度)，弹列表让用户选一个转发 ONEBYONE
+
+### A (5311)
+d:\oframesrc\cowsheepwechat\.eslintrc.js:21: App: true,
+d:\oframesrc\cowsheepwechat\.eslintrc.js:24: getApp: true,
+d:\oframesrc\cowsheepwechat\app.js:2: App({
+d:\oframesrc\cowsheepwechat\app.js:5: console.log("✅ 小程序启动成功ABCD！")
+d:\oframesrc\cowsheepwechat\app.js:10: // 使用 require 而非顶部 import：data-cache.js 内部惰性调用 getApp()，需在 App() 注册后执行
+d:\oframesrc\cowsheepwechat\app.js:11: // 显式传入 this.globalData：onLaunch 阶段 getApp() 可能返回 undefined，
+d:\oframesrc\cowsheepwechat\app.js:12: // 若让 data-cache 自行取 App 会把缓存写进临时对象而丢失
+d:\oframesrc\cowsheepwechat\app.js:73: // 从服务器登录返回的用户数据中解析用户 level（权限等级，<=2 才显示底部"功能列表"TAB）
+d:\oframesrc\cowsheepwechat\app.js:82: if (serverData && serverData.data && Array.isArray(serverData.data.attributes)) {
+d:\oframesrc\cowsheepwechat\app.js:102: if (serverData && serverData.data && Array.isArray(serverData.data.attributes)) {
+d:\oframesrc\cowsheepwechat\app.js:126: loginInfo: null,        // 登录用户信息 { username, password, wxNickname, wxAvatar, openid, serverData, loginTime }
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:64: const isAndroid = platform === 'android'
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:66: const { windowWidth, safeArea: { top = 0, bottom = 0 } = {} } = wx.getWindowInfo() || wx.getSystemInfoSync()
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:68: ios: !isAndroid,
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:71: safeAreaTop: isDevtools || isAndroid ? `height: calc(var(--height) + ${top}px); padding-top: ${top}px` : ``
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.wxml:2: <view class="weui-navigation-bar__inner {{ios ? 'ios' : 'android'}}" style="color: {{color}}; background: {{background}}; {{displayStyle}}; {{innerPaddingRight}}; {{safeAreaTop}};">
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.wxss:83: background: transparent url("data:image/svg+xml,%3C%3Fxml version='1.0' encoding='UTF-8'%3F%3E%3Csvg width='80px' height='80px' viewBox='0 0 80 80' version='1.1' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:10: const API_URL = getApp().globalData.api_device_Url
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:12: const SWAP_CACHE_KEY = 'battery_swap_cache_v5'
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:13: const PAGE_SIZE = 100 // 每页拉取记录数
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:14: const MAX_PAGES_FIRST = 15 // 无缓存时首次扫描最多页数（最多1500条）
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:15: const MAX_PAGES_UPDATE = 2 // 已有缓存后只扫描最近几页（最多200条）
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:16: const MIN_VALID_BATTERY = 0.05 // 忽略过低无效读数
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:18: const SWAP_MAX_LEVEL = 0.85   // 电量≥85%视为满电级别（新电池，用于"疑似错过换电"加深扫描判断）
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:19: const SWAP_DROP_DELTA = 0.20  // 最低点比原最高电量低≥20个百分点，证明电池确实用掉一大截，换电判定才有效
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:20: const SWAP_GAP_MS = 24 * 60 * 60 * 1000 // 与缓存换电记录间隔超过24小时
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:22: const MIN_VALID_SWAP_TIME = Date.UTC(2025, 0, 1)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:28: const data = wx.getStorageSync(SWAP_CACHE_KEY)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:33: return { version: 5, devices: {}, updatedAt: 0 }
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:38: cache.updatedAt = Date.now()
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:39: wx.setStorageSync(SWAP_CACHE_KEY, cache)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:68: if (data && data.data && Array.isArray(data.data)) {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:70: } else if (Array.isArray(data)) {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:134: //     且中间出现的最低点比原最高电量低≥SWAP_DROP_DELTA（电池确实用掉一大截），
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:140: .filter(s => s.b >= MIN_VALID_BATTERY && s.t >= MIN_VALID_SWAP_TIME)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:175: (highest.b - lowest.b) >= SWAP_DROP_DELTA) {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:208: function fetchAndAnalyze(deviceId, scanPages, cachedHighest, callback) {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:212: url: API_URL,
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:216: info: { limit: PAGE_SIZE, deviceId: deviceId, offset: page * PAGE_SIZE, wechatid: getApp().getWechatId() },
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:217: time: getApp().formatTime()
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:223: const rawCount = (res.data && res.data.data && Array.isArray(res.data.data))
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:225: : (Array.isArray(res.data) ? res.data.length : 0)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:227: const noMore = rawCount < PAGE_SIZE
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:236: if (page === 0 && cachedHighest && !noMore && scanPages < MAX_PAGES_FIRST) {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:238: if (earliest && earliest.b >= SWAP_MAX_LEVEL && (earliest.t - cachedHighest.t) >= SWAP_GAP_MS) {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:240: scanPages = MAX_PAGES_FIRST
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:277: if (cachedSwap && cachedSwap.time < MIN_VALID_SWAP_TIME) {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:282: const scanPages = cachedSwap ? MAX_PAGES_UPDATE : MAX_PAGES_FIRST
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:288: fetchAndAnalyze(deviceId, scanPages, cachedSwap, (summary, scanned) => {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:339: wx.removeStorageSync(SWAP_CACHE_KEY)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:351: MIN_VALID_SWAP_TIME
+d:\oframesrc\cowsheepwechat\config\data-cache.js:5: // 修复：不在模块顶层调用 getApp()。
+d:\oframesrc\cowsheepwechat\config\data-cache.js:7: // 首次求值模块时 getApp() 仍可能返回 undefined，直接读 app.globalData 会抛
+d:\oframesrc\cowsheepwechat\config\data-cache.js:8: // "Cannot read properties of undefined"。改成惰性取值：首次访问时再调 getApp()。
+d:\oframesrc\cowsheepwechat\config\data-cache.js:10: function _getApp() {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:11: // 只缓存"真实"的 App 实例；一旦拿到就长期复用
+d:\oframesrc\cowsheepwechat\config\data-cache.js:13: const a = getApp()
+d:\oframesrc\cowsheepwechat\config\data-cache.js:18: // 关键修复：App 尚未注册完成时（lib 3.16.1 下 onLaunch 内 getApp() 可能返回 undefined），
+d:\oframesrc\cowsheepwechat\config\data-cache.js:19: // 只返回临时兜底对象、绝不缓存，等 App 注册完成后再次调用即可取到真实 globalData。
+d:\oframesrc\cowsheepwechat\config\data-cache.js:25: return _getApp().globalData
+d:\oframesrc\cowsheepwechat\config\data-cache.js:34: // 服务器 API 地址（与 app.js globalData 保持一致）：作为最终兜底，
+d:\oframesrc\cowsheepwechat\config\data-cache.js:35: // 即使 getApp() 暂时不可用，也不会把请求发到空 URL（避免 request:fail invalid url）
+d:\oframesrc\cowsheepwechat\config\data-cache.js:36: const _DEFAULT_API_URLS = {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:41: // 惰性 API URL 访问
+d:\oframesrc\cowsheepwechat\config\data-cache.js:42: function API_DEVICE_URL()        { return gd().api_device_Url || _DEFAULT_API_URLS.api_device_Url }
+d:\oframesrc\cowsheepwechat\config\data-cache.js:43: function API_COWSHEEP_URL()     { return gd().api_cowsheep_Url || _DEFAULT_API_URLS.api_cowsheep_Url }
+d:\oframesrc\cowsheepwechat\config\data-cache.js:44: function API_ROUTE_PLACE_URL()  { return gd().api_route_place_Url || _DEFAULT_API_URLS.api_route_place_Url }
+d:\oframesrc\cowsheepwechat\config\data-cache.js:45: // 安全读取 wechatid（App 未就绪或没有 getWechatId 时返回空串，绝不抛错）
+d:\oframesrc\cowsheepwechat\config\data-cache.js:48: const a = _getApp()
+d:\oframesrc\cowsheepwechat\config\data-cache.js:64: const _STORAGE_KEYS = {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:156: url: API_DEVICE_URL(),
+d:\oframesrc\cowsheepwechat\config\data-cache.js:158: data: { action: 'getDeviceTaleAll', info: { limit: 30, wechatid: _getWechatId() } },
+d:\oframesrc\cowsheepwechat\config\data-cache.js:172: const deviceIdOptions = Array.from(idSet).sort()
+d:\oframesrc\cowsheepwechat\config\data-cache.js:177: _saveToStorage(_STORAGE_KEYS.deviceCache, cachedData)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:185: gd().deviceCache = _loadFromStorage(_STORAGE_KEYS.deviceCache)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:190: }, callback, forceRefresh, _STORAGE_KEYS.deviceCache)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:203: if (data && data.data && Array.isArray(data.data)) {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:205: } else if (Array.isArray(data)) {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:255: url: API_COWSHEEP_URL(),
+d:\oframesrc\cowsheepwechat\config\data-cache.js:262: if (data && data.data && Array.isArray(data.data)) {
+
+### C (6128)
+d:\oframesrc\cowsheepwechat\.eslintrc.js:23: getCurrentPages: true,
+d:\oframesrc\cowsheepwechat\.eslintrc.js:25: Component: true,
+d:\oframesrc\cowsheepwechat\app.js:5: console.log("✅ 小程序启动成功ABCD！")
+d:\oframesrc\cowsheepwechat\app.js:14: const dataCache = require('./config/data-cache.js')
+d:\oframesrc\cowsheepwechat\app.js:15: dataCache.restoreFromStorage(this.globalData)
+d:\oframesrc\cowsheepwechat\app.js:41: this.globalData.sessionConfirmed = true
+d:\oframesrc\cowsheepwechat\app.js:49: if (res.code) this.globalData.loginCode = res.code
+d:\oframesrc\cowsheepwechat\app.js:57: return !!this.globalData.sessionConfirmed
+d:\oframesrc\cowsheepwechat\app.js:119: deviceCache: null,      // 设备列表缓存
+d:\oframesrc\cowsheepwechat\app.js:120: livestockCache: null,   // 牛羊列表缓存
+d:\oframesrc\cowsheepwechat\app.js:121: roadCache: null,        // 道路列表缓存
+d:\oframesrc\cowsheepwechat\app.js:122: roadCacheTime: null,    // 道路缓存时间戳
+d:\oframesrc\cowsheepwechat\app.js:123: placeCache: null,       // 地名列表缓存
+d:\oframesrc\cowsheepwechat\app.js:124: placeCacheTime: null,   // 地名缓存时间戳
+d:\oframesrc\cowsheepwechat\app.js:128: loginCode: null,        // wx.login 获取的临时凭证 code
+d:\oframesrc\cowsheepwechat\app.js:131: sessionConfirmed: false // 内部标记，与 isLoggedIn 同步使用
+d:\oframesrc\cowsheepwechat\app.json:30: "selectedColor": "#07c160",
+d:\oframesrc\cowsheepwechat\app.json:31: "backgroundColor": "#ffffff",
+d:\oframesrc\cowsheepwechat\app.json:67: "lazyCodeLoading": "requiredComponents",
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:1: Component({
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:9: extClass: {
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:46: observer: '_showChange'
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:62: const rect = wx.getMenuButtonBoundingClientRect()
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.js:79: _showChange(show) {
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.json:4: "usingComponents": {}
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.wxml:1: <view class="weui-navigation-bar {{extClass}}">
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.wxss:53: -webkit-mask: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='24' viewBox='0 0 12 24'%3E  %3Cpath fill-opacity='.9' fill-rule='evenodd' d='M10 19.438L8.955 20.5l-7.666-7.
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.wxss:54: mask: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='24' viewBox='0 0 12 24'%3E  %3Cpath fill-opacity='.9' fill-rule='evenodd' d='M10 19.438L8.955 20.5l-7.666-7.79a1.02 
+d:\oframesrc\cowsheepwechat\components\navigation-bar\navigation-bar.wxss:83: background: transparent url("data:image/svg+xml,%3C%3Fxml version='1.0' encoding='UTF-8'%3F%3E%3Csvg width='80px' height='80px' viewBox='0 0 80 80' version='1.1' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:12: const SWAP_CACHE_KEY = 'battery_swap_cache_v5'
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:22: const MIN_VALID_SWAP_TIME = Date.UTC(2025, 0, 1)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:26: function getSwapCache() {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:28: const data = wx.getStorageSync(SWAP_CACHE_KEY)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:36: function saveSwapCache(cache) {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:39: wx.setStorageSync(SWAP_CACHE_KEY, cache)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:223: const rawCount = (res.data && res.data.data && Array.isArray(res.data.data))
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:227: const noMore = rawCount < PAGE_SIZE
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:228: console.log('[换电分析] 第' + page + '页返回' + rawCount +
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:272: const cache = getSwapCache()
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:290: saveSwapCache(cache)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:308: const cache = getSwapCache()
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:337: function clearSwapCache() {
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:339: wx.removeStorageSync(SWAP_CACHE_KEY)
+d:\oframesrc\cowsheepwechat\config\battery-swap.js:348: clearSwapCache,
+d:\oframesrc\cowsheepwechat\config\data-cache.js:3: const timeWindowCodec = require('../utils/time-window-codec.js')
+d:\oframesrc\cowsheepwechat\config\data-cache.js:8: // "Cannot read properties of undefined"。改成惰性取值：首次访问时再调 getApp()。
+d:\oframesrc\cowsheepwechat\config\data-cache.js:42: function API_DEVICE_URL()        { return gd().api_device_Url || _DEFAULT_API_URLS.api_device_Url }
+d:\oframesrc\cowsheepwechat\config\data-cache.js:43: function API_COWSHEEP_URL()     { return gd().api_cowsheep_Url || _DEFAULT_API_URLS.api_cowsheep_Url }
+d:\oframesrc\cowsheepwechat\config\data-cache.js:44: function API_ROUTE_PLACE_URL()  { return gd().api_route_place_Url || _DEFAULT_API_URLS.api_route_place_Url }
+d:\oframesrc\cowsheepwechat\config\data-cache.js:58: const _pendingCallbacks = {}
+d:\oframesrc\cowsheepwechat\config\data-cache.js:65: deviceCache: 'cache_device_list',
+d:\oframesrc\cowsheepwechat\config\data-cache.js:66: deviceSyncCache: 'cache_device_sync',
+d:\oframesrc\cowsheepwechat\config\data-cache.js:67: deviceConfigCache: 'cache_device_config',
+d:\oframesrc\cowsheepwechat\config\data-cache.js:68: deviceGpsCache: 'cache_device_gps',
+d:\oframesrc\cowsheepwechat\config\data-cache.js:69: roadCache: 'cache_road_list',
+d:\oframesrc\cowsheepwechat\config\data-cache.js:70: placeCache: 'cache_place_list',
+d:\oframesrc\cowsheepwechat\config\data-cache.js:74: deviceType8Cache: 'cache_device_type8'
+d:\oframesrc\cowsheepwechat\config\data-cache.js:108: * @param {function} fetchFn - 发起请求的函数 (successCallback)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:130: if (_pendingCallbacks[key]) {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:131: _pendingCallbacks[key].push(callback)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:134: _pendingCallbacks[key] = [callback]
+d:\oframesrc\cowsheepwechat\config\data-cache.js:136: const queue = _pendingCallbacks[key] || []
+d:\oframesrc\cowsheepwechat\config\data-cache.js:137: delete _pendingCallbacks[key]
+d:\oframesrc\cowsheepwechat\config\data-cache.js:154: _loadWithDedup('deviceList', 'deviceCache', (done) => {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:156: url: API_DEVICE_URL(),
+d:\oframesrc\cowsheepwechat\config\data-cache.js:175: gd().deviceCache = cachedData
+d:\oframesrc\cowsheepwechat\config\data-cache.js:177: _saveToStorage(_STORAGE_KEYS.deviceCache, cachedData)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:184: if (!gd().deviceCache) {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:185: gd().deviceCache = _loadFromStorage(_STORAGE_KEYS.deviceCache)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:187: done(gd().deviceCache || null)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:190: }, callback, forceRefresh, _STORAGE_KEYS.deviceCache)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:253: _loadWithDedup('livestockList', 'livestockCache', (done) => {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:255: url: API_COWSHEEP_URL(),
+d:\oframesrc\cowsheepwechat\config\data-cache.js:289: gd().livestockCache = cachedData
+d:\oframesrc\cowsheepwechat\config\data-cache.js:294: done(gd().livestockCache || null)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:315: _loadWithDedup('deviceSync', 'deviceSyncCache', (done) => {
+d:\oframesrc\cowsheepwechat\config\data-cache.js:317: url: API_DEVICE_URL(),
+d:\oframesrc\cowsheepwechat\config\data-cache.js:325: gd().deviceSyncCache = cachedData
+d:\oframesrc\cowsheepwechat\config\data-cache.js:327: _saveToStorage(_STORAGE_KEYS.deviceSyncCache, cachedData)
+d:\oframesrc\cowsheepwechat\config\data-cache.js:334: if (!gd().deviceSyncCache) {
+
+### readinfo (74)
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:38: // 获取信息弹层选择（与中继固件统一：readinfo 只返回 INFO/ICCID/IMSI 三帧，且不解析 value）
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:40: readinfoIndex: 0,
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:41: readinfoLabels: [
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:47: readinfoValues: ['0', '1', '2', '3']
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:665: // 选中获取信息项：填入 readinfo 指令并关闭弹层
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:670: readinfoIndex: idx,
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.js:671: cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: 0 }),
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxml:146: <!-- 获取信息选择弹层（与中继固件统一：readinfo 只返回 INFO/ICCID/IMSI） -->
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxml:154: <view class="sheet-item {{readinfoIndex === index ? 'sheet-item-active' : ''}}"
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxml:155: wx:for="{{readinfoLabels}}" wx:key="index"
+d:\oframesrc\cowsheepwechat\pages\bluetooth\bluetooth.wxml:158: <text class="sheet-item-check" wx:if="{{readinfoIndex === index}}">✓</text>
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:33: readinfoIndex: 0,  // 获取信息下拉选中索引（0=全部连报，1~11=各类）
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:35: readinfoLabels: [
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:49: readinfoValues: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'],
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:228: // 选中获取信息项：填入 readinfo 指令并关闭弹层
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:233: readinfoIndex: idx,
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:234: cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:243: readinfoIndex: idx,
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.js:244: cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:46: <picker mode="selector" range="{{readinfoLabels}}" value="{{readinfoIndex}}" bindchange="onReadInfoChange">
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:47: <view class="readinfo-picker">
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:48: <text class="readinfo-picker-label">ℹ️ 获取内容</text>
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:49: <text class="readinfo-picker-value">{{readinfoLabels[readinfoIndex]}}</text>
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:50: <text class="readinfo-picker-arrow">▼</text>
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:87: <view class="sheet-item {{readinfoIndex === index ? 'sheet-item-active' : ''}}"
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:88: wx:for="{{readinfoLabels}}" wx:key="index"
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxml:91: <text class="sheet-item-check" wx:if="{{readinfoIndex === index}}">✓</text>
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxss:118: .readinfo-picker {
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxss:130: .readinfo-picker-label {
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxss:135: .readinfo-picker-value {
+d:\oframesrc\cowsheepwechat\pages\dtu-cmd\dtu-cmd.wxss:145: .readinfo-picker-arrow {
+d:\oframesrc\cowsheepwechat\pages\index\index.js:1204: // 各帧含义（STM32_TEST_SEND readinfo 上报，段2=帧标识，段3=内容）：
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:20: // 获取信息弹层选择（中继固件 readinfo 只返回 INFO/ICCID/IMSI 三帧，且不解析 value）
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:21: readinfoIndex: 0,
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:23: readinfoLabels: [
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:29: readinfoValues: ['0', '1', '2', '3'],
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:146: // 选中获取信息项：填入 readinfo 指令并关闭弹层
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:151: readinfoIndex: idx,
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.js:152: cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.wxml:142: <!-- 获取信息选择弹层（中继固件 readinfo 只返回 INFO/ICCID/IMSI） -->
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.wxml:150: <view class="sheet-item {{readinfoIndex === index ? 'sheet-item-active' : ''}}"
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.wxml:151: wx:for="{{readinfoLabels}}" wx:key="index"
+d:\oframesrc\cowsheepwechat\pages\relay-dtu-cmd\relay-dtu-cmd.wxml:154: <text class="sheet-item-check" wx:if="{{readinfoIndex === index}}">✓</text>
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Common\inc\common_test.h:34: MSG_TYPE_READINFO = 8,    // 设备信息上报（readinfo 指令回复）
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2201: } else if (strcmp(cmd, "readinfo") == 0) {
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2202: /* readinfo: split into three frames (server single-frame length limit).
+d:\oframesrc\wechat\STM32_LORA_CENTEN\Core\Src\main.c:2208: * re-issue readinfo to refresh. */
+d:\oframesrc\wechat\STM32_LORA_CENTEN\tests\test_support.c:52: CHECK(centen_parse_command("{\"cominfo\":\"{\\\"cmd\\\":\\\"readinfo\\\",\\\"deviceId\\\":\\\"v3-100\\\"}\"}", &command));
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:195: * 蓝牙连接即推送，保证未开同步时 readinfo/config/MAPCT 等回包不被丢弃。 */
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1502: static void send_readinfo(void) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1661: } else if (strcmp(c, "readinfo") == 0) {
+d:\oframesrc\arduino\esp32_centen_433\centen_core.cpp:1662: send_readinfo();
+d:\oframesrc\arduino\esp32_centen_433\esp32_centen_433.ino:281: /* 命令回包（readinfo/config/MAPCT/bindDeviceId 等）：不受 syncing 门控。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:195: * 蓝牙连接即推送，保证未开同步时 readinfo/config/MAPCT 等回包不被丢弃。 */
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1502: static void send_readinfo(void) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1644: } else if (strcmp(c, "readinfo") == 0) {
+d:\oframesrc\arduino\esp32_centen_915\centen_core.cpp:1645: send_readinfo();
+d:\oframesrc\arduino\esp32_centen_915\esp32_centen_915.ino:281: /* 命令回包（readinfo/config/MAPCT/bindDeviceId 等）：不受 syncing 门控。 */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:68: #define MSG_TYPE_READINFO 8   /* 设备信息上报（readinfo 指令回复??
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:112: * reports all readinfo items once, then
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:163: static uint8_t  readInfoNeedReport = 0;/* 设备信息需要上报（收到 readinfo 指令=1，上报后=0??*/
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:164: /* readinfo 指令??value 参数（每次只上报一??8 帧，帧长 ??2 字节）：
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:171: /* readinfo value: 1=drift 2=last rssi/snr 3=farm center 4=device overview
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:186: * 通过 rxstat / readinfo 8 指令触发 8|dev|RXW|开窗数/收到数|cnt| 上报 */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:630: printf("[VER] %s readinfo x11\r\n", DEMO_VER);
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:927: * @brief  发送设备信息消息（readinfo 指令回复，每次只发一条，帧长 ??2 字节??
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:1079: * readinfo 8 只报这一条；rxstat 指令=8+连发标记，报完再补 errstat */
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2979: /* readinfo: 9|v0-0|readinfo|[value]  ?? 上报设备信息帧（每次一条，帧长??2字节??
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2981: else if (strcmp(fields[2], "readinfo") == 0 && field_count >= 3) {
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:2991: * readinfo 8=只报 txrx，readinfo 9=只报 errstat（可单独点播）；
+d:\oframesrc\wechat\STM32_ONLY_SEND\Core\Src\main.c:3352: /* 收到 readinfo 指令后，延迟 1 秒上报设备信??8|deviceName|台数|功率|保留| */
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:14: *   - 下发指令: realyname / upgps / sendmode / debug / devicecount / readinfo /
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:16: *   - readinfo 1~10 全部子项（DRIFT/RSSI/MAPCT/UID/SRCH/txrx/errstat/INFO/config/extendtime）
+d:\oframesrc\arduino\esp32_only_send_433\esp32_only_send_433.ino:2012: else if (strcmp(fields[2], "readinfo") == 0 && field_count >= 3) {

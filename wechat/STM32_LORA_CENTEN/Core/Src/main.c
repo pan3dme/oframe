@@ -78,7 +78,7 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER "V1.6"                // 演示版本�?
+#define DEMO_VER "V1.7"                // 演示版本�?
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节�?
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
@@ -555,7 +555,7 @@ static void serviceRadio(void) {
   if (checkPendingCommand(loraJobs[selected].deviceId)) {
     sendPendingCommand(loraJobs[selected].deviceId);
   } else if (gpstmActive && now - gpstmRecvTick < gpstmTimeoutMin * 60000u) {
-    len = centen_command_frame(txData, sizeof(txData), loraJobs[selected].deviceId, "upgps", "0");
+    len = centen_command_frame(txData, sizeof(txData), loraJobs[selected].deviceId, "gps", "0");
     if (len > 0) startLoraTx((uint8_t *)txData, len, -1);
   } else if (dtuTimeValid) {
     uint32_t ts = getCurrentTimestamp();
@@ -2011,7 +2011,7 @@ static void parseDtuCommand(char *buf) {
   /* bindDeviceId renames THIS relay. Self-executed regardless of the
    * deviceId field (the cloud may not know the current/default name);
    * value = new device name, validated and persisted in Flash. */
-  if (strcmp(cmd, "bindDeviceId") == 0) {
+  if (strcmp(cmd, "bind") == 0) {
     char previous[16];
     const char *status;
     if (!device_name_valid(val)) {
@@ -2045,11 +2045,11 @@ static void parseDtuCommand(char *buf) {
   }
 
   /* Step 4: 执行指令 */
-  if (strcmp(cmd, "relayreboot") == 0) {
-    printf("[DTU] reboot\r\n");
+  if (strcmp(cmd, "reset") == 0) {
+    printf("[DTU] boot\r\n");
     HAL_Delay(500);
     recoveryReboot(CENTEN_FAULT_CMD); /* 记录重启原因，重启后上报 RECBOOT|6 */
-  } else if (strcmp(cmd, "MAPCT") == 0) {
+  } else if (strcmp(cmd, "cent") == 0) {
     /* 设置农场中心坐标：先验格式和地理范围，只有合法才写内�?+ Flash�?
      * �?double 解析，避�?109.39087 这类 8 位有效数字被 float 截断�?*/
     double la = 0.0, lo = 0.0;
@@ -2074,7 +2074,7 @@ static void parseDtuCommand(char *buf) {
      * 合法  -> 回新坐标；非�?-> 回上一个合法值（未设过则 "0,0"�?
      * 格式: 1|deviceName|lat,lng| */
     sendCenterToDtu();
-  } else if (strcmp(cmd, "debug") == 0) {
+  } else if (strcmp(cmd, "dbg") == 0) {
     /* debug: value=2 时复�?DTU 模块（远程手动触发异常恢复） */
     uint32_t debugVal;
     if (!centen_parse_uint(val, 0, 2, &debugVal)) return;
@@ -2083,15 +2083,15 @@ static void parseDtuCommand(char *buf) {
     } else {
       printf("[DTU] dbg=%d\r\n", debugVal);
     }
-  } else if (strcmp(cmd, "action") == 0) {
+  } else if (strcmp(cmd, "act") == 0) {
     /* action|restdtu: 远程手动重启 DTU（与 debug|2 同一硬件复位动作） */
     if (strcmp(val, "restdtu") == 0) {
-      printf("[DTU] action restdtu\r\n");
+      printf("[DTU] act restdtu\r\n");
       dtuHardwareReset();
     } else {
-      printf("[DTU] action ? %s\r\n", val);
+      printf("[DTU] act ? %s\r\n", val);
     }
-  } else if (strcmp(cmd, "A") == 0) {
+  } else if (strcmp(cmd, "cfg") == 0) {
     if (!centen_config_valid(val)) {
       printf("[DTU] badval\r\n");
     } else if (!configWindowsValid(val)) {
@@ -2107,7 +2107,7 @@ static void parseDtuCommand(char *buf) {
       printConfigWindows();
       sendConfigToDtu();
     }
-  } else if (strcmp(cmd, "gpstm") == 0) {
+  } else if (strcmp(cmd, "gwin") == 0) {
     /* gpstm 中继指令：仅�?deviceId 匹配本机时激活，记录当前时间和有效时�?*/
     if (strcmp(devId, (char *)deviceName) != 0) {
       printf("[DTU] gskip\r\n");
@@ -2118,8 +2118,8 @@ static void parseDtuCommand(char *buf) {
     gpstmRecvTick = HAL_GetTick();
     if (gpstmTimeoutMin == 0)
       gpstmTimeoutMin = 30; // 默认 30 分钟
-    printf("[DTU] gpstm %lu\r\n", (unsigned long)gpstmTimeoutMin);
-  } else if (strcmp(cmd, "lorasw") == 0) {
+    printf("[DTU] gwin %lu\r\n", (unsigned long)gpstmTimeoutMin);
+  } else if (strcmp(cmd, "rfsw") == 0) {
     /* lorasw 中继 LoRa 射频开�?
      *   value=1 �?开启射频，恢复收发
      *   value=0 �?关闭射频，进入深度休眠（MCU �?4G/DTU 仍工作）
@@ -2138,7 +2138,7 @@ static void parseDtuCommand(char *buf) {
        * @warning 工作时间优先：不在工作区间内时一律拒绝开启，
        *          lorasw 只能在区间内生效，不能越权把区间外的射频打开 */
       if (!isInLoraWindow()) {
-        printf("[DTU] lorasw no\r\n");
+        printf("[DTU] rfsw no\r\n");
       } else if (loraSwOn) {
         printf("[DTU] rf on\r\n");
       } else {
@@ -2154,7 +2154,7 @@ static void parseDtuCommand(char *buf) {
         lora_rf_sleep();
       }
     }
-  } else if (strcmp(cmd, "txpower") == 0) {
+  } else if (strcmp(cmd, "pwr") == 0) {
     /* txpower: 走到这里必是本机（子设备目标已在 Step 3 缓存）—�?
      * 只做一件事：改中继自己的发射功率。不缓存自己（避免死缓存占槽），
      * 不重�?CSQ/nettime（旧逻辑遗留）；功率不落盘，重启恢复默认 */
@@ -2169,21 +2169,21 @@ static void parseDtuCommand(char *buf) {
     if (!flash_save_all())
       printf("[DTU] save fail\r\n");
     return;
-  } else if (strcmp(cmd, "lorahz") == 0) {
+  } else if (strcmp(cmd, "freq") == 0) {
     /* value = frequency in MHz (405-960). Save first, then reboot so
      * lora_rf_wake() re-locks the PAN3029 PLL on the new channel.
      * Other devices are already relayed by the deviceId check above. */
     uint32_t mhz;
     if (!centen_parse_uint(val, 405, 960, &mhz)) {
-      printf("[DTU] lorahz bad %s\r\n", val);
+      printf("[DTU] freq bad %s\r\n", val);
       return;
     }
     currentFreqHz = mhz * 1000000u;
     if (!flash_save_all()) printf("[DTU] save fail\r\n");
-    printf("[DTU] lorahz %luMHz reboot\r\n", (unsigned long)mhz);
+    printf("[DTU] freq %luMHz boot\r\n", (unsigned long)mhz);
     HAL_Delay(500);
     recoveryReboot(CENTEN_FAULT_CMD);
-  } else if (strcmp(cmd, "realyname") == 0) {
+  } else if (strcmp(cmd, "ren") == 0) {
     /* realyname 更换设备名字 */
     /* value 格式: "v3-10=v3-11"  �? 目标设备=v3-10, 新名�?v3-11 */
     char *eq = strchr(val, '=');
@@ -2194,11 +2194,11 @@ static void parseDtuCommand(char *buf) {
       printf("[DTU] rn %s=%s\r\n", targetDevId, newName);
       cachePendingCommand(targetDevId, cmd, newName, timeMin);
     } else {
-      printf("[DTU] realyname bad\r\n");
+      printf("[DTU] ren bad\r\n");
     }
 
 
-  } else if (strcmp(cmd, "readinfo") == 0) {
+  } else if (strcmp(cmd, "info") == 0) {
     /* readinfo: split into three frames (server single-frame length limit).
      * Frame1 main:  8|name|INFO|countT|freqHZ|powerdbm|version|txCount|
      *               relay does not track node count; count field fixed 0

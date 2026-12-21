@@ -368,6 +368,8 @@ class DeviceLogSyncer:
         'test':    ('干扰测试帧', 'TEST_SEND 测试机'),
     }
     _TYPE8_KIND_KEYS = set(TYPE8_KINDS)
+    # 兼容新/旧固件标识符：cent/MAPCT→coord，err→errstat
+    _TYPE8_KIND_ALIASES = {'cent': 'coord', 'mapct': 'coord', 'err': 'errstat'}
 
     @classmethod
     def _parse_rf_params(cls, lorastr):
@@ -656,6 +658,8 @@ class DeviceLogSyncer:
                 return 'rst'
             if s in cls._TYPE8_KIND_KEYS:
                 return s
+            if s in cls._TYPE8_KIND_ALIASES:
+                return cls._TYPE8_KIND_ALIASES[s]
         return 'info'
 
     def type8_records(self, start_ts, end_ts, group=None):

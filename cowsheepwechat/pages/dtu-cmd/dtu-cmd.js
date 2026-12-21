@@ -34,17 +34,17 @@ Page({
     // 获取内容下拉：标签与 value 一一对应
     readinfoLabels: [
       '0 全部信息(连报1-11)',
-      '1 RTC漂移 DRIFT',
-      '2 收包质量 RSSI',
-      '3 农场中心 MAPCT',
-      '4 设备概况 INFO',
-      '5 芯片UID UID',
+      '1 RTC漂移 drift',
+      '2 收包质量 rssi',
+      '3 农场中心 cent',
+      '4 设备概况 info',
+      '5 芯片UID uid',
       '6 配置参数 config',
-      '7 搜星时间 SRCH',
+      '7 搜星时间 srch',
       '8 收发统计 txrx',
-      '9 错误统计 errstat',
-      '10 续搜时长 extendtime',
-      '11 当天搜星总长 DAYTM'
+      '9 错误统计 err',
+      '10 续搜时长 extm',
+      '11 当天搜星总长 daytm'
     ],
     readinfoValues: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'],
     readInfoSheetShow: false, // 获取信息选择弹层（12项，actionSheet 上限6项故自定义）
@@ -198,7 +198,7 @@ Page({
     const idx = this.data.upgpsIndex % CYCLE.length
     const val = CYCLE[idx]
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'upgps', value: val, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'gps', value: val, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 5,
       upgpsIndex: idx + 1
     })
@@ -207,14 +207,14 @@ Page({
   onQuickNormalMode() {
     const newVal = this.data.sendmodeValue === 0 ? 1 : 0
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'sendmode', value: newVal, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'mode', value: newVal, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 12,
       sendmodeValue: newVal
     })
   },
 
   onQuickSyncTime() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'B', value: '30,5', time: Number(this.data.cmdTime) || 0 }), quickSelected: 15 })
+    this.setData({ cmdText: JSON.stringify({ cmd: 'trk', value: '30,5', time: Number(this.data.cmdTime) || 0 }), quickSelected: 15 })
   },
 
   // 获取信息：点击弹出选择列表（0~11 共12项），选中后填入指令
@@ -231,7 +231,7 @@ Page({
     this.setData({
       readInfoSheetShow: false,
       readinfoIndex: idx,
-      cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'info', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 21
     })
   },
@@ -241,7 +241,7 @@ Page({
     const idx = parseInt(e.detail.value) || 0
     this.setData({
       readinfoIndex: idx,
-      cmdText: JSON.stringify({ cmd: 'readinfo', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'info', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 21
     })
   },
@@ -250,20 +250,20 @@ Page({
   onQuickRelayReboot() {
     const val = this.data.relayrebootValue
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'relayreboot', value: val, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'reset', value: val, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 22,
       relayrebootValue: val === 0 ? 1 : 0
     })
   },
 
   onQuickTxPower() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'txpower', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
+    this.setData({ cmdText: JSON.stringify({ cmd: 'pwr', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
   },
   // LoRa 频段：433↔915 切换（点击发当前值，再翻转到另一个，按钮显示下一次将发送的值）
   onQuickLoraHz() {
     const val = this.data.loraHzValue
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'lorahz', value: val, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'freq', value: val, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 28,
       loraHzValue: val === 433 ? 915 : 433
     })
@@ -274,7 +274,7 @@ Page({
     const vals = this.data.settxlenValues
     const idx = this.data.settxlenIndex % vals.length
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'settxlen', value: vals[idx], time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'txlen', value: vals[idx], time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 30,
       settxlenIndex: idx + 1
     })
@@ -283,7 +283,7 @@ Page({
   onQuickSearchTime() {
     const val = this.data.searchtimeValue
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'searchtime', value: val, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'srch', value: val, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 23,
       searchtimeValue: val >= 10 ? 1 : val + 1
     })
@@ -292,14 +292,14 @@ Page({
   onQuickExtendTime() {
     const val = this.data.extendtimeValue
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'extendtime', value: val, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'extm', value: val, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 29,
       extendtimeValue: val >= 10 ? 0 : val + 1
     })
   },
 
   // 快捷指令：设置农场中心位置 — 从登录信息中读取 mapcenter
-  // 指令格式：{"cmd":"MAPCT","value":"lat,lng"}，lat/lng 保留 5 位小数（逗号分隔）
+  // 指令格式：{"cmd":"cent","value":"lat,lng"}，lat/lng 保留 5 位小数（逗号分隔）
   onQuickFarmCenter() {
     // 读取登录时服务器返回的 mapcenter（与 settings.js _readMapCenter 一致）
     let serverData = null
@@ -336,7 +336,7 @@ Page({
     // 保留 5 位小数，英文逗号分隔（与示例格式 "26.52958,109.39087" 一致）
     const value = lat.toFixed(5) + ',' + lng.toFixed(5)
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'MAPCT', value, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'cent', value, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 20
     })
     this.addLog('info', '已生成农场中心指令: ' + value)
@@ -346,7 +346,7 @@ Page({
   // 默认填 15，用户在文本框里改成实际台数后再点发送
   onQuickDeviceCount() {
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'devicecount', value: '15', time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'dcnt', value: '15', time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 24
     })
   },
@@ -354,7 +354,7 @@ Page({
   // 接收成功率：查询型指令，value 固定 "0"，设备上报统计周期内的收包成功率
   onQuickRxStat() {
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'rxstat', value: '0', time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'stat', value: '0', time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 26
     })
   },
@@ -363,7 +363,7 @@ Page({
   onQuickDebug() {
     const val = this.data.debugValue
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'debug', value: val, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'dbg', value: val, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 27,
       debugValue: val === 0 ? 1 : 0
     })
@@ -523,7 +523,7 @@ Page({
     const value = period + ',' + workCode + ',' + gpsCode + ',' + mainPeriod
 
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'A', value, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'cfg', value, time: Number(this.data.cmdTime) || 0 }),
       showConfigModal: false
     })
     this.addLog('info', '已生成配置指令: ' + value)
