@@ -1,0 +1,414 @@
+/*
+ * esp32_centen - ESP32-S3 / SX1262 version of STM32_LORA_CENTEN
+ *
+ * Board: Heltec WiFi LoRa 32 (V4)
+ * LoRa:  SX1262, 915MHz default (lorahz cmd: 400-960MHz) / SF11 / BW125 /
+ *        CR4-8 / HW-CRC OFF + SW CRC16
+ * DTU:   Serial2, 115200, RX=39, TX=38, CENTEN_DTU_ENABLE=1 (queries
+ *        config,get,nettime for the clock that feeds "4|ts|name")
+ * Debug: USB Serial, 115200; accepts JSON commands just like CENTEN USART1
+ * BLE:   FFE0/FFE1, writes feed the command parser, serial logs are notified
+ */
+
+
+#include "Arduino.h"
+#include "LoRaWan_APP.h"
+#include "HT_SSD1306Wire.h"
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
+
+/* CENTEN_DTU_ENABLE lives in centen_core.h (default 1). Do not define it
+ * here: a macro set in the .ino is invisible to centen_core.cpp, which would
+ * then skip every DTU query and never learn the network time. */
+
+#include "centen_core.h"
+#include "centen_radio.h"
+
+#ifndef HELTEC_BOARD
+#define HELTEC_BOARD 30
+#endif
+#ifndef SLOW_CLK_TPYE
+#define SLOW_CLK_TPYE 0
+#endif
+
+#define DTU_RX_PIN   39
+#define DTU_TX_PIN   38
+#define PA_POWER     7
+#define PA_EN        2
+#define PA_TX_EN     46
+#define SERVICE_UUID           "0000ffe0-0000-1000-8000-00805f9b34fb"
+#define CHARACTERISTIC_UUID    "0000ffe1-0000-1000-8000-00805f9b34fb"
+
+static BLECharacteristic *gBleChar = NULL;
+static bool gBleConnected = false;
+static uint32_t gBleNotifyTick = 0;
+static String gBleName;
+
+/* BLE ????????? LoRa ??????????100 ??????????????????????? * ????????{"syncing":true,...} ??? 0.5s/?????????????BLE ????????*/
+#define RX_CACHE_MAX 100
+struct RxCacheRec {
+    uint32_t epoch;       /* valid wall epoch, or boot-relative seconds while pending */
+    uint32_t millis;      /* receive millis(), used to correct pending timestamps */
+    uint8_t timePending;  /* 1 = epoch is boot-relative and needs correction */
+    char text[176];
+};
+static RxCacheRec gRxCache[RX_CACHE_MAX];
+static uint16_t gRxCacheCount = 0;
+static uint16_t gRxCacheNext = 0;
+static uint8_t gReplayActive = 0;
+static uint32_t gReplayTick = 0;
+/* ????BLE ????????????????? syncing:true ??????????????????? * ????????? 0????????yncing:false ??? 0 ?????????????*/
+static uint8_t gBlePushEnabled = 0;
+
+/* 强制推送队列：[ALLINFO] 行（其它中继回发的 name|xxx）无视 syncing 门控，
+ * 连上蓝牙就转发给小程序。与受门控的普通队列分开，互不干扰。 */
+#define FORCE_Q_MAX 16
+static char gForceQueue[FORCE_Q_MAX][160];
+static uint8_t gForceHead = 0, gForceTail = 0;
+
+static void force_queue_text(const char *text) {
+    uint8_t next = (uint8_t)((gForceHead + 1u) % FORCE_Q_MAX);
+    if (next == gForceTail) return;              /* 队列满，丢弃最旧压力下的新行 */
+    strncpy(gForceQueue[gForceHead], text, sizeof(gForceQueue[0]) - 1);
+    gForceQueue[gForceHead][sizeof(gForceQueue[0]) - 1] = 0;
+    gForceHead = next;
+}
+
+static bool force_pop_text(char *out, size_t size) {
+    if (gForceTail == gForceHead) return false;
+    strncpy(out, gForceQueue[gForceTail], size - 1);
+    out[size - 1] = 0;
+    gForceTail = (uint8_t)((gForceTail + 1u) % FORCE_Q_MAX);
+    return true;
+}
+
+static void cache_set_text_time(char *line, size_t cap, uint32_t epoch) {
+    char *p = strstr(line, " dev=");
+    if (!p) p = line;
+    p = strstr(p, " t=");
+    if (!p) return;
+    char *digits = p + 3;
+    char *end = digits;
+    while (*end >= '0' && *end <= '9') end++;
+    char num[11];
+    int n = snprintf(num, sizeof(num), "%lu", (unsigned long)epoch);
+    if (n <= 0) return;
+    size_t prefix = (size_t)(digits - line);
+    size_t suffix = strlen(end);
+    if (prefix + (size_t)n + suffix >= cap) return;
+    memmove(digits + n, end, suffix + 1u);
+    memcpy(digits, num, (size_t)n);
+}
+
+static void cache_lora_rx(const char *text) {
+    RxCacheRec *r = &gRxCache[gRxCacheNext];
+    uint32_t nowMs = millis();
+    uint8_t valid = centen_time_valid() ? 1u : 0u;
+    r->millis = nowMs;
+    r->epoch = valid ? centen_now_sec() : (uint32_t)(nowMs / 1000UL);
+    r->timePending = valid ? 0u : 1u;
+    strncpy(r->text, text, sizeof(r->text) - 1);
+    r->text[sizeof(r->text) - 1] = 0;
+    cache_set_text_time(r->text, sizeof(r->text), r->epoch);
+    uint16_t limit = centen_cache_limit();
+    if (gRxCacheCount > limit) {
+        gRxCacheCount = limit;
+        gRxCacheNext %= limit;
+    }
+    gRxCacheNext = (uint16_t)((gRxCacheNext + 1) % limit);
+    if (gRxCacheCount < limit) gRxCacheCount++;
+}
+
+/* A valid wall clock arrived: convert cached boot-relative receive times. */
+static void cache_time_sync(uint32_t epochNow, uint32_t nowMs) {
+    uint16_t i;
+    uint16_t limit = centen_cache_limit();
+    uint16_t slot = (uint16_t)((gRxCacheNext + limit - gRxCacheCount) % limit);
+    for (i = 0; i < gRxCacheCount; ++i) {
+        RxCacheRec *r = &gRxCache[slot];
+        if (r->timePending) {
+            uint32_t elapsed = (nowMs - r->millis) / 1000UL;
+            r->epoch = (elapsed > epochNow) ? 0u : (epochNow - elapsed);
+            r->timePending = 0u;
+            cache_set_text_time(r->text, sizeof(r->text), r->epoch);
+        }
+        slot = (uint16_t)((slot + 1u) % limit);
+    }
+}
+
+/* onebyone 取帧：弹出最旧一条缓存，提取 LoRa 帧本体
+ * （去掉 "[LORA RX] " 前缀与 " dev=.. t=.. rssi=.. snr=.." 尾部），
+ * 并通过 epoch 带出该帧接收时刻。 */
+static bool cache_pop_frame(char *buf, size_t size, uint32_t *epoch) {
+    if (gRxCacheCount == 0) return false;
+    uint16_t limit = centen_cache_limit();
+    uint16_t slot = (uint16_t)((gRxCacheNext + limit - gRxCacheCount) % limit);
+    const char *s = gRxCache[slot].text;
+    const char *p = s;
+    if (strncmp(p, "[LORA RX] ", 10) == 0) p += 10;   /* 跳过前缀(含空格) */
+    size_t n = strlen(p);
+    /* dev= 紧跟帧本体，用最早的尾标记截断；兼容无 dev/t 的旧格式 */
+    const char *tail = strstr(p, " dev=");
+    if (!tail) tail = strstr(p, " t=");
+    if (!tail) tail = strstr(p, " rssi=");
+    if (tail) n = (size_t)(tail - p);
+    if (n >= size) n = size - 1;
+    memcpy(buf, p, n);
+    buf[n] = 0;
+    if (epoch) *epoch = gRxCache[slot].epoch;
+    gRxCacheCount--;              /* 已取出待发，OLED 的 C 数同步减少 */
+    return true;
+}
+
+static void cache_clear_all(void) {
+    gRxCacheCount = 0;
+    gRxCacheNext = 0;
+}
+
+static void ble_serial_sink(const char *text) {
+    /* [ALLINFO] 行（其它中继的 name|xxx）无视 syncing 门控，连接即转发。 */
+    if (gBleConnected && strncmp(text, "[ALLINFO]", 9) == 0) {
+        force_queue_text(text);
+        return;
+    }
+    /* relaylist JSON 行（getallinfo 发现多个中继名）：无视 syncing 门控强推，
+     * 小程序 JSON.parse 后弹列表让用户选择目标中继。 */
+    if (gBleConnected && strncmp(text, "{\"cmd\":\"rlist\"", 14) == 0) {
+        force_queue_text(text);
+        return;
+    }
+    /* [RELAY] 行（其它中继转发的 3| 缓存帧）：只转发蓝牙，不缓存；
+     * 蓝牙未连接则直接丢弃（这些是转发数据，本机不再代存）。 */
+    if (strncmp(text, "[RELAY]", 7) == 0) {
+        if (gBleConnected) force_queue_text(text);
+        return;
+    }
+    /* ?????? syncing ??? BLE ??????????
+     *   syncing:true  ?????????????????????????????0.5s/?????     *   syncing:false ???????????????????????? true ????????     * ?????? centen_debug_printf() ????????BLE RX] ??????????????*/
+    if (gBleConnected && strstr(text, "[BLE RX]") && strstr(text, "\"syncing\"")) {
+        if (strstr(text, "\"syncing\":false") || strstr(text, "\"syncing\": false")) {
+            gBlePushEnabled = 0;
+            gReplayActive = 0;
+        } else if (strstr(text, "\"syncing\":true") || strstr(text, "\"syncing\": true")) {
+            centen_clear_ble_notify();   /* ???????????? core ????????? */
+            gBlePushEnabled = 1;
+            gReplayActive = 1;
+            gReplayTick = millis() - 500UL;
+        }
+    }
+    /* ?????????????????????LORA RX ????????????????BLE ??? */
+    if (!gBleConnected || !gBlePushEnabled) {
+        if (strncmp(text, "[LORA RX]", 9) == 0) cache_lora_rx(text);
+        return;
+    }
+    centen_queue_ble_text(text);
+}
+
+/* BLE ????????? NimBLE host ??????????????????+?????????
+ * ?????????????????nimble_host ????????????????????????*/
+static uint8_t gBleRxQueue[512];
+static volatile uint16_t gBleRxHead = 0;
+static volatile uint16_t gBleRxTail = 0;
+
+static void ble_rx_enqueue(const uint8_t *data, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        uint16_t next = (uint16_t)((gBleRxHead + 1u) % sizeof(gBleRxQueue));
+        if (next == gBleRxTail) break;
+        gBleRxQueue[gBleRxHead] = data[i];
+        gBleRxHead = next;
+    }
+}
+
+static void service_ble_rx(void) {
+    while (gBleRxTail != gBleRxHead) {
+        uint8_t b = gBleRxQueue[gBleRxTail];
+        gBleRxTail = (uint16_t)((gBleRxTail + 1u) % sizeof(gBleRxQueue));
+        centen_feed_ble(b);
+    }
+}
+
+class CentenBleCallbacks : public BLEServerCallbacks {
+    void onConnect(BLEServer *server) {
+        centen_clear_ble_notify();
+        centen_clear_ble_reply_notify();
+        centen_set_ble_linked(true);
+        gBleConnected = true;
+        gBlePushEnabled = 0;   /* ????????????????syncing:true */
+        gReplayActive = 0;
+        centen_debug_printf("[BLE] connected\r\n");
+    }
+    void onDisconnect(BLEServer *server) {
+        centen_set_ble_linked(false);
+        gBleConnected = false;
+        gBlePushEnabled = 0;
+        gReplayActive = 0;
+        BLEDevice::startAdvertising();
+        centen_debug_printf("[BLE] disconnected\r\n");
+    }
+};
+
+class CentenBleCharacteristicCallbacks : public BLECharacteristicCallbacks {
+    void onWrite(BLECharacteristic *ch) {
+        String value = ch->getValue();
+        ble_rx_enqueue((const uint8_t *)value.c_str(), value.length());
+    }
+};
+
+static void init_ble(void) {
+    BLEDevice::init(gBleName.c_str());
+    BLEServer *server = BLEDevice::createServer();
+    server->setCallbacks(new CentenBleCallbacks());
+    BLEService *service = server->createService(SERVICE_UUID);
+    gBleChar = service->createCharacteristic(
+        CHARACTERISTIC_UUID,
+        BLECharacteristic::PROPERTY_READ |
+        BLECharacteristic::PROPERTY_WRITE |
+        BLECharacteristic::PROPERTY_NOTIFY);
+    gBleChar->addDescriptor(new BLE2902());
+    gBleChar->setCallbacks(new CentenBleCharacteristicCallbacks());
+    gBleChar->setValue("CENTEN-ESP32");
+    service->start();
+    BLEDevice::startAdvertising();
+}
+
+static void service_ble_notify(void) {
+    if (!gBleConnected || !gBleChar) return;
+    char line[256];
+    /* 强制队列优先：即使门控关闭（未 syncing:true）也转发 [ALLINFO]。
+     * 保留 30ms 节流，避免与正常推送互相挤占。 */
+    if (millis() - gBleNotifyTick >= 30UL) {
+        if (force_pop_text(line, sizeof(line))) {
+            gBleChar->setValue(line);
+            gBleChar->notify();
+            gBleNotifyTick = millis();
+            return;
+        }
+        /* 命令回包（readinfo/config/MAPCT/bindDeviceId 等）：不受 syncing 门控。 */
+        if (centen_pop_ble_reply_notify(line, sizeof(line))) {
+            gBleChar->setValue(line);
+            gBleChar->notify();
+            gBleNotifyTick = millis();
+            return;
+        }
+    }
+    /* ???????????syncing:true ?????????????????????????     * ?????????/??????????????????????core ????????JSON??*/
+    if (!gBlePushEnabled) {
+        while (centen_pop_ble_notify(line, sizeof(line))) { }
+        return;
+    }
+    if (millis() - gBleNotifyTick < 30UL) return;
+    if (!centen_pop_ble_notify(line, sizeof(line))) return;
+    gBleChar->setValue(line);
+    gBleChar->notify();
+    gBleNotifyTick = millis();
+}
+
+/* ??0.5s ????????????????????????OLED ??C<n> ???????? * ?????????????? [LORA RX] ??????????????"rssi=<n> snr=<n>"?? * ?????_parseLoraRxLine ????????snr ??????????????????????*/
+static void service_ble_replay(void) {
+    if (!gReplayActive || !gBleConnected || !gBlePushEnabled) return;
+    if (millis() - gReplayTick < 500UL) return;
+    if (gRxCacheCount == 0) {
+        gReplayActive = 0;
+        return;
+    }
+    uint16_t limit = centen_cache_limit();
+    uint16_t slot = (uint16_t)((gRxCacheNext + limit - gRxCacheCount) % limit);
+    centen_queue_ble_text(gRxCache[slot].text);
+    gRxCacheCount--;              /* ??????OLED ??C ?????*/
+    gReplayTick = millis();
+}
+
+/* OLED: 128x64 SSD1306, ??BatterRead_v4 ?????V4 ??????
+ * (SDA_OLED / SCL_OLED / RST_OLED / Vext)?????????????????*/
+static SSD1306Wire gOled(0x3c, 500000, SDA_OLED, SCL_OLED,
+                         GEOMETRY_128_64, RST_OLED);
+static uint32_t gOledTick = 0;
+
+static void init_oled(void) {
+    pinMode(Vext, OUTPUT);
+    digitalWrite(Vext, LOW);
+    pinMode(RST_OLED, OUTPUT);
+    digitalWrite(RST_OLED, HIGH); delay(1);
+    digitalWrite(RST_OLED, LOW);  delay(1);
+    digitalWrite(RST_OLED, HIGH); delay(1);
+    gOled.init();
+    gOled.setFont(ArialMT_Plain_16);
+    gOled.clear();
+    gOled.drawString(0, 0, "CENTEN OLED");
+    gOled.display();
+}
+
+static void service_oled(void) {
+    if (millis() - gOledTick < 1000UL) return;
+    gOledTick = millis();
+    char line[32];
+    gOled.clear();
+    /* ???????????????????????[B] ??? */
+    snprintf(line, sizeof(line), "%s%s", centen_device_name(), gBleConnected ? " [B]" : "");
+    gOled.drawString(0, 0, line);
+    snprintf(line, sizeof(line), "%luM %udBm",
+             (unsigned long)(centen_freq_hz() / 1000000UL),
+             (unsigned int)centen_tx_power());
+    gOled.drawString(0, 16, line);
+    snprintf(line, sizeof(line), "L:%s C%u", centen_lora_enabled() ? "ON" : "OFF",
+             (unsigned int)gRxCacheCount);
+    gOled.drawString(0, 32, line);
+    uint32_t now = centen_now_sec() % 86400UL;
+    snprintf(line, sizeof(line), "T %02lu:%02lu:%02lu",
+             (unsigned long)(now / 3600UL),
+             (unsigned long)((now / 60UL) % 60UL),
+             (unsigned long)(now % 60UL));
+    gOled.drawString(0, 48, line);
+    gOled.display();
+}
+
+/* ???????????? GPIO ??????????????????????? * ??? strap / flash-PSRAM / USB / SX1262 / PA / UART / ????????????? * ?????PIO45 ??ESP32-S3 ??VDD_SPI ??? strap??=1.8V/1=3.3V???
+ * ????????????????????? flash ???????????????????? * ???????????????????ESP32 Family Device??*/
+static void pull_unused_pins_low(void) {
+    static const uint8_t spare[] = {5, 6, 16, 22, 23, 24, 25, 40, 41};
+    for (size_t i = 0; i < sizeof(spare) / sizeof(spare[0]); ++i) {
+        pinMode(spare[i], INPUT_PULLDOWN);
+    }
+}
+
+void setup() {
+    Serial.begin(115200);
+    Serial2.begin(115200, SERIAL_8N1, DTU_RX_PIN, DTU_TX_PIN);
+
+    Mcu.begin(HELTEC_BOARD, SLOW_CLK_TPYE);
+
+    pinMode(PA_POWER, OUTPUT);
+    digitalWrite(PA_POWER, LOW);
+    pinMode(PA_EN, OUTPUT);
+    digitalWrite(PA_EN, LOW);
+    pinMode(PA_TX_EN, OUTPUT);
+    digitalWrite(PA_TX_EN, LOW);
+
+    centen_init(&Serial2);
+    centen_radio_init();
+
+    /* BLE ?????= ?????+ ????????33/915???????????LED/DTU ????????     * ???????????????????????? deviceId ?????????????????*/
+    uint32_t fhz = centen_freq_hz();
+    gBleName = String(centen_device_name()) + (fhz < 600000000UL ? "-433" : "-915");
+    centen_set_ble_alias(gBleName.c_str());
+    centen_set_ble_sink(ble_serial_sink);
+    centen_set_cache_sink(cache_pop_frame, cache_clear_all);  /* onebyone 逐条转发用 */
+    centen_set_cache_time_sink(cache_time_sync);              /* 对时后回填缓存接收时间 */
+    init_ble();
+    pull_unused_pins_low();
+    init_oled();
+
+    centen_debug_printf("[BOOT] esp32_centen ready name=%s\r\n", centen_device_name());
+}
+
+void loop() {
+    centen_radio_loop();
+    centen_loop();
+    service_ble_rx();
+    service_ble_notify();
+    service_ble_replay();
+    service_oled();
+    yield();
+}

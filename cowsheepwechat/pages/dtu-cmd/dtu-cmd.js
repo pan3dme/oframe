@@ -48,7 +48,7 @@ Page({
     ],
     readinfoValues: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'],
     readInfoSheetShow: false, // 获取信息选择弹层（12项，actionSheet 上限6项故自定义）
-  searchtimeValue: 1, // 搜星时间：下一次点击将发送的 value（1→2→…→10，到顶回1）
+  searchtimeValue: 2, // 搜星时间：当前选中值（2/3/5/8/10 分钟，最小2最大10）
     extendtimeValue: 0, // 延长搜星时间：下一次点击将发送的 value（0→1→…→10→0 循环，单位分钟）
     relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
     debugValue: 0,     // debug：下一次点击将发送的 value（0↔1 切换）
@@ -287,13 +287,20 @@ Page({
       settxlenIndex: idx + 1
     })
   },
-  // 搜星时间：每点一次 value +1（1→2→3→…→10），到 10 再点回 1；按钮上显示"下一次点击将发送的值"
+  // 搜星时间：弹出 2/3/5/8/10 分钟（最小2，最大10）
   onQuickSearchTime() {
-    const val = this.data.searchtimeValue
-    this.setData({
-      cmdText: JSON.stringify({ cmd: 'srch', value: val, time: Number(this.data.cmdTime) || 0 }),
-      quickSelected: 23,
-      searchtimeValue: val >= 10 ? 1 : val + 1
+    const options = [2, 3, 5, 8, 10]
+    wx.showActionSheet({
+      itemList: ['2 分钟', '3 分钟', '5 分钟', '8 分钟', '10 分钟'],
+      success: (res) => {
+        const val = options[res.tapIndex]
+        if (val === undefined) return
+        this.setData({
+          cmdText: JSON.stringify({ cmd: 'srch', value: val, time: Number(this.data.cmdTime) || 0 }),
+          quickSelected: 23,
+          searchtimeValue: val
+        })
+      }
     })
   },
   // 延长搜星时间：每点一次 value +1（0→1→…→10），到 10 再点回 0；参数即分钟数(0-10)

@@ -69,7 +69,7 @@
 #define BATTERY_VAL         99
 
 /* GPS / 电池 */
-#define GPS_SEARCH_MIN_MIN      1
+#define GPS_SEARCH_MIN_MIN      2
 #define GPS_SEARCH_MAX_MIN      10
 #define GPS_SEARCH_DEFAULT_MIN  4
 #define GPS_WAIT_MIN_MS         5000u
@@ -1382,10 +1382,17 @@ static void gpsAddSearchTime(uint32_t ms) {
   rtcDaySearchMs += ms;
 }
 
+/* No-signal early-stop threshold: half of configured search time, min 2 min. */
+static uint32_t gpsEmptyLimitMs(void) {
+  uint32_t half = gpsSearchMaxMs / 2u;
+  return half > GPS_EMPTY_MS ? half : GPS_EMPTY_MS;
+}
+
 static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
   if (!gpsBatteryOk()) return 0u;
   gpsNoSignalStop = 0;
   uint32_t startTick = millis();
+  uint32_t emptyLimit = gpsEmptyLimitMs();
   uint32_t lastStatus = 0;
   uint32_t elapsed;
 
@@ -1408,9 +1415,10 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
       return 1;
     }
     if (!gpsContTotalMin && gpsSignal.empty &&
-        millis() - gpsSignal.emptySince >= GPS_EMPTY_MS) {
+        millis() - gpsSignal.emptySince >= emptyLimit) {
       gpsNoSignalStop = 1;
-      Serial.printf("[GPS] no tracked satellite for 120s, stop early\r\n");
+      Serial.printf("[GPS] no tracked satellite for %lus, stop early\r\n",
+                    (unsigned long)(emptyLimit / 1000u));
       gpsAddSearchTime(millis() - startTick);
       return 0;
     }
@@ -2154,7 +2162,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
                 comAckNeedReport = 1;
               }
             } else {
-              Serial.printf("[CMD] srch 越界(%d)，1~10\r\n", newMin);
+              Serial.printf("[CMD] srch 越界(%d)，2~10\r\n", newMin);
             }
           }
         }

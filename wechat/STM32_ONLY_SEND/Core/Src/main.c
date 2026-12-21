@@ -111,7 +111,7 @@ static uint8_t debugEnabled = 1;   /* debug 指令值（0/1，Flash 持久化，
                                        * from the Flash marker, the first cycle
                                        * reports all readinfo items once, then
                                        * the new version is stored */
-#define GPS_SEARCH_MIN_MIN  1           /* searchtime cmd: min (minutes) */
+#define GPS_SEARCH_MIN_MIN  2           /* searchtime cmd: min (minutes) */
 #define GPS_SEARCH_MAX_MIN  10          /* searchtime cmd: max (minutes) */
 #define GPS_SEARCH_DEFAULT_MIN 4       /* default search max (minutes) */
 
@@ -211,7 +211,7 @@ static uint8_t  gpsPreSearched = 0;    /* 1=本轮已提前搜过星，OnMaster 
 static uint32_t gpsDaySearchMs = 0;    /* 当天累计搜星毫秒数（所有搜星路径求和，跨天清零） */
 static uint32_t gpsDaySearchDay = 0;   /* 累计所对应的天序号 (Unix秒/86400)，变化时清零 */
 static uint32_t gpsExtendMin = GPS_EXT_DEFAULT_MIN;
-static uint32_t gpsSearchMaxMs = GPS_SEARCH_DEFAULT_MIN * 60000UL; /* GPS search max ms; searchtime cmd 1~10 min, flash-saved */
+static uint32_t gpsSearchMaxMs = GPS_SEARCH_DEFAULT_MIN * 60000UL; /* GPS search max ms; searchtime cmd 2~10 min, flash-saved */
 static uint8_t  gpsPreFixOk    = 0;    /* 预搜结果??=拿到有效坐标 */
 static uint32_t gpsPreSec = 0;
 static uint32_t gpsPreBytes = 0;
@@ -1065,7 +1065,7 @@ static void sendReadInfoMessage(void)
              MSG_TYPE_READINFO, deviceName, (unsigned long)uidW);
 #endif
   } else if (readInfoValue == 7) {
-    /* configured max GPS search time (searchtime cmd, 1~10 min) */
+    /* configured max GPS search time (searchtime cmd, 2~10 min) */
 #if TX_COUNT_ENABLE
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|srch|%lus|%lu|",
              MSG_TYPE_READINFO, deviceName,
@@ -2616,11 +2616,19 @@ static void gpsAddSearchTime(uint32_t ms)
   gpsDaySearchMs += ms;
 }
 
+/* No-signal early-stop threshold: half of configured search time, min 2 min. */
+static uint32_t gpsEmptyLimitMs(void)
+{
+  uint32_t half = gpsSearchMaxMs / 2u;
+  return half > GPS_EMPTY_MS ? half : GPS_EMPTY_MS;
+}
+
 static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs)
 {
   if (!gpsBatteryOk()) return 0u;
   gpsNoSignalStop = 0;
   uint32_t startTick  = HAL_GetTick();
+  uint32_t emptyLimit = gpsEmptyLimitMs();
   Safety_Begin(STAGE_GPS, timeoutMs + 3000u);
   uint32_t elapsed;
   uint32_t lastStatus = 0;   /* 上次打印状态行的时刻（相对 startTick 的毫秒数??*/
@@ -2652,9 +2660,10 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs)
     }
 
     if (!gpsContTotalMin && gpsSignal.empty &&
-        HAL_GetTick() - gpsSignal.emptySince >= GPS_EMPTY_MS) {
+        HAL_GetTick() - gpsSignal.emptySince >= emptyLimit) {
       gpsNoSignalStop = 1;
-      printf("[GPS] no tracked satellite for 120s, stop early\r\n");
+      printf("[GPS] no tracked satellite for %lus, stop early\r\n",
+             (unsigned long)(emptyLimit / 1000u));
       gpsAddSearchTime(HAL_GetTick() - startTick);
       return 0;
     }
@@ -3119,7 +3128,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
             }
           }
         }
-        /* searchtime: 9|dev|searchtime|N - GPS search max N minutes (1~10),
+        /* searchtime: 9|dev|searchtime|N - GPS search max N minutes (2~10),
          * saved to flash, applied immediately (presearch/tracking follow it) */
         else if (strcmp(fields[2], "srch") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
@@ -3135,7 +3144,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
                 comAckNeedReport = 1;
               }
             } else {
-              printf("[CMD] srch 越界(%d)，范围1~10分钟\r\n", newMin);
+              printf("[CMD] srch 越界(%d)，范围2~10分钟\r\n", newMin);
             }
           }
         }

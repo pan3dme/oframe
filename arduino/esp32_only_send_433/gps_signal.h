@@ -6,7 +6,7 @@
 #include <string.h>
 
 #define GSV_FRESH_MS 6000u
-#define GPS_EMPTY_MS 120000u
+#define GPS_EMPTY_MS 120000u  /* minimum no-signal wait; actual = max(this, search/2) */
 #define GPS_LOST_MS 30000u
 #define GPS_STEP_MS 60000u
 #define GPS_EXT_DEFAULT_MIN 4u
