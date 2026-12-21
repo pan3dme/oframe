@@ -784,9 +784,71 @@ function getLoraRxQueue() {
   return state.loraRxQueue.slice()
 }
 
-// 解析单条 [LORA RX] 行 → { deviceId, type, lorastr, ts, battery }
-//   格式："[LORA RX] 2|v3-5|1797033601|99|1 rssi=-78 snr=8"
-//   ts 用接收时刻（item.ts），第2段是目标设备，第4段是电量：
+// 取 [LORA RX] 行里的设备/中继时间 t=（秒或毫秒）；没有返回 0。
+// 固件把本地墙面时间编码成“伪 UTC”秒（UTC getter 才还原正确墙面时间）。
+function _loraRxRawTMs(item) {
+  const text = (item && item.text !== undefined)
+    ? item.text
+    : (typeof item === 'string' ? item : '')
+  const mt = String(text).match(/\bt=(-?\d+(?:\.\d+)?)/i)
+  if (!mt) return 0
+  const n = Number(mt[1])
+  if (isNaN(n) || n <= 0) return 0
+  const ms = String(Math.abs(n)).length >= 12 ? n : n * 1000
+  return (isFinite(ms) && ms > 0) ? Math.round(ms) : 0
+}
+
+// 统一取 [LORA RX] 的“有效上报时间”真实 epoch ms（供排序/倒计时/离线判断）：
+// 优先设备 t=（把伪 UTC 的墙面时间按本地时区还原），没有时回退接收时刻 item.ts。
+function getLoraRxEffectiveTs(item) {
+  const tMs = _loraRxRawTMs(item)
+  if (tMs) {
+    const d = new Date(tMs)
+    if (!isNaN(d.getTime())) {
+      const localMs = new Date(
+        d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(),
+        d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()
+      ).getTime()
+      if (!isNaN(localMs)) return localMs
+    }
+    return tMs
+  }
+  return (item && item.ts) ? Number(item.ts) : 0
+}
+
+function _fmtLocalTime(ms) {
+  if (!ms || !isFinite(ms)) return ''
+  const d = new Date(ms)
+  if (isNaN(d.getTime())) return ''
+  const p = (n) => String(n).padStart(2, '0')
+  return d.getFullYear() + '/' + p(d.getMonth() + 1) + '/' + p(d.getDate()) +
+    ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
+}
+
+function _fmtUtcWallTime(ms) {
+  if (!ms || !isFinite(ms)) return ''
+  const d = new Date(ms)
+  if (isNaN(d.getTime())) return ''
+  const p = (n) => String(n).padStart(2, '0')
+  return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) +
+    ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds())
+}
+
+// 与蓝牙接收列表完全一致的显示时间串：有 t= 用伪 UTC 墙面时间（YYYY-MM-DD HH:mm:ss），
+// 没有 t= 用接收时刻的本地时间（YYYY/MM/DD HH:mm:ss）。设备记录里的蓝牙行统一用这个串。
+function getLoraRxEffectiveRawTime(item) {
+  const tMs = _loraRxRawTMs(item)
+  if (tMs) {
+    const s = _fmtUtcWallTime(tMs)
+    if (s) return s
+  }
+  const recv = (item && item.ts) ? Number(item.ts) : 0
+  return recv ? _fmtLocalTime(recv) : ''
+}
+
+// 解析单条 [LORA RX] 行 → { deviceId, type, lorastr, ts, rawTime, battery }
+//   格式："[LORA RX] 2|v3-5|1797033601|99|1 dev=v3-5 t=1797033601 rssi=-78 snr=8"
+//   ts 用有效上报时间（优先 t=，否则接收时刻 item.ts），第2段是目标设备，第4段是电量：
 //   对时(2) / 定位(1) / 跟踪(5) 都直接取第4段，空段视为无电量
 function _parseLoraRxLine(item) {
   if (!item) return null
@@ -803,7 +865,7 @@ function _parseLoraRxLine(item) {
   const type = (parts[0] || '').trim()
   const deviceId = (parts[1] || '').trim()
   if (!deviceId) return null
-  const ts = (item && item.ts) ? Number(item.ts) : 0
+  const ts = getLoraRxEffectiveTs(item)
   let battery = ''
   if (type === '2' && parts.length >= 4) {
     const b = parseInt(parts[3], 10)
@@ -831,7 +893,7 @@ function _parseLoraRxLine(item) {
       }
     }
   }
-  return { deviceId, type, lorastr: body, ts, battery, lat, lng }
+  return { deviceId, type, lorastr: body, ts, rawTime: getLoraRxEffectiveRawTime(item), battery, lat, lng }
 }
 
 // 每台设备最新一条 [LORA RX] 记录的时间（供设备列表状态判断用）。
@@ -846,11 +908,7 @@ function getLoraRxLatestByDevice() {
     if (!rec || !rec.ts) continue
     const prev = map[rec.deviceId]
     if (!prev || rec.ts > prev.ts) {
-      const d = new Date(rec.ts)
-      const p2 = (n) => String(n).padStart(2, '0')
-      const rawTime = d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate() +
-        ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds())
-      map[rec.deviceId] = { ts: rec.ts, rawTime, type: rec.type, lorastr: rec.lorastr }
+      map[rec.deviceId] = { ts: rec.ts, rawTime: rec.rawTime, type: rec.type, lorastr: rec.lorastr }
     }
   }
   return map
@@ -869,14 +927,10 @@ function getLoraRxLatestValidGps() {
     if (!rec || rec.type !== '1') continue
     if (rec.lat === null || rec.lng === null) continue
     if (!best || rec.ts > best.ts) {
-      const d = new Date(rec.ts)
-      const p2 = (n) => String(n).padStart(2, '0')
-      const rawTime = d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate() +
-        ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds())
       best = {
         deviceId: rec.deviceId,
         lorastr: rec.lorastr,
-        rawTime,
+        rawTime: rec.rawTime,
         upDateDevice: state.connectedDeviceName || rec.deviceId,
         lat: rec.lat,
         lng: rec.lng,
@@ -892,11 +946,15 @@ function getLoraRxLatestValidGps() {
 function getLoraRxBatteryByDevice() {
   try { if (!state.loraRxList.length) loadLoraRxCache() } catch (e) { /* ignore */ }
   const map = {}
+  const bestTs = {}
   const list = state.loraRxList || []
   for (let i = 0; i < list.length; i++) {
     const rec = _parseLoraRxLine(list[i])
     if (!rec || !rec.battery) continue
-    if (!map[rec.deviceId]) map[rec.deviceId] = rec.battery
+    if (!bestTs[rec.deviceId] || rec.ts > bestTs[rec.deviceId]) {
+      bestTs[rec.deviceId] = rec.ts
+      map[rec.deviceId] = rec.battery
+    }
   }
   return map
 }
@@ -1062,6 +1120,8 @@ module.exports = {
   getLoraRxLatestByDevice,
   getLoraRxLatestValidGps,
   getLoraRxBatteryByDevice,
+  getLoraRxEffectiveTs,
+  getLoraRxEffectiveRawTime,
   clearLoraRx,
   clearAllCache,
   resolveDeviceDisplayNames,

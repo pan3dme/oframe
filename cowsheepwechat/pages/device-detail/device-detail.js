@@ -493,7 +493,7 @@ Page({
   _isDormantNow(configLorastr, rawTime) {
     // 如果最后上报时间超过1小时，直接判定为休眠
     if (rawTime) {
-      const lastTime = new Date(rawTime).getTime()
+      const lastTime = new Date(String(rawTime).replace(/-/g, '/')).getTime()
       if (!isNaN(lastTime)) {
         const oneHourAgo = Date.now() - 3600000
         if (lastTime < oneHourAgo) {
@@ -693,14 +693,7 @@ Page({
     const filtered = type === 0 ? items : items.filter(it => String(it.msgType) === String(type))
 
     // 时间倒序（最新在前）
-    filtered.sort((a, b) => {
-      const ta = new Date(a.rawTime).getTime()
-      const tb = new Date(b.rawTime).getTime()
-      if (isNaN(ta) && isNaN(tb)) return 0
-      if (isNaN(ta)) return 1
-      if (isNaN(tb)) return -1
-      return tb - ta
-    })
+    filtered.sort((a, b) => this._cmpRecordTime(a, b))
     return filtered
   },
 
@@ -735,7 +728,7 @@ Page({
       : lorastr
 
     return {
-      _key: 'offline_' + idx + '_' + rawTime,
+      _key: 'offline_' + (src.ts || 0) + '_' + idx + '_' + rawTime,
       deviceId: src.deviceId || this.data.deviceId,
       upDateDevice,
       upDateDeviceAlias,
@@ -747,6 +740,7 @@ Page({
       date: date || '-',
       time_part: time_part || '',
       rawTime,
+      ts: src.ts || 0,
       bgColor: this._devicePastel(upDateDevice),
       deviceColor: this._deviceColor(upDateDevice),
       fromBle: !!src.fromBle
@@ -756,7 +750,7 @@ Page({
   // ========== 蓝牙 [LORA RX] 缓存合并进设备记录 ==========
   // 从 bleManager 的 LORA RX 缓存解析出本设备的记录源项（结构对齐 _parseRecords 的输入）
   // 每条 [LORA RX] 行格式： "[LORA RX] 8|v3-107|1797033601|... rssi=-51 snr=6"
-  // 第2段是目标设备，用它与当前 deviceId 比对；时间用接收时刻 ts（缓存每条自带）。
+  // 第2段是目标设备，用它与当前 deviceId 比对；时间用有效上报时间（优先 t=，否则接收时刻）。
   _parseBleRxCache() {
     const deviceId = this.data.deviceId
     if (!deviceId) return []
@@ -782,12 +776,14 @@ Page({
       if (parts.length < 2) return
       // 只保留目标设备 = 当前查看设备的记录
       if (parts[1] !== deviceId) return
-      // 时间：接收时刻 ts 格式化成网络同款 YYYY/M/D HH:mm:ss（排序/显示一致）
-      const ts = (item && item.ts) ? Number(item.ts) : 0
-      const rawTime = ts ? getApp().formatTime(new Date(ts)) : '-'
+      // 时间：与蓝牙接收列表完全统一——有 t= 用墙面时间串，没有 t= 用接收时刻本地串；
+      // 排序/倒计时用真实 epoch ms（ts）。
+      const ts = bleManager.getLoraRxEffectiveTs(item)
+      const rawTime = bleManager.getLoraRxEffectiveRawTime(item) || '-'
       srcList.push({
         deviceId: deviceId,
         lorastr: lorastr,
+        ts: ts,
         rawTime: rawTime,
         // 上报设备：优先用蓝牙行的 dev 字段（如 v3-119），没有再回退当前连接设备/目标设备
         upDateDevice: (dev || bleManager.getState().connectedDeviceName || deviceId),
@@ -812,18 +808,18 @@ Page({
       const msgType = String(src.lorastr || '').split('|')[0]
       if (type !== 0 && String(msgType) !== String(type)) return
       const item = this._buildCacheRecordItem(src, idx++)
-      item._key = 'ble_' + idx + '_' + item.rawTime
+      item._key = 'ble_' + (item.ts || 0) + '_' + idx + '_' + item.rawTime
       item.fromBle = true
       net.push(item)
     })
-    net.sort((a, b) => this._cmpRawTime(a.rawTime, b.rawTime))
+    net.sort((a, b) => this._cmpRecordTime(a, b))
     return net
   },
 
-  // rawTime 倒序比较（最新在前），无效时间排末尾
-  _cmpRawTime(ra, rb) {
-    const ta = new Date(ra).getTime()
-    const tb = new Date(rb).getTime()
+  // 记录时间倒序比较（最新在前），无效时间排末尾；优先用统一的有效时间戳 ts
+  _cmpRecordTime(a, b) {
+    const ta = (a && a.ts) ? Number(a.ts) : new Date((a && a.rawTime) || '').getTime()
+    const tb = (b && b.ts) ? Number(b.ts) : new Date((b && b.rawTime) || '').getTime()
     if (isNaN(ta) && isNaN(tb)) return 0
     if (isNaN(ta)) return 1
     if (isNaN(tb)) return -1
