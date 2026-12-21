@@ -186,9 +186,17 @@ Page({
     this.setData({ cmdText: e.detail.value, quickSelected: 0 })
   },
 
-  // time 参数输入（发送时自动注入到指令JSON）
-  onCmdTimeInput(e) {
-    this.setData({ cmdTime: e.detail.value })
+  // time 参数：中继指令缓存时间，0=永久，30/60 分钟；发送时自动注入到指令JSON
+  onCmdTimeTap() {
+    const options = [0, 30, 60]
+    wx.showActionSheet({
+      itemList: ['0（永久）', '30 分钟', '60 分钟'],
+      success: (res) => {
+        const n = options[res.tapIndex]
+        if (n === undefined) return
+        this.setData({ cmdTime: String(n) })
+      }
+    })
   },
 
   // ========== 快捷按钮 ==========

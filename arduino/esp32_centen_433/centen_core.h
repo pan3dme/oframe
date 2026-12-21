@@ -81,6 +81,9 @@ bool centen_lora_enabled(void);
 uint32_t centen_freq_hz(void);
 uint8_t centen_tx_power(void);
 const char *centen_device_name(void);
+/* LoRa �6X
+P10~100ؤ100	1 DTU � cache �nvE */
+uint16_t centen_cache_limit(void);
 /* BLE 广播名（设备名+频段后缀），让小程序用它作 deviceId 发的命令也能被识别。 */
 void centen_set_ble_alias(const char *alias);
 uint32_t centen_report_interval_ms(void);

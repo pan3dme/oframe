@@ -8,7 +8,7 @@
  * one length byte (bit 7 = timestamp still boot-relative), four epoch bytes,
  * then the same text as the DTU report. */
 #define CACHE_BYTES 3200u
-#define CACHE_LIMIT 100u
+static uint16_t cacheLimit = 100u;
 #define CHUNK 22u
 #define GAP_MS 250u
 #define RECORD_SIZE 120u  /* ESP32 RelayReasm.text, including its terminator */
@@ -68,7 +68,7 @@ void centen_relay_cache(const char *text, uint32_t epoch, uint8_t timePending)
     uint8_t size;
     if (!n || n >= RECORD_SIZE) return;
     size = (uint8_t)(n | (timePending ? 0x80u : 0u));
-    while (count >= CACHE_LIMIT || used + 1u + sizeof(epoch) + n > CACHE_BYTES) {
+    while (count >= cacheLimit || used + 1u + sizeof(epoch) + n > CACHE_BYTES) {
         take(NULL, 1u + sizeof(epoch) + (cache[head] & 0x7Fu));
         --count;
         if (remaining) --remaining;
@@ -77,6 +77,18 @@ void centen_relay_cache(const char *text, uint32_t epoch, uint8_t timePending)
     append(&epoch, sizeof(epoch));
     append(text, n);
     ++count;
+}
+
+void centen_relay_set_limit(uint16_t limit)
+{
+    if (limit < 10u) limit = 10u;
+    if (limit > 100u) limit = 100u;
+    cacheLimit = limit;
+    while (count > cacheLimit) {
+        take(NULL, 1u + sizeof(uint32_t) + (cache[head] & 0x7Fu));
+        --count;
+        if (remaining) --remaining;
+    }
 }
 
 /* Called when a valid wall clock arrives. Pending records keep their local

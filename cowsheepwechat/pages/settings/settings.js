@@ -146,6 +146,41 @@ Page({
     })
   },
 
+  // 快捷批量下发：向所有工作期间的中继设置 LoRa 缓存条数（20/50/100，默认100）
+  onSendCacheLimitTap() {
+    const options = [20, 50, 100]
+    wx.showActionSheet({
+      itemList: ['20 条', '50 条', '100 条（默认）'],
+      success: (res) => {
+        const n = options[res.tapIndex]
+        if (!n) return
+        const cmdText = JSON.stringify({ cmd: 'cache', value: n })
+        const that = this
+        wx.showLoading({ title: '查询中继...' })
+        this._loadRelaysAndWorkPeriod((relays, workRelays) => {
+          wx.hideLoading()
+          if (relays.length === 0) {
+            wx.showToast({ title: '未找到可用中继（无ProductKey/密钥）', icon: 'none' })
+            return
+          }
+          if (workRelays.length === 0) {
+            wx.showToast({ title: '当前没有处于工作期间的中继', icon: 'none' })
+            return
+          }
+          wx.showModal({
+            title: '下发缓存条数',
+            content: '将向 ' + workRelays.length + ' 台工作期间的中继发送：\n' + cmdText + '\n（共 ' + relays.length + ' 台中继）',
+            confirmText: '发送',
+            cancelText: '取消',
+            success: (r) => {
+              if (r.confirm) that._broadcastCmdToRelays(workRelays, cmdText)
+            }
+          })
+        })
+      }
+    })
+  },
+
   // 加载设备列表 + 设备配置，筛出全部中继与当前"工作期间"的中继（与地图中心一致）
   _loadRelaysAndWorkPeriod(callback) {
     let devData = null

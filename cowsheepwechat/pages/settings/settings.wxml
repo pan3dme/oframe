@@ -39,6 +39,7 @@
       <view class="setting-right">
         <text class="setting-value link">{{mapCenterText}}</text>
         <view class="mini-btn" catchtap="onSendMapCenterTap">下发中继</view>
+        <view class="mini-btn" catchtap="onSendCacheLimitTap">缓存条数</view>
       </view>
     </view>
   </view>

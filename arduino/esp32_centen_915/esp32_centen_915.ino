@@ -112,14 +112,20 @@ static void cache_lora_rx(const char *text) {
     strncpy(r->text, text, sizeof(r->text) - 1);
     r->text[sizeof(r->text) - 1] = 0;
     cache_set_text_time(r->text, sizeof(r->text), r->epoch);
-    gRxCacheNext = (uint16_t)((gRxCacheNext + 1) % RX_CACHE_MAX);
-    if (gRxCacheCount < RX_CACHE_MAX) gRxCacheCount++;
+    uint16_t limit = centen_cache_limit();
+    if (gRxCacheCount > limit) {
+        gRxCacheCount = limit;
+        gRxCacheNext %= limit;
+    }
+    gRxCacheNext = (uint16_t)((gRxCacheNext + 1) % limit);
+    if (gRxCacheCount < limit) gRxCacheCount++;
 }
 
 /* A valid wall clock arrived: convert cached boot-relative receive times. */
 static void cache_time_sync(uint32_t epochNow, uint32_t nowMs) {
     uint16_t i;
-    uint16_t slot = (uint16_t)((gRxCacheNext + RX_CACHE_MAX - gRxCacheCount) % RX_CACHE_MAX);
+    uint16_t limit = centen_cache_limit();
+    uint16_t slot = (uint16_t)((gRxCacheNext + limit - gRxCacheCount) % limit);
     for (i = 0; i < gRxCacheCount; ++i) {
         RxCacheRec *r = &gRxCache[slot];
         if (r->timePending) {
@@ -128,7 +134,7 @@ static void cache_time_sync(uint32_t epochNow, uint32_t nowMs) {
             r->timePending = 0u;
             cache_set_text_time(r->text, sizeof(r->text), r->epoch);
         }
-        slot = (uint16_t)((slot + 1u) % RX_CACHE_MAX);
+        slot = (uint16_t)((slot + 1u) % limit);
     }
 }
 
@@ -137,7 +143,8 @@ static void cache_time_sync(uint32_t epochNow, uint32_t nowMs) {
  * 并通过 epoch 带出该帧接收时刻。 */
 static bool cache_pop_frame(char *buf, size_t size, uint32_t *epoch) {
     if (gRxCacheCount == 0) return false;
-    uint16_t slot = (uint16_t)((gRxCacheNext + RX_CACHE_MAX - gRxCacheCount) % RX_CACHE_MAX);
+    uint16_t limit = centen_cache_limit();
+    uint16_t slot = (uint16_t)((gRxCacheNext + limit - gRxCacheCount) % limit);
     const char *s = gRxCache[slot].text;
     const char *p = s;
     if (strncmp(p, "[LORA RX] ", 10) == 0) p += 10;   /* 跳过前缀(含空格) */
@@ -306,7 +313,8 @@ static void service_ble_replay(void) {
         gReplayActive = 0;
         return;
     }
-    uint16_t slot = (uint16_t)((gRxCacheNext + RX_CACHE_MAX - gRxCacheCount) % RX_CACHE_MAX);
+    uint16_t limit = centen_cache_limit();
+    uint16_t slot = (uint16_t)((gRxCacheNext + limit - gRxCacheCount) % limit);
     centen_queue_ble_text(gRxCache[slot].text);
     gRxCacheCount--;              /* ??????OLED ??C ?????*/
     gReplayTick = millis();

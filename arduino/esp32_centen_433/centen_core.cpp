@@ -34,6 +34,9 @@ static uint16_t centen_crc16(const uint8_t *data, uint16_t len) {
 
 static HardwareSerial *gDtu = NULL;
 static Preferences prefs;
+#define CENTEN_CACHE_LIMIT_MIN   10u
+#define CENTEN_CACHE_LIMIT_MAX   100u
+#define CENTEN_CACHE_LIMIT_DEF   100u
 static void (*gSerialBleSink)(const char *) = NULL;
 static uint8_t gBleLinked = 0;
 static uint8_t gBleQueryPause = 0;
@@ -43,6 +46,7 @@ static char gBleAlias[24] = "";   /* BLE 广播名（设备名+频段后缀）�
 static char gConfig[32] = "30,0M,0M";
 static char gCenter[32] = "";
 static uint8_t gPower = DEFAULT_POWER;
+static uint16_t gCacheLimit = CENTEN_CACHE_LIMIT_DEF;
 static uint32_t gFreqHz = DEFAULT_FREQ_HZ;
 static uint8_t gLoraSw = 1;
 static uint8_t gPrevLoraWin = 1;
@@ -634,8 +638,13 @@ void centen_save_settings(void) {
     prefs.putString("cent", gCenter);
     prefs.putUChar("power", gPower);
     prefs.putUInt("freq", gFreqHz);
+    prefs.putUInt("climit", gCacheLimit);
     prefs.end();
     ++gSeq;
+}
+
+uint16_t centen_cache_limit(void) {
+    return gCacheLimit;
 }
 
 static void load_settings(void) {
@@ -646,6 +655,7 @@ static void load_settings(void) {
     gFreqHz = prefs.getUInt("freq", DEFAULT_FREQ_HZ);
     gPower = prefs.getUChar("power", DEFAULT_POWER);
     gSeq = prefs.getUInt("seq", 0);
+    gCacheLimit = prefs.getUInt("climit", CENTEN_CACHE_LIMIT_DEF);
     gRebootReason = prefs.getUChar("rstreason", 0);
     if (gRebootReason) prefs.putUChar("rstreason", 0);
     prefs.end();
@@ -656,6 +666,8 @@ static void load_settings(void) {
     if (!config_valid(gConfig) || !config_windows_valid(gConfig)) strcpy(gConfig, "30,0M,0M");
     if (gFreqHz < 400000000UL || gFreqHz > 960000000UL) gFreqHz = DEFAULT_FREQ_HZ;
     if (gPower < 1 || gPower > max_tx_power()) gPower = DEFAULT_POWER;
+    if (gCacheLimit < CENTEN_CACHE_LIMIT_MIN || gCacheLimit > CENTEN_CACHE_LIMIT_MAX)
+        gCacheLimit = CENTEN_CACHE_LIMIT_DEF;
     sync_relay_center();
     gBootReportPending = (gRebootReason != 0);
     gConfigBootSent = 1;
@@ -1657,6 +1669,16 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
             esp_restart();
         } else {
             centen_debug_printf("[CMD] freq bad %s (400-960MHz)\r\n", v);
+        }
+    } else if (strcmp(c, "cache") == 0) {
+        uint32_t lim = 0;
+        if (parse_uint(v, CENTEN_CACHE_LIMIT_MIN, CENTEN_CACHE_LIMIT_MAX, &lim)) {
+            gCacheLimit = (uint16_t)lim;
+            if (gCacheClear) gCacheClear();
+            centen_save_settings();
+            centen_debug_printf("[CMD] cache limit %u\r\n", (unsigned int)lim);
+        } else {
+            centen_debug_printf("[CMD] cache bad %s (10-100)\r\n", v);
         }
     } else if (strcmp(c, "info") == 0) {
         send_readinfo();

@@ -36,8 +36,8 @@
 
     <!-- time 参数：发送时自动附加到指令JSON，默认0 -->
     <view class="cmd-time-row">
-      <text class="cmd-time-label">⏱ time参数</text>
-      <input class="cmd-time-input" type="number" value="{{cmdTime}}" bindinput="onCmdTimeInput" placeholder="0" />
+      <text class="cmd-time-label">⏱ 指令缓存时间</text>
+      <view class="cmd-time-input" bindtap="onCmdTimeTap">{{cmdTime}} ▾</view>
     </view>
     
     <!-- 快捷按钮 -->

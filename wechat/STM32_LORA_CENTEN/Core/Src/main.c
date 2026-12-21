@@ -192,6 +192,7 @@ static uint8_t dtuNetTimeFailCount = 0;  // DTU 网络时间连续失败计数�
 static uint32_t rtcSendCount = 0;    // 对时上报计数�?
 static uint8_t localTxPower = DEFAULT_PWR; /* Persisted with the complete settings snapshot. */
 static uint32_t currentFreqHz = DEFAULT_FREQ; /* lorahz: saved separately, applied on RF wake */
+static uint16_t cacheLimit = 100u;  /* LoRa replay cache limit (10~100), persisted separately */
 static int batteryValue = 85;    /* 电量(%): 每次对时上报前 ADC 实测刷新，初值 85 */
 static char configStr[32] = "30,0M,0M"; // 默认配置: 30分钟上报周期,开机时间0M,接收时间0M（可通过DTU修改）�?
 static char centerStr[32] = "";      // 农场中心坐标 "lat,lng"（空=未设置）
@@ -234,6 +235,11 @@ static uint32_t dtuLastSendTick = 0; // 上次发送时间戳（用�?100ms 间
 #define FREQ_REC_OFF    336u
 #define FREQ_MAGIC      0x51524546u /* "FREQ" */
 #define FREQ_COMMIT     0x51524531u /* "FRE1" */
+
+/* LoRa cache count record: 16 bytes at +352, same page as lorahz. */
+#define CACHE_REC_OFF   352u
+#define CACHE_MAGIC     0x48434143u /* "CACH" */
+#define CACHE_COMMIT    0x4B434143u /* "CACK" */
 
 typedef struct {
   uint32_t magic;    /* NAME_MAGIC */
@@ -1429,6 +1435,13 @@ static uint32_t freq_record_read(uint32_t address) {
   return 0;
 }
 
+static uint16_t cache_record_read(uint32_t address) {
+  const uint32_t *p = (const uint32_t *)(address + CACHE_REC_OFF);
+  if (p[0] == CACHE_MAGIC && p[3] == CACHE_COMMIT && p[2] == ~p[1] &&
+      p[1] >= 10u && p[1] <= 100u) return (uint16_t)p[1];
+  return 0;
+}
+
 static uint8_t flash_program_hwords(uint32_t addr, const uint8_t *bytes,
                                     uint32_t len) {
   uint32_t off;
@@ -1444,16 +1457,18 @@ static uint8_t flash_save_all(void) {
   CentenSettingsRecord record;
   FLASH_EraseInitTypeDef eraseInit = {0};
   uint32_t pageError, address, oldFreq;
+  uint16_t oldCache;
   const CentenSettingsRecord *old = (const CentenSettingsRecord *)configActiveAddr;
   uint8_t ok = 1;
   oldFreq = configActiveAddr ? freq_record_read(configActiveAddr) : 0;
+  oldCache = configActiveAddr ? cache_record_read(configActiveAddr) : 0;
   centen_settings_prepare(&record, configStr, centerStr, deviceName,
                           localTxPower, configSequence + 1u);
   if (!centen_settings_valid(&record)) return 0;
   if (configActiveAddr && centen_settings_valid(old) &&
       strcmp(old->config, configStr) == 0 && strcmp(old->center, centerStr) == 0 &&
       strcmp(old->name, deviceName) == 0 && old->power == localTxPower &&
-      oldFreq == currentFreqHz) return 1;
+      oldFreq == currentFreqHz && oldCache == cacheLimit) return 1;
   address = configActiveAddr == CONFIG_PAGE_A ? CONFIG_PAGE_B : CONFIG_PAGE_A;
   eraseInit.TypeErase = FLASH_TYPEERASE_PAGES;
   eraseInit.PageAddress = address;
@@ -1473,7 +1488,16 @@ static uint8_t flash_save_all(void) {
     if (ok && !flash_program_hwords(address + FREQ_REC_OFF,
                                     (const uint8_t *)freqRec, sizeof(freqRec))) ok = 0;
   }
-  /* Settings commit is written last; the frequency record has its own commit. */
+  {
+    uint32_t cacheRec[4];
+    cacheRec[0] = CACHE_MAGIC;
+    cacheRec[1] = cacheLimit;
+    cacheRec[2] = ~cacheLimit;
+    cacheRec[3] = CACHE_COMMIT;
+    if (ok && !flash_program_hwords(address + CACHE_REC_OFF,
+                                    (const uint8_t *)cacheRec, sizeof(cacheRec))) ok = 0;
+  }
+  /* Settings commit is written last; frequency/cache records have their own commits. */
   if (ok && HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD,
       address + offsetof(CentenSettingsRecord, commit), CENTEN_CONFIG_COMMIT) != HAL_OK) ok = 0;
   HAL_FLASH_Lock();
@@ -1553,6 +1577,12 @@ static void loadConfigFromFlash(void) {
     if (!savedFreq) savedFreq = freq_record_read(CONFIG_PAGE_A);
     if (!savedFreq) savedFreq = freq_record_read(CONFIG_PAGE_B);
     if (savedFreq) currentFreqHz = savedFreq;
+  }
+  {
+    uint16_t savedCache = configActiveAddr ? cache_record_read(configActiveAddr) : 0;
+    if (!savedCache) savedCache = cache_record_read(CONFIG_PAGE_A);
+    if (!savedCache) savedCache = cache_record_read(CONFIG_PAGE_B);
+    if (savedCache) cacheLimit = savedCache;
   }
   syncRelayCenter();
   loraSwOn = 1;
@@ -2183,6 +2213,16 @@ static void parseDtuCommand(char *buf) {
     printf("[DTU] freq %luMHz boot\r\n", (unsigned long)mhz);
     HAL_Delay(500);
     recoveryReboot(CENTEN_FAULT_CMD);
+  } else if (strcmp(cmd, "cache") == 0) {
+    uint32_t lim;
+    if (!centen_parse_uint(val, 10u, 100u, &lim)) {
+      printf("[DTU] cache bad %s (10-100)\r\n", val);
+      return;
+    }
+    cacheLimit = (uint16_t)lim;
+    centen_relay_set_limit(cacheLimit);
+    if (!flash_save_all()) printf("[DTU] save fail\r\n");
+    printf("[DTU] cache %u\r\n", (unsigned int)lim);
   } else if (strcmp(cmd, "ren") == 0) {
     /* realyname 更换设备名字 */
     /* value 格式: "v3-10=v3-11"  �? 目标设备=v3-10, 新名�?v3-11 */
@@ -2667,6 +2707,7 @@ int main(void) {
   /* �?Flash 加载配置 */
   loadConfigFromFlash();
   loadNameFromFlash();   /* override default if a bindDeviceId was saved */
+  centen_relay_set_limit(cacheLimit);
   printf_logo();         /* now prints the persisted frequency */
   centen_debug_set_cmd_handler(processDebugCommandFrame); /* Pi USB-TTL commands */
 

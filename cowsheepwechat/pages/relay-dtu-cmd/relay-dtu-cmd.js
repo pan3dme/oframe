@@ -154,9 +154,17 @@ Page({
     })
   },
 
-  // time 参数输入（发送时自动注入到指令JSON）
-  onCmdTimeInput(e) {
-    this.setData({ cmdTime: e.detail.value })
+  // time 参数：中继指令缓存时间，0=永久，30/60 分钟；发送时自动注入到指令JSON
+  onCmdTimeTap() {
+    const options = [0, 30, 60]
+    wx.showActionSheet({
+      itemList: ['0（永久）', '30 分钟', '60 分钟'],
+      success: (res) => {
+        const n = options[res.tapIndex]
+        if (n === undefined) return
+        this.setData({ cmdTime: String(n) })
+      }
+    })
   },
 
   // ========== 快捷按钮 ==========
@@ -175,6 +183,21 @@ Page({
       cmdText: JSON.stringify({ cmd: 'freq', value: val, time: Number(this.data.cmdTime) || 0 }),
       quickSelected: 28,
       loraHzValue: val === 433 ? 915 : 433
+    })
+  },
+  // 缓存条数：20/50/100 三选一，默认100；填入 {"cmd":"cache","value":N} 后由用户点发送
+  onQuickCacheLimit() {
+    const options = [20, 50, 100]
+    wx.showActionSheet({
+      itemList: ['20 条', '50 条', '100 条（默认）'],
+      success: (res) => {
+        const n = options[res.tapIndex]
+        if (!n) return
+        this.setData({
+          cmdText: JSON.stringify({ cmd: 'cache', value: n, time: Number(this.data.cmdTime) || 0 }),
+          quickSelected: 29
+        })
+      }
     })
   },
   onQuickLoraSw() {

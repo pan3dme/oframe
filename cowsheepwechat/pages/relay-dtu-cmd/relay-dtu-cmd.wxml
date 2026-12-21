@@ -18,8 +18,8 @@
 
     <!-- time 参数：发送时自动附加到指令JSON，默认0 -->
     <view class="cmd-time-row">
-      <text class="cmd-time-label">⏱ time参数</text>
-      <input class="cmd-time-input" type="number" value="{{cmdTime}}" bindinput="onCmdTimeInput" placeholder="0" />
+      <text class="cmd-time-label">⏱ 指令缓存时间</text>
+      <view class="cmd-time-input" bindtap="onCmdTimeTap">{{cmdTime}} ▾</view>
     </view>
     
     <!-- 快捷按钮 -->
@@ -29,6 +29,7 @@
       <button class="quick-btn {{quickSelected === 21 ? 'quick-active' : ''}}" bindtap="onQuickReadInfo">ℹ️ 获取信息</button>
       <button class="quick-btn {{quickSelected === 16 ? 'quick-active' : ''}}" bindtap="onQuickTxPower">📡 发射功率</button>
       <button class="quick-btn {{quickSelected === 28 ? 'quick-active' : ''}}" bindtap="onQuickLoraHz">📻 LORA HZ({{loraHzValue}})</button>
+      <button class="quick-btn {{quickSelected === 29 ? 'quick-active' : ''}}" bindtap="onQuickCacheLimit">🗃 缓存条数</button>
       <button class="quick-btn {{quickSelected === 17 ? 'quick-active' : ''}}" bindtap="onQuickLoraSw">🔘 开关LORA({{loraSwValue}})</button>
       <button class="quick-btn {{quickSelected === 18 ? 'quick-active' : ''}}" bindtap="onQuickRelayReboot">🔄 重启中继</button>
       <button class="quick-btn {{quickSelected === 19 ? 'quick-active' : ''}}" bindtap="onQuickConfig">⚙️ 配置下发</button>
@@ -47,7 +48,7 @@
           <text class="action-input-label">value</text>
           <input class="action-input" value="{{actionValue}}" bindinput="onActionValueInput" placeholder="输入 value（数字或文本）" />
         </view>
-        <view class="action-hint">将生成：{"cmd":"act","value":value,"time":time参数}</view>
+        <view class="action-hint">将生成：{"cmd":"act","value":value,"time":指令缓存时间}</view>
       </view>
       <view class="modal-footer">
         <button class="modal-btn modal-btn-cancel" bindtap="onActionCancel">取消</button>
