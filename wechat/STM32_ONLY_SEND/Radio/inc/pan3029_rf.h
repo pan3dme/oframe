@@ -370,7 +370,7 @@ RF_Err_t rf_continous_tx_send_data(uint8_t *buf, uint8_t size);
 void rf_irq_process(void);
 uint32_t rf_get_chirp_time(uint8_t bw, uint8_t sf);
 bool check_cad_rx_inactive(uint32_t one_chirp_time);
-RF_Err_t rf_set_default_para(void);
+RF_Err_t rf_set_default_para(uint32_t freqHz);
 void set_test_mode1_reg(void);
 int rf_get_recv_flag(void);
 void rf_set_recv_flag(int status);

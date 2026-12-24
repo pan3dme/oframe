@@ -154,7 +154,7 @@ class Locator:
     def receive(self):
         self.advance(100)
         if self.cmd and self.ms-self.rx_start>=1800:
-            data=(b'9|v0-0|upgps|0' if self.cmd is True else self.cmd)+b'\0'
+            data=(b'9|v0-0|gps|0' if self.cmd is True else self.cmd)+b'\0'
             data+=struct.pack('<H',binascii.crc_hqx(data,0xffff))
             p=symbols['RxDoneParams']
             self.c.mem_write(p,data)
@@ -169,7 +169,7 @@ class Locator:
             if self.r('gpsExtLimit'):
                 self.call('gpsPumpRadio')
         self.call('OnMaster')
-        assert self.rx==1 and not self.r('gpsPowerState',1) and self.powerups<=1,(self.rx,self.sent,self.powerups)
+        assert self.rx==1 and not self.r('gpsPowerState',1) and self.powerups<=2,(self.rx,self.sent,self.powerups)
         assert self.sent[0].startswith('1|v0-0|') and len(self.sent)==1+extra,self.sent
         if extra:
             assert self.sent[0].startswith('1|v0-0|0.0,0.0|')
@@ -192,31 +192,45 @@ if __name__ == '__main__':
     a.w('nextTxTimestamp',slot-244)
     a.call('OnMaster')
     assert a.rx==1 and a.sent[0].startswith('1|v0-0|0.0,0.0|') and not a.powerups
-    assert a.sent[0].endswith('|0B|0|S|V2.25|')
+    assert a.sent[0].endswith('|0B|0|S|V2.29|')
     a=Locator()
     a.c.mem_write(symbols['configStr'],b'30,0M,00,6\0')
     a.call('OnMaster')
     assert a.rx==1 and a.sent[0].startswith('2|v0-0|') and not a.powerups
     a=Locator(empty).run()
     assert a.pre in range(120000,124001)
-    assert a.sent[0].endswith('|121|N|V2.25|'), a.sent
+    assert a.sent[0].endswith('|121|N|V2.29|'), a.sent
     for data in (b'',weak,multi,bad,good[:-4]+b'00\r\n'):
         a=Locator(data).run()
         assert a.pre==241000 and '0.0,0.0' in a.sent[0]
         expected='X' if not data else 'W' if data==weak else 'D'
-        assert a.sent[0].endswith('|240|'+expected+'|V2.25|'), a.sent
+        assert a.sent[0].endswith('|240|'+expected+'|V2.29|'), a.sent
+        assert a.powerups==(1 if data else 2), (data, a.powerups)
+        if data==bad:
+            assert a.r('gpsNmeaCount')>0
+        if not data or data==good[:-4]+b'00\r\n':
+            assert a.r('gpsNmeaCount')==0
+    a=Locator(sky=lambda ms: b'' if ms<33000 else weak).run()
+    assert a.powerups==2 and a.r('gpsNmeaCount')>0 and '|W|' in a.sent[0]
+    a=Locator(sky=b'',fix=35000).run()
+    assert a.powerups==2 and '|A08|' in a.sent[0]
+    a=Locator(sky=b'')
+    a.w('nextTxTimestamp',slot-244+35)
+    a.call('gpsPreSearch')
+    assert a.powerups==1 and a.ms<=32000
+    print('PASS: zero UART restarts once, no-fix data does not restart, deadline retained')
     assert Locator(empty+nmea('GNGSA,A,3,10,13,15,20,,,,,,,,,2.5,2.0,1.5,1')).run().pre==241000
     assert Locator(lambda t: empty if t < 90000 else b'').run().pre==241000
-    assert Locator(battery=29).run().sent[0].endswith('|0B|0|B|V2.25|')
-    assert Locator(battery=39).run().sent[0].endswith('|240|B|V2.25|')
+    assert Locator(battery=29).run().sent[0].endswith('|0B|0|B|V2.29|')
+    assert Locator(battery=39).run().sent[0].endswith('|240|B|V2.29|')
     assert Locator(battery=40).run().ms==301000
     a=Locator(battery=60).run()
-    assert a.ms==481000 and a.sent[0].endswith('|243|E|V2.25|'),a.sent
+    assert a.ms==481000 and a.sent[0].endswith('|243|E|V2.29|'),a.sent
     assert Locator(fix=450000).run(1).ms<453000
     assert Locator(lambda t: strong if t<332000 else weak).run().ms==361000
-    assert Locator(cmd=b'9|v0-0|extendtime|2').run().ms==361000
-    assert Locator(cmd=b'9|v0-0|extendtime|0').run().ms<250000
-    assert Locator(cmd=b'9|v0-0|extendtime|10').run().ms==841000
+    assert Locator(cmd=b'9|v0-0|extm|2').run().ms==361000
+    assert Locator(cmd=b'9|v0-0|extm|0').run().ms<250000
+    assert Locator(cmd=b'9|v0-0|extm|10').run().ms==841000
     assert Locator(lambda t: strong if t<=241000 else empty+nmea('BDGSV,1,1,00,0')).run().ms<275000
     assert Locator(lambda t: strong if t<=241000 else weak).run().ms==301000
     assert Locator(lambda t: weak if t<220000 else three,fix=258000).run(1).ms<260000
@@ -228,7 +242,7 @@ if __name__ == '__main__':
     a=Locator(fix=245000)
     a.w('debugEnabled',1,1)
     a.run(1)
-    assert a.sent[0].endswith('|E|V2.25|1|') and a.sent[1].endswith('|R08|2|')
+    assert a.sent[0].endswith('|E|V2.29|1|') and a.sent[1].endswith('|R08|2|')
     a=Locator(fix=12500)
     a.w('debugEnabled',1,1)
     assert a.run().sent[0].endswith('|12|A08|1|')
@@ -238,13 +252,13 @@ if __name__ == '__main__':
     for mode,source in [('0','U'),('1','T')]:
         a=Locator(fix=10000)
         a.c.mem_write(symbols['configStr'],b'30,0M,00,6\0')
-        frames=a.command('upgps|'+mode)
+        frames=a.command('gps|'+mode)
         assert len(frames)==2 and frames[0].startswith('2|') and frames[1].startswith('5|'),frames
         assert frames[1].endswith('|'+source+'08|') and a.rx==1,frames
     a=Locator(sky=weak)
     a.c.mem_write(symbols['configStr'],b'30,0M,00,6\0')
-    frames=a.command('upgps|0')
-    assert frames[-1].startswith('5|v0-0|0.0,0.0|') and frames[-1].endswith('|240|W|V2.25|'),frames
+    frames=a.command('gps|0')
+    assert frames[-1].startswith('5|v0-0|0.0,0.0|') and frames[-1].endswith('|240|W|V2.29|'),frames
     # Boundary frames with both count and status. Use the actual TX/CRC path.
     a=Locator(battery=99)
     a.w('debugEnabled',1,1)
@@ -261,37 +275,37 @@ if __name__ == '__main__':
         assert len(a.sent[-1])==45,a.sent
         return a.sent[-1]
     assert emit(1,b'R99')=='5|v3-99|-90.00000,-180.00000|99|1200|R99|999|'
-    assert emit(0,b'W')=='5|v3-99|0.0,0.0|99|1023.99K|1200|W|V2.25|999|'
+    assert emit(0,b'W')=='5|v3-99|0.0,0.0|99|1023.99K|1200|W|V2.29|999|'
     print('PASS: status A/R/U/T, N/W/E/B/X/D/S and firmware tag, worst-case lengths, count and CRC')
     print('All GPS slot tests passed.')
     # Commands enter through the real RX window, with NUL and CRC16.
     a=Locator()
     assert a.r('gpsExtendMin')==4
-    assert a.command('readinfo|10')[-1]=='8|v0-0|extendtime|4|'
-    assert len(a.command('extendtime|6'))==1
+    assert a.command('info|10')[-1]=='8|v0-0|extm|4|'
+    assert len(a.command('extm|6'))==1
     assert a.r('gpsExtendMin')==6 and a.r('gpsSearchMaxMs')==240000
-    assert a.command('readinfo|10')[-1]=='8|v0-0|extendtime|6|'
+    assert a.command('info|10')[-1]=='8|v0-0|extm|6|'
     a.w('debugEnabled',1,1)
-    assert a.command('extendtime|10|')[-1].startswith('8|v0-0|extendtime|10|')
+    assert a.command('extm|10|')[-1].startswith('8|v0-0|extm|10|')
     for value in ('11','-1','4x','1.5','','0|extra','9999999999'):
-        assert len(a.command('extendtime|'+value))==1
-    assert len(a.command('extendtime|1','v0-9'))==1
+        assert len(a.command('extm|'+value))==1
+    assert len(a.command('extm|1','v0-9'))==1
     assert a.r('gpsExtendMin')==10
-    assert a.command('searchtime|7')[-1].startswith('8|v0-0|searchtime|7|')
+    assert a.command('srch|7')[-1].startswith('8|v0-0|srch|7|')
     assert a.r('gpsExtendMin')==10 and a.r('gpsSearchMaxMs')==420000
-    assert a.command('readinfo|7')[-1].startswith('8|v0-0|SRCH|420s|')
-    assert a.command('extendtime|0')[-1].startswith('8|v0-0|extendtime|0|')
+    assert a.command('info|7')[-1].startswith('8|v0-0|srch|420s|')
+    assert a.command('extm|0')[-1].startswith('8|v0-0|extm|0|')
     assert a.r('gpsExtendMin')==0 and a.r('gpsSearchMaxMs')==420000
-    print('PASS: extendtime target, range, disable, acknowledgements and independent readback')
+    print('PASS: extm target, range, disable, acknowledgements and independent readback')
     # Exercise production NvStore on simulated flash, including legacy 4-byte records.
     n=a.erases
-    a.command('extendtime|0')
+    a.command('extm|0')
     assert n==a.erases
     b=Locator()
     b.c.mem_write(0x0800e000,bytes(a.c.mem_read(0x0800e000,8192)))
     b.call('loadSearchTimeFromFlash')
     assert b.r('gpsExtendMin')==0 and b.r('gpsSearchMaxMs')==420000
-    b.command('extendtime|3')
+    b.command('extm|3')
     b.c.mem_write(0x0800fc00,b'\xff'*1024)
     b.w('gpsSearchMaxMs',240000)
     b.w('gpsExtendMin',4)

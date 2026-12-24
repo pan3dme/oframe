@@ -2574,10 +2574,10 @@ void set_test_mode1_reg(void)
 }
 /**
  * @brief set rf default para
- * @param[in] <none>
+ * @param[in] freqHz configured channel in Hz
  * @return result
  */
-RF_Err_t rf_set_default_para(void)
+RF_Err_t rf_set_default_para(uint32_t freqHz)
 {
 	
 #if defined( USE_MODEM_LORA )		
@@ -2585,11 +2585,11 @@ RF_Err_t rf_set_default_para(void)
 #endif
 	RF_ASSERT(rf_set_crc(CRC_OFF));//开启CRC	
  
-    RF_ASSERT(rf_set_freq(DEFAULT_FREQ));
+    RF_ASSERT(rf_set_freq(freqHz));
     RF_ASSERT(rf_set_code_rate(DEFAULT_CR));
     RF_ASSERT(rf_set_bw(DEFAULT_BW));
     RF_ASSERT(rf_set_sf(DEFAULT_SF));	   
     RF_ASSERT(rf_set_tx_power(DEFAULT_PWR));
-	  printf("频率= %d  SF=%d   BW=%d  CR=%d \r\n",DEFAULT_FREQ,DEFAULT_SF,DEFAULT_BW,DEFAULT_CR);
+	  printf("频率= %lu  SF=%d   BW=%d  CR=%d \r\n",(unsigned long)freqHz,DEFAULT_SF,DEFAULT_BW,DEFAULT_CR);
     return OK;
 }

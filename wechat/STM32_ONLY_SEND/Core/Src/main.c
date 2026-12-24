@@ -27,6 +27,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <stddef.h>
 #include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
@@ -46,7 +47,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER     "V2.27"
+#define DEMO_VER     "V2.29"
 #define GPS_MIN_BATTERY_PCT 30u /* below this: GPS off; LoRa remains available */
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
@@ -107,12 +108,14 @@ static uint8_t debugEnabled = 1;   /* debug 指令值（0/1，Flash 持久化，
 #define SRCHTM_MAGIC        0xA5A55A5F  /* change to invalidate flash data */
 #define VER_FLASH_ADDR      0x0800E000  /* firmware version marker (8th page from end) */
 #define VER_MAGIC           0xA5A55A60  /* change to invalidate version marker */
-#define APP_VERSION         36u          /* bump on EVERY new program: if it differs
+#define APP_VERSION         38u          /* bump on EVERY new program: if it differs
                                        * from the Flash marker, the first cycle
                                        * reports all readinfo items once, then
                                        * the new version is stored */
 #define GPS_SEARCH_MIN_MIN  2           /* searchtime cmd: min (minutes) */
 #define GPS_SEARCH_MAX_MIN  10          /* searchtime cmd: max (minutes) */
+#define GPS_ZERO_RETRY_MS 30000u
+#define GPS_RESTART_OFF_MS 1000u
 #define GPS_SEARCH_DEFAULT_MIN 4       /* default search max (minutes) */
 
 /* 上报间隔：由 configStr ??1 段决定（分钟），??"30,0M,3t,6" = 30 分钟
@@ -245,6 +248,7 @@ static uint32_t lastCountdownShown = 0u; /* ???è????????é????????????§???????
  * 每完成一??OnMaster 递减一次；掉电重启重新??3 ??*/
 static uint32_t bootTxRounds = 0;   /* uplink frames since boot, independent of wire counter */
 static uint8_t  fastStartRounds = 3;
+static uint32_t currentFreqHz = DEFAULT_FREQ;
 static uint8_t  currentTxPower = DEFAULT_PWR;  /* 当前发射功率（从 Flash 加载或指令修改） */
 static uint8_t  deviceCount    = 30;  /* 分时隙上报的子设备总台数（默认 30，可??
                                        * devicecount 指令下发并持久化??Flash??*/
@@ -343,6 +347,7 @@ static GpsFix_t     gpsFix;
 static uint8_t      gpsFixValid = 0;   /* 最近一??GGA 是否有效定位 */
 static volatile uint8_t gpsPowerState = 0; /* 当前 PB15 状态：1=上电搜星, 0=断电
                                         * （断电诊断用：断电时不该有串口数据） */
+static uint32_t gpsNmeaCount;
 static volatile uint32_t gpsRxCount = 0;    /* 收到的字节数（诊断用??*/
 static uint32_t     gpsFixTick = 0;    /* 最近一次拿到有效定位的时刻（HAL_GetTick??*/
 static uint8_t      gpsPrintEn = 0;    /* GPS 打印总开关（1=打印, 0=静默??
@@ -606,23 +611,35 @@ typedef struct {
   uint8_t mode;
   uint8_t debug;
   uint16_t format;
+  uint32_t freqHz; /* V2.28: append, do not move any V2.25-27 fields. */
 } RuntimeSettings;
 #define RUNTIME_FORMAT 0x5246u
 
+/* PAN3029 calibration and PA tables have a gap between the two bands. */
+static uint8_t supportedMHz(uint32_t mhz)
+{
+  return (mhz >= 405u && mhz <= 565u) || (mhz >= 810u && mhz <= 960u);
+}
+
 static void saveRuntimeSettings(void)
 {
-  RuntimeSettings cfg = {APP_VERSION, sendModeVal, debugEnabled, RUNTIME_FORMAT};
+  RuntimeSettings cfg = {APP_VERSION, sendModeVal, debugEnabled, RUNTIME_FORMAT, currentFreqHz};
   nvSaveOrReset(VER_FLASH_ADDR, VER_MAGIC, &cfg, sizeof(cfg));
 }
 
 static void checkVersionReportFlag(void)
 {
-  RuntimeSettings cfg;
-  if (NvStore_Load(VER_FLASH_ADDR, VER_MAGIC, &cfg, sizeof(cfg), 0u) &&
+  RuntimeSettings cfg = {0};
+  uint8_t full = NvStore_Load(VER_FLASH_ADDR, VER_MAGIC, &cfg, sizeof(cfg), 0u);
+  if ((full || NvStore_Load(VER_FLASH_ADDR, VER_MAGIC, &cfg,
+                            offsetof(RuntimeSettings, freqHz), 0u)) &&
       cfg.format == RUNTIME_FORMAT && cfg.debug <= 1u) {
     sendModeVal = cfg.mode;
     debugEnabled = cfg.debug;
-    if (cfg.version == APP_VERSION) return;
+    if (full && cfg.freqHz % 1000000u == 0u && supportedMHz(cfg.freqHz / 1000000u)) {
+      currentFreqHz = cfg.freqHz;
+      if (cfg.version == APP_VERSION) return;
+    }
   }
   /* Unknown or version-only records keep the compiled defaults. */
   readInfoNeedReport = 1;
@@ -696,7 +713,7 @@ static uint8_t loraTryInit(void)
     HAL_Delay(20u);
     HAL_GPIO_WritePin(LORA_RST_GPIO_Port, LORA_RST_Pin, GPIO_PIN_SET);
     HAL_Delay(100u);
-    if (rf_init() == RF_OK && rf_set_default_para() == RF_OK &&
+    if (rf_init() == RF_OK && rf_set_default_para(currentFreqHz) == RF_OK &&
         rf_set_tx_power(currentTxPower) == RF_OK) break;
     HAL_Delay(200u);
   }
@@ -712,7 +729,7 @@ static void loraInitFirstTime(void)
 {
   if (!loraTryInit()) Safety_Reset(RESET_RADIO);
   printf("[LoRa] %dM SF%d 功率=%d\r\n",
-         DEFAULT_FREQ / 1000000, DEFAULT_SF, currentTxPower);
+         (int)(currentFreqHz / 1000000u), DEFAULT_SF, currentTxPower);
 }
 
 /**
@@ -1002,12 +1019,12 @@ static void sendReadInfoMessage(void)
 #if TX_COUNT_ENABLE
   snprintf(tx_msg, sizeof(tx_msg), "%d|%s|info|%uT|%luHZ|%ddbm|%s|%lu|",
            MSG_TYPE_READINFO, deviceName, (unsigned int)deviceCount,
-           (unsigned long)(DEFAULT_FREQ / 1000000u), (int)currentTxPower,
+           (unsigned long)(currentFreqHz / 1000000u), (int)currentTxPower,
            DEMO_VER, (unsigned long)tx_count);
 #else
   snprintf(tx_msg, sizeof(tx_msg), "%d|%s|info|%uT|%luHZ|%ddbm|%s|",
            MSG_TYPE_READINFO, deviceName, (unsigned int)deviceCount,
-           (unsigned long)(DEFAULT_FREQ / 1000000u), (int)currentTxPower, DEMO_VER);
+           (unsigned long)(currentFreqHz / 1000000u), (int)currentTxPower, DEMO_VER);
 #endif
   if (readInfoValue == 1) {
 #if TX_COUNT_ENABLE
@@ -1215,7 +1232,7 @@ static uint8_t gpsSearchAndReport(uint8_t useGpsType)
   uint32_t t0, searchSec;
 
   gpsPrintEn = 1;                    /* 搜星期间打开 GPS 打印 */
-  gpsRxCount = 0;                    /* 本轮字节数从 0 起算（连续模式下每轮独立统计??*/
+  /* gpsPowerOn resets the counter before enabling RX. Preserve startup bytes. */
 
   /* 搜星：最??GPS_WAIT_MIN_MS(给中继留准备时间), 上限 GPS_WAIT_TIMEOUT_MS */
   t0 = HAL_GetTick();
@@ -1412,6 +1429,7 @@ static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType)
     uint8_t  standbyThisSlot = 0;  /* 本轮已定位 → 间隔期 GPS 进 Standby 省电 */
 
     /* ??1 轮无条件执行：收??upgps 指令就是要立刻搜星上??*/
+    if (rounds) gpsRxCount = 0; /* new tracking round, UART already powered */
     rounds++;
     hasFix = gpsSearchAndReport(useGpsType);
     if (txGuardDue(rtc_read_counter())) return everFixed;
@@ -2376,6 +2394,7 @@ static uint8_t nmeaField(const char *line, uint8_t n, char *dst, uint8_t dstLen)
 static void parseNmeaLine(char *line)
 {
   if (strlen(line) < 10u || line[6] != ',' || !gpsChecksum(line)) return;
+  ++gpsNmeaCount;
   if (!strncmp(line + 3, "GSV", 3) || !strncmp(line + 3, "GSA", 3)) {
     gpsObserve(&gpsSignal, line, HAL_GetTick());
     return;
@@ -2598,9 +2617,10 @@ static void gpsPrintSearchStatus(uint32_t elapsedMs)
   formatTimestamp(getCurrentTimestamp(), rtcBuf, sizeof(rtcBuf));
   deg1e5ToStr(gpsFix.lat, latBuf);
   deg1e5ToStr(gpsFix.lng, lngBuf);
-  printf("[GPS] 定位=%u %s,%s 卫星=%u 耗时=%lus 收=%lu RTC=%s\r\n",
+  printf("[GPS] 定位=%u %s,%s 卫星=%u 耗时=%lus 收=%lu NMEA=%lu RTC=%s\r\n",
          (unsigned)gpsFixFresh(), latBuf, lngBuf, (unsigned)gpsFix.sats,
-         (unsigned long)(elapsedMs / 1000u), (unsigned long)gpsRxCount, rtcBuf);
+         (unsigned long)(elapsedMs / 1000u), (unsigned long)gpsRxCount,
+         (unsigned long)gpsNmeaCount, rtcBuf);
 }
 
 /* 把一段搜星耗时计入"当天累计"。以 Unix 自然日分界，跨天自动清零。
@@ -2629,6 +2649,8 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs)
   gpsNoSignalStop = 0;
   uint32_t startTick  = HAL_GetTick();
   uint32_t emptyLimit = gpsEmptyLimitMs();
+  uint8_t retried = 0u;
+  gpsNmeaCount = 0u;
   Safety_Begin(STAGE_GPS, timeoutMs + 3000u);
   uint32_t elapsed;
   uint32_t lastStatus = 0;   /* 上次打印状态行的时刻（相对 startTick 的毫秒数??*/
@@ -2671,6 +2693,23 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs)
         getCurrentTimestamp() + RADIO_WAKE_LEAD_SEC >= nextTxTimestamp) break;
     if (elapsed >= timeoutMs || txGuardDue(rtc_read_counter()))
       break;
+
+    /* No fix is not a UART fault. Retry only a completely silent module,
+     * inside this round's original time and watchdog budgets. */
+    if (!retried && !gpsRxCount && elapsed >= GPS_ZERO_RETRY_MS) {
+      const uint32_t need = GPS_RESTART_OFF_MS + GPS_PWR_ON_DELAY_MS + 1000u;
+      if (timeoutMs - elapsed >= need &&
+          (!gpsPreSearched || nextTxTimestamp > getCurrentTimestamp() +
+           RADIO_WAKE_LEAD_SEC + need / 1000u)) {
+        retried = 1u;
+        printf("[GPS UART] no bytes, power cycle 1/1\r\n");
+        gpsPowerOff();
+        wdg_feed();
+        HAL_Delay(GPS_RESTART_OFF_MS);
+        gpsPowerOn();
+        continue;
+      }
+    }
 
     wdg_feed();
     HAL_Delay(100);
@@ -3091,11 +3130,22 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
             }
           }
         }
-        /* relayreboot: 9|v0-0|relayreboot|  ?? 远程重启设备
-         * @note NVIC_SystemReset() 真复位（等同断电重启）：
-         *       RAM 全部清零（fastStartRounds/对时状??重试标志都回到初始）??
-         *       不是 STOP 深度休眠那种"睡一觉继??，重新走完整开机流程：
-         *       快速上??3 ????等对????恢复正常调度 */
+        /* 9|device|freq|MHz. Persist first, then restart on the new channel. */
+        else if (strcmp(fields[2], "freq") == 0 && field_count >= 4) {
+          if (cmdIsForMe(fields)) {
+            uint32_t mhz = gpsParseMHz(fields[3]);
+            if (!supportedMHz(mhz) || (field_count != 4 && !(field_count == 5 && !fields[4][0]))) {
+              printf("[CMD] freq: 405-565 or 810-960 MHz\r\n");
+            } else if (currentFreqHz != mhz * 1000000u) {
+              currentFreqHz = mhz * 1000000u;
+              saveRuntimeSettings();
+              printf("[CMD] freq=%lu MHz, reboot\r\n", (unsigned long)mhz);
+              HAL_Delay(100);
+              Safety_Reset(RESET_REMOTE);
+            }
+          }
+        }
+        /* 9|device|reset */
         else if (strcmp(fields[2], "reset") == 0) {
           if (cmdIsForMe(fields)) {
             printf("[CMD] 中继重启指令，即将复位\r\n");
@@ -3570,7 +3620,7 @@ int main(void)
   loadSearchTimeFromFlash();
   loadCenterFromFlash();
   loadDeviceCountFromFlash();
-  checkVersionReportFlag();  /* also restores sendmode and debug */
+  checkVersionReportFlag();  /* restores mode, debug and RF channel */
 
   /* 打印启动信息 */
   printf("\r\n[BOOT] LoRa初始化\r\n");

@@ -178,6 +178,17 @@ static int gpsPromising(const GpsSignal *g, uint32_t now) {
             recent->best >= old->best + 5);
 }
 
+/* Both receivers use whole MHz. Reject empty, signed and partial values. */
+static uint32_t gpsParseMHz(const char *s) {
+    if (strlen(s) != 3u) return 0;
+    uint32_t mhz = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (s[i] < '0' || s[i] > '9') return 0;
+        mhz = mhz * 10u + (unsigned)(s[i] - '0');
+    }
+    return mhz;
+}
+
 /* Zero explicitly disables extension. Never interpret an empty/bad field as zero. */
 static int gpsParseExtension(const char *text, uint32_t *minutes) {
     uint32_t n = 0;
@@ -199,7 +210,7 @@ static uint32_t gpsBudget(unsigned battery, uint32_t minutes) {
 /* V2.21 on-air status. Snapshot at decision time, before sleep expires GSV.
  * Failure status is a single reason letter; success keeps letter+2-digit sats. */
 #define GPS_STATUS_SIZE 8u
-#define GPS_VER_TAG     DEMO_VER   /* 失败帧末尾固件标签，两端统一 5 字符 */
+#define GPS_VER_TAG     "V2.29"    /* five-byte tag shared by both locators */
 
 static unsigned gpsTwoDigits(unsigned n) {
     return n > 99u ? 99u : n;

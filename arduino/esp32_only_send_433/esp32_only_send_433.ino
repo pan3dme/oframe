@@ -1,6 +1,6 @@
 /*
  * Heltec ESP32 (SX1262) LoRa 定时上报节点
- * 复刻 D:\oframesrc\wechat\STM32_ONLY_SEND 的全部功能（固件版本 V2.21 语义）
+ * 与 STM32_ONLY_SEND 共用定位业务和指令格式，ESP32-S3 / SX1262 适配。
  *
  * 与中继/云端保持完全相同的空口协议：
  *   帧文本 + '\0' + CRC16(lo) + CRC16(hi)
@@ -10,25 +10,30 @@
  * 功能清单（与 STM32 一致）:
  *   - 定时上报 + 时隙调度（deviceIndex/deviceCount）+ 开机前 3 轮快速上报
  *   - 对时（4|ts|relay）+ 晶振偏差采样/收敛/EMA 补偿
- *   - GPS 自动时段上报、提前搜星、连续跟踪（upgps|N）、卫星授时兜底
- *   - 下发指令: realyname / upgps / sendmode / debug / devicecount / readinfo /
- *     rxstat / txpower / MAPCT / A / relayreboot / searchtime / extendtime / lorahz
- *   - readinfo 1~10 全部子项（DRIFT/RSSI/MAPCT/UID/SRCH/txrx/errstat/INFO/config/extendtime）
+ *   - GPS 自动时段上报、提前搜星、连续跟踪（gps|N）、卫星授时兜底
+ *   - 下发指令: ren / gps / mode / dbg / dcnt / info / stat / pwr /
+ *     cent / cfg / reset / srch / extm / freq / txlen
+ *   - info 1~11（含续搜上限、当天搜星累计时间）
  *   - 配置/中心坐标/复位原因/发送超时 回帧；指令确认帧
  *   - 深睡省电（ESP32 deep sleep，RTC 内存保持状态）
- *   - 链路沉默 2 小时自恢复重启
+ *   - 下行静默按工作区间分两级恢复，4 小时无 TXDONE 独立保护
  *   - 电池电量 ADC（Heltec 分压）+ 低电禁 GPS（通信不受限）
  *
  * 硬件（Heltec WiFi LoRa 32 V3 / V4，SX1262 默认915MHz，lorahz 可切 400~960MHz，
  *      SF11 BW125 CR4/8）:
  *   GPS  : UART2 9600（V3 RX17/TX18，V4 RX39/TX38），电源 VGNSS_CTRL=34(低开)，
- *          天线供电 GPS_ANT_EN=42(高开)
+ *          V4 GPIO40=GNSS_WAKEUP，41=PPS，42=GNSS_RESET_N（高电平释放）
  *   VBAT : 控制 37，采样 1（Heltec 5.2 倍分压）
  *   射频 : 由 Heltec 板包 Mcu + SX126x Radio 驱动
  */
 
 #include <Arduino.h>
 #include "LoRaWan_APP.h"
+#include "driver/timer.h"  // Heltec radio timers must be unlinked before Radio.Init
+extern "C" {
+  extern TimerEvent_t TxTimeoutTimer;
+  extern TimerEvent_t RxTimeoutTimer;
+}
 #include <Preferences.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
@@ -42,8 +47,8 @@
 #include "gps_signal.h"
 
 /* ============================== 版本/常量 ============================== */
-#define DEMO_VER            "V2.24-ESP"
-#define APP_VERSION         33u
+#define DEMO_VER            "V2.29-ESP"
+#define APP_VERSION         38u
 
 #define TX_LEN              128
 #define LORA_TX_MAX         56     /* 空口硬上限(含NUL+CRC2)：数组按此固定分配，运行时不可超过 */
@@ -65,7 +70,7 @@
 
 #define DEFAULT_DEVICE_NAME "v0-0"
 #define DEFAULT_CONFIG_STR  "1,0M,3t,6"
-#define DEFAULT_FREQ_HZ     915000000UL   /* lorahz 指令可改，value 单位 MHz */
+#define DEFAULT_FREQ_HZ     915000000UL   /* freq 指令可改，value 单位 MHz */
 #define BATTERY_VAL         99
 
 /* GPS / 电池 */
@@ -79,23 +84,29 @@
 #define GPS_PWR_ON_DELAY_MS     1000u
 #define GPS_ZERO_RETRY_MS       30000u  /* 上电后连续0字节多久判定模块没起来（给足冷启动时间） */
 #define GPS_ZERO_RETRY_MAX      1       /* 单轮最多断电重上电次数 */
+#define GPS_RESTART_OFF_MS      1000u   /* 重试时让模块真正断电，计入原搜星期限 */
+#define GPS_UART_BAUD           9600u
 #define GPS_MIN_BATTERY_PCT     30u
 
 /* 调度 */
 #define RADIO_WAKE_LEAD_SEC     3u
+#define TX_SILENCE_SEC          (4u * 3600u)
+#define TX_RECOVERY_ATTEMPTS    3u
 #define LINK_SILENCE_REBOOT_SEC (2u * 3600u)
 #define DRIFT_CONVERGE_TOL      30
 #define DRIFT_SAMPLE_MAX        300
 #define TX_COUNT_MAX            999
 #define TX_COUNT_ENABLE         1
 
-#define MY_RTC_MAGIC            0xA5B6C7DAu
+#define MY_RTC_MAGIC            0xA5B6C7DBu
 
 /* 硬件引脚 */
 #define VEXT_CTRL    36   /* Vext 板载外设总电源（低电平开），与参考项目 initOLED() 一致 */
 #define VGNSS_CTRL   34
-#define GPS_ANT_EN   42
+#define GPS_ENABLE_PIN 42  /* V4 GNSS_RESET_N, preserve V3 enable polarity */
 #if defined(WIFI_LORA_32_V4)
+  #define GPS_WAKE_PIN 40
+  #define GPS_PPS_PIN  41
   #define GPS_RX_PIN 39
   #define GPS_TX_PIN 38
 #else
@@ -124,7 +135,7 @@ static uint8_t deviceCount    = 30;
 static uint8_t cachedBatteryPercent = BATTERY_VAL;
 
 static uint32_t tx_count = 0;
-static uint8_t  loraTxMax = LORA_TX_MAX;  /* 运行时单帧空口上限，默认56；settxlen 指令可设24~48 */
+static uint8_t  loraTxMax = LORA_TX_MAX;  /* 运行时单帧空口上限，默认56；txlen 指令可设24~48 */
 static uint32_t bootTxRounds = 0;
 static uint32_t gpsExtendMin = GPS_EXT_DEFAULT_MIN;
 static uint32_t gpsSearchMaxMs = (uint32_t)GPS_SEARCH_DEFAULT_MIN * 60000UL;
@@ -197,6 +208,8 @@ static uint8_t  bootRstPending = 0;
 
 /* ============================== RTC 保持量 ============================== */
 RTC_DATA_ATTR uint32_t rtcMagic = 0;
+/* Deep sleep retains this raw RTC anchor; downlink time corrections never touch it. */
+RTC_DATA_ATTR uint32_t lastTxDoneRtc = 0;
 RTC_DATA_ATTR uint32_t rtcSecAcc = 0;      /* 冷启动以来累计秒（含深睡） */
 RTC_DATA_ATTR uint32_t rtcSyncedTs = 0;
 RTC_DATA_ATTR uint32_t rtcSyncedSec = 0;
@@ -238,7 +251,7 @@ static void OnMaster(void);
 static void parse_rx_message(uint8_t *buf, uint8_t len);
 static void openRxWindow(void);
 static void reportPendingMessages(void);
-static void loraTx(const char *msg, uint8_t withRx);
+static bool loraTx(const char *msg, uint8_t withRx);
 static void loraInit(void);
 static void loraSleep(void);
 static void calcNextTxTime(void);
@@ -275,6 +288,43 @@ static uint16_t loraCrc16(const uint8_t *data, uint16_t len) {
 /* 本地单调秒（深睡期间连续，等价 STM32 RTC 秒计数器） */
 static uint32_t rtcRead(void) {
   return rtcSecAcc + millis() / 1000u;
+}
+
+static bool txGuardDue(uint32_t now) {
+  return now - lastTxDoneRtc >= TX_SILENCE_SEC;
+}
+
+static uint32_t txBoundWake(uint32_t now, uint32_t target) {
+  uint32_t elapsed = now - lastTxDoneRtc;
+  if (elapsed >= TX_SILENCE_SEC) return now;
+  if ((int32_t)(target - now) <= 0) return target;
+  uint32_t left = TX_SILENCE_SEC - elapsed;
+  return target - now > left ? now + left : target;
+}
+
+/* Use the existing hardware-backed task watchdog. Only the loop task feeds
+ * itself; no extra timer, polling task or wake from deep sleep is required. */
+static bool loopWatchActive = false;
+static void startLoopWatch(void) {
+  if (esp_task_wdt_status(NULL) == ESP_ERR_INVALID_STATE) {
+    esp_task_wdt_config_t config = {};
+    config.timeout_ms = 10000u;
+    config.trigger_panic = true;
+    esp_task_wdt_init(&config);
+  }
+  if (esp_task_wdt_status(NULL) != ESP_OK) enableLoopWDT();
+  loopWatchActive = esp_task_wdt_status(NULL) == ESP_OK;
+  if (!loopWatchActive) Serial.printf("[WDT] loop not subscribed\r\n");
+}
+
+static void serviceLoopWatch(void) {
+  static uint32_t last = 0;
+  if (!loopWatchActive) return;
+  uint32_t now = millis();
+  if (now - last >= 750u) {
+    last = now;
+    esp_task_wdt_reset();
+  }
 }
 
 static uint32_t getCurrentTimestamp(void) {
@@ -565,6 +615,7 @@ static uint8_t gpsBatteryOk(void) {
 /* ============================== 深睡 ============================== */
 static void enterSleepUntil(uint32_t wakeRtc) {
   uint32_t nowRtc = rtcRead();
+  wakeRtc = txBoundWake(nowRtc, wakeRtc);
   if ((int32_t)(wakeRtc - nowRtc) <= 2) return;
 
   uint32_t sleepSec = wakeRtc - nowRtc;
@@ -573,8 +624,12 @@ static void enterSleepUntil(uint32_t wakeRtc) {
   Serial.flush();
 
   /* 深睡期间本地秒精确推进到目标（RTC 定时器唤醒） */
+  if (esp_sleep_enable_timer_wakeup((uint64_t)sleepSec * 1000000ULL) != ESP_OK) {
+    Serial.printf("[SLEEP] no wake timer, restart\r\n");
+    ESP.restart();
+    return;
+  }
   rtcSecAcc = wakeRtc;
-  esp_sleep_enable_timer_wakeup((uint64_t)sleepSec * 1000000ULL);
   esp_deep_sleep_start();
 }
 
@@ -661,7 +716,41 @@ static void txCountNext(void) {
   if (tx_count > 20) windowPrintOff = 1;
 }
 
-static void loraTx(const char *msg, uint8_t withRx) {
+/* Radio.Init calls SX126xReset and reattaches DIO1. Stop any driver timers
+ * left by a missed IRQ before reinitializing their linked-list entries. */
+static void rebuildRadio(void) {
+  serviceLoopWatch();
+  if (loraInitialized) {
+    TimerStop(&TxTimeoutTimer);
+    TimerStop(&RxTimeoutTimer);
+    loraSleep();
+  }
+  txDoneFlag = 0; rxDoneFlag = 0; rxTimeoutFlag = 0; rxErrorFlag = 0;
+  loraInit();
+}
+
+static bool tryTx(uint8_t *data, uint8_t size) {
+  txDoneFlag = 0;
+  serviceLoopWatch();
+  Radio.Standby();
+  applyTxConfig();
+  Radio.Send(data, size);
+  uint32_t start = millis();
+  while (!txDoneFlag) {
+    gpsPumpRadio();
+    Radio.IrqProcess();
+    if (txDoneFlag) break;
+    if (millis() - start >= TX_DONE_WAIT_MS) break;
+    serviceLoopWatch();
+    delay(1);
+  }
+  bool done = txDoneFlag == 1;
+  txDoneFlag = 0;
+  if (done) lastTxDoneRtc = rtcRead();
+  return done;
+}
+
+static bool loraTx(const char *msg, uint8_t withRx) {
   char frame[TX_LEN];
   const char *out = msg;
 
@@ -690,38 +779,40 @@ static void loraTx(const char *msg, uint8_t withRx) {
   txbuf[len + 1u] = (uint8_t)(crc & 0xFFu);
   txbuf[len + 2u] = (uint8_t)(crc >> 8);
 
-  txDoneFlag = 0;
-  Radio.Standby();
-  applyTxConfig();   /* 保证发送前的 packet params 是发送态 */
-  Radio.Send(txbuf, (uint8_t)(len + 3u));
-
-  uint32_t start = millis();
-  while (txDoneFlag == 0) {
-    gpsPumpRadio();
-    Radio.IrqProcess();
-    if ((uint32_t)(millis() - start) >= TX_DONE_WAIT_MS) {
-      txDoneFlag = 2;
-      break;
-    }
-    delay(1);
+  bool recovery = txGuardDue(rtcRead());
+  unsigned attempts = recovery ? TX_RECOVERY_ATTEMPTS : 1u;
+  if (recovery) {
+    rebuildRadio();
+    gpsRadioDelay(RADIO_WAKE_LEAD_SEC * 1000u);
   }
-
-  uint8_t txFail = (txDoneFlag == 2) ? 1u : 0u;
-  if (txFail) {
-    txFailCount++;
-    txTimeoutSourceCount = tx_count;
-    txTimeoutNeedReport = 1u;
-    txFailSkipWindow = withRx;
-    Radio.Sleep();
-  } else if (withRx) {
-    /* 接收窗口统一由 openRxWindow() 开启 */
+  for (;;) {
+    if (tryTx(txbuf, (uint8_t)(len + 3u))) break;
+    if (withRx) ++txFailCount;
+    --attempts;
+    Serial.printf("[RF] TX failed seq=%lu attempts-left=%u\r\n",
+                  (unsigned long)tx_count, attempts);
+    if (!attempts && recovery) {
+      Serial.flush();
+      ESP.restart();
+      return false;
+    }
+    rebuildRadio();
+    if (!attempts) {
+      /* Do not turn a failed diagnostic into an endless cold boot loop. */
+      if (!withRx) return false;
+      txTimeoutSourceCount = tx_count;
+      txTimeoutNeedReport = txFailSkipWindow = 1u;
+      return false;
+    }
+    gpsRadioDelay(RADIO_WAKE_LEAD_SEC * 1000u + esp_random() % 701u);
+  }
+  if (withRx) {
+    txFailSkipWindow = 0;
     rxDoneFlag = 0; rxTimeoutFlag = 0; rxErrorFlag = 0;
   }
-
-  txDoneFlag = 0;
   if (!windowPrintOff)
-    Serial.printf("[TX%s] %luB: %s\r\n", txFail ? " FAIL" : "",
-                  (unsigned long)(len + 3u), out);
+    Serial.printf("[TX] %luB: %s\r\n", (unsigned long)(len + 3u), out);
+  return true;
 }
 
 /* 接收窗口：single 模式，最多收一帧；CRC 错误直接结束 */
@@ -751,7 +842,11 @@ static void openRxWindow(void) {
     while (rxDoneFlag == 0 && rxTimeoutFlag == 0 && rxErrorFlag == 0) {
       gpsPumpRadio();
       Radio.IrqProcess();
-      if ((uint32_t)(millis() - start) > RX_IRQ_GUARD_MS) break;
+      serviceLoopWatch();
+      if ((uint32_t)(millis() - start) > RX_IRQ_GUARD_MS) {
+        if (!rxDoneFlag && !rxTimeoutFlag && !rxErrorFlag) rebuildRadio();
+        break;
+      }
       delay(1);
     }
 
@@ -1106,7 +1201,9 @@ typedef struct {
 static GpsFix_t gpsFix;
 static uint8_t  gpsFixValid = 0;
 static uint8_t  gpsPowerState = 0;
-static uint32_t gpsRxCount = 0;
+static uint32_t gpsRxCount = 0;     /* 本轮 UART 实际读取字节，含未定位和校验失败数据 */
+static uint32_t gpsNmeaCount = 0;   /* 本轮校验通过的 NMEA 语句 */
+static uint32_t gpsUartStartMs = 0;
 static uint32_t gpsFixTick = 0;
 static uint8_t  gpsPrintEn = 0;
 static char     gpsLine[128];
@@ -1125,33 +1222,44 @@ static void gpsResetSession(void)
 
 static void gpsPowerOn(void) {
   if (gpsPowerState) return;
+  gpsResetSession();
+  gpsLineLen = 0;
   pinMode(VGNSS_CTRL, OUTPUT);
-  pinMode(GPS_ANT_EN, OUTPUT);
+  pinMode(GPS_ENABLE_PIN, OUTPUT);
+#if defined(WIFI_LORA_32_V4)
+  /* Release WAKEUP before enabling the rail. Never drive the PPS output. */
+  pinMode(GPS_WAKE_PIN, INPUT_PULLUP);
+  pinMode(GPS_PPS_PIN, INPUT);
+#endif
   digitalWrite(VGNSS_CTRL, LOW);
-  digitalWrite(GPS_ANT_EN, HIGH);
-  /* 与参考项目 OnlySendLora_v4 / pan3dme.setGpsEnable(true) 一致：
-   * 上电后立即 end 旧 UART2 并重新 begin，尽早捕获模块冷启动吐出的首帧 NMEA，
-   * 避免上电后先死等 1s 再开串口把冷启动初期字节全部丢掉。
-   * 上电稳定期改为「边等边读」：首字节到达即返回，最长等 GPS_PWR_ON_DELAY_MS，
-   * 既不阻塞读导致默认 RX 缓冲溢出，也不用 setRxBufferSize()（core 3.x 驱动残留时会失败）。 */
+  digitalWrite(GPS_ENABLE_PIN, HIGH);
   Serial2.end();
   delay(5);
-  Serial2.begin(9600, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
-  gpsResetSession();
+  Serial2.setRxBufferSize(1536);  /* end 后、begin 前设置 */
+  Serial2.begin(GPS_UART_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
   gpsPowerState = 1;
-  gpsLineLen = 0;
-  uint32_t t0 = millis();
-  while ((millis() - t0) < GPS_PWR_ON_DELAY_MS && Serial2.available() == 0) {
-    delay(1);
-  }
+  gpsUartStartMs = millis();
+  Serial.printf("[GPS UART] UART2 RX=%u TX=%u baud=%u ready=%u",
+                GPS_RX_PIN, GPS_TX_PIN, GPS_UART_BAUD, Serial2 ? 1u : 0u);
+#if defined(WIFI_LORA_32_V4)
+  Serial.printf(" WAKE40=%d", digitalRead(GPS_WAKE_PIN));
+#endif
+  Serial.printf("\r\n");
+  /* Leave any first bytes in the UART until the normal parser runs. */
+  while (millis() - gpsUartStartMs < GPS_PWR_ON_DELAY_MS && Serial2.available() == 0)
+    delay(5);
 }
 
 static void gpsPowerOff(void) {
   if (gpsPowerState) Serial2.end();
   pinMode(VGNSS_CTRL, OUTPUT);
-  pinMode(GPS_ANT_EN, OUTPUT);
+  pinMode(GPS_ENABLE_PIN, OUTPUT);
+  digitalWrite(GPS_ENABLE_PIN, LOW);
+#if defined(WIFI_LORA_32_V4)
+  pinMode(GPS_WAKE_PIN, INPUT);  /* 断电时释放上拉，避免反向供电 */
+  pinMode(GPS_PPS_PIN, INPUT);
+#endif
   digitalWrite(VGNSS_CTRL, HIGH);
-  digitalWrite(GPS_ANT_EN, LOW);
   gpsPowerState = 0;
   gpsFixValid = 0;
   gpsLineLen = 0;
@@ -1243,6 +1351,8 @@ static uint8_t nmeaField(const char *line, uint8_t n, char *dst, uint8_t dstLen)
 
 static void parseNmeaLine(char *line) {
   if (strlen(line) < 10u || line[6] != ',' || !gpsChecksum(line)) return;
+  if (++gpsNmeaCount == 1u)
+    Serial.printf("[GPS UART] first NMEA=%.6s\r\n", line);
   if (!strncmp(line + 3, "GSV", 3) || !strncmp(line + 3, "GSA", 3)) {
     gpsObserve(&gpsSignal, line, millis());
     return;
@@ -1345,8 +1455,12 @@ static void gpsTask(void) {
     return;
   }
   while (Serial2.available() > 0) {
-    uint8_t b = (uint8_t)Serial2.read();
-    gpsRxCount++;
+    int raw = Serial2.read();
+    if (raw < 0) break;
+    uint8_t b = (uint8_t)raw;
+    if (++gpsRxCount == 1u)
+      Serial.printf("[GPS UART] first byte=0x%02X after %lums\r\n",
+                    (unsigned)b, (unsigned long)(millis() - gpsUartStartMs));
     if (b == '\n') {
       if (gpsLineLen > 0) {
         gpsLine[gpsLineLen] = '\0';
@@ -1376,9 +1490,10 @@ static void gpsPrintSearchStatus(uint32_t elapsedMs) {
   formatTimestamp(getCurrentTimestamp(), rtcBuf, sizeof(rtcBuf));
   deg1e5ToStr(gpsFix.lat, latBuf);
   deg1e5ToStr(gpsFix.lng, lngBuf);
-  Serial.printf("[GPS] 定位=%u %s,%s 卫星=%u 耗时=%lus 收=%lu RTC=%s\r\n",
+  Serial.printf("[GPS] 定位=%u %s,%s 卫星=%u 耗时=%lus 收=%lu NMEA=%lu RTC=%s\r\n",
                 (unsigned)gpsFixFresh(), latBuf, lngBuf, (unsigned)gpsFix.sats,
-                (unsigned long)(elapsedMs / 1000u), (unsigned long)gpsRxCount, rtcBuf);
+                (unsigned long)(elapsedMs / 1000u), (unsigned long)gpsRxCount,
+                (unsigned long)gpsNmeaCount, rtcBuf);
 }
 
 /* 当天累计搜星时间：预搜/upgps/连续跟踪由 gpsWaitForFix 统计，
@@ -1405,7 +1520,6 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
   uint32_t emptyLimit = gpsEmptyLimitMs();
   uint32_t lastStatus = 0;
   uint32_t elapsed;
-  uint32_t zeroSince = startTick;
   uint8_t  zeroRetries = 0;
 
   Serial.printf("[GPS] 搜星 最短%lus 最长%lus..\r\n",
@@ -1414,28 +1528,26 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
   if (gpsPrintEn) gpsPrintSearchStatus(0);
 
   while (1) {
+    serviceLoopWatch();
     gpsTask();
-
-    /* 0 字节兜底：反复断电冷启动会让个别轮次 GPS 模块没起来，串口全程0字节。
-     * 若连续 GPS_ZERO_RETRY_MS 仍一个字节都未收到，断电重新上电把模块拉回来，
-     * 最多重试 GPS_ZERO_RETRY_MAX 次；gpsRxCount 保留累计值用于失败帧上报。
-     * 一旦收到任何字节就重置计时，不再干预正常搜星。 */
-    if (gpsRxCount == 0) {
-      if ((millis() - zeroSince) >= GPS_ZERO_RETRY_MS &&
-          zeroRetries < GPS_ZERO_RETRY_MAX) {
-        zeroRetries++;
-        Serial.printf("[GPS] 串口0字节，断电重上电(%u/%u)\r\n",
-                      (unsigned)zeroRetries, (unsigned)GPS_ZERO_RETRY_MAX);
+    elapsed = millis() - startTick;
+    if (txGuardDue(rtcRead())) break;
+    /* Only retry a silent UART. No-fix NMEA is normal traffic. Include the
+     * power cycle in the original deadline and leave time for radio prep. */
+    if (!gpsRxCount && elapsed >= GPS_ZERO_RETRY_MS && zeroRetries < GPS_ZERO_RETRY_MAX) {
+      const uint32_t need = GPS_RESTART_OFF_MS + GPS_PWR_ON_DELAY_MS + 1000u;
+      if (elapsed < timeoutMs && timeoutMs - elapsed >= need &&
+          (!gpsPreSearched || nextTxTimestamp > getCurrentTimestamp() +
+           RADIO_WAKE_LEAD_SEC + need / 1000u)) {
+        ++zeroRetries;
+        Serial.printf("[GPS UART] no bytes, power cycle %u/%u off=%ums\r\n",
+                      (unsigned)zeroRetries, (unsigned)GPS_ZERO_RETRY_MAX, GPS_RESTART_OFF_MS);
         gpsPowerOff();
+        delay(GPS_RESTART_OFF_MS);
         gpsPowerOn();
-        zeroSince = millis();
         continue;
       }
-    } else {
-      zeroSince = millis();
     }
-
-    elapsed = millis() - startTick;
 
     if (gpsPrintEn && ((elapsed - lastStatus) >= 1000)) {
       lastStatus = elapsed;
@@ -1460,7 +1572,9 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
     delay(100);
   }
 
-  Serial.printf("[GPS] 搜星超时(%lus)，未定位\r\n", (unsigned long)(timeoutMs / 1000));
+  Serial.printf("[GPS] 搜星结束未定位 elapsed=%lus bytes=%lu NMEA=%lu retries=%u\r\n",
+                (unsigned long)(elapsed / 1000u), (unsigned long)gpsRxCount,
+                (unsigned long)gpsNmeaCount, (unsigned)zeroRetries);
   gpsAddSearchTime(millis() - startTick);
   return 0;
 }
@@ -1507,6 +1621,8 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
     }
   } else {
     fmtRxBytes(rxBytes, bytes, sizeof(bytes));
+    Serial.printf("[GPS TX] type=%d bytes=%lu sec=%lu status=%s\r\n",
+                  msgType, (unsigned long)rxBytes, (unsigned long)searchSec, status);
   }
   int n = snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%s|%u|%s%s%lu|%s%s|%s",
                    msgType, deviceName, coord, (unsigned)cachedBatteryPercent,
@@ -1515,8 +1631,7 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
     Serial.printf("[GPS] invalid frame length %d\r\n", n);
     return;
   }
-  loraTx(tx_msg, useGpsType);
-  if (useGpsType) markPeriodicReport();
+  if (loraTx(tx_msg, useGpsType) && useGpsType) markPeriodicReport();
 }
 
 static uint8_t gpsSearchAndReport(uint8_t useGpsType) {
@@ -1525,17 +1640,21 @@ static uint8_t gpsSearchAndReport(uint8_t useGpsType) {
   uint32_t t0, searchSec;
 
   gpsPrintEn = 1;
-  gpsRxCount = 0;
+  gpsRxCount = gpsNmeaCount = 0;
 
   t0 = millis();
   gpsSearchStart = t0;
   char status[GPS_STATUS_SIZE];
   char reason = 0;
   hasFix = gpsWaitForFix(GPS_WAIT_MIN_MS, gpsSearchMaxMs);
+  if (txGuardDue(rtcRead())) { gpsPrintEn = savedPrint; return 0; }
   if (!hasFix && !gpsContTotalMin && gpsPromising(&gpsSignal, millis())) {
     gpsExtStart = millis();
     gpsExtLimit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
-    if (gpsExtLimit) hasFix = gpsFinishExtension(0);
+    if (gpsExtLimit) {
+      hasFix = gpsFinishExtension(0);
+      if (txGuardDue(rtcRead())) { gpsPrintEn = savedPrint; return 0; }
+    }
     else if (gpsExtendMin && cachedBatteryPercent < 40u) reason = 'B';
   }
   searchSec = (millis() - t0 + 999u) / 1000u;
@@ -1568,11 +1687,17 @@ static void gpsRadioDelay(uint32_t ms)
   while (ms && gpsExtLimit && gpsPowerState) {
     uint32_t part = ms > 50u ? 50u : ms;
     gpsPumpRadio();
-
+    serviceLoopWatch();
     delay(part);
     ms -= part;
   }
-  if (ms) delay(ms);
+  /* Long readinfo/TXTO gaps must not starve the loop watchdog. */
+  while (ms) {
+    serviceLoopWatch();
+    uint32_t part = ms > 1000u ? 1000u : ms;
+    delay(part);
+    ms -= part;
+  }
 }
 
 /* Budget starts at the end of normal search. Radio preparation, TX and RX
@@ -1586,7 +1711,8 @@ static uint8_t gpsFinishExtension(uint8_t periodic)
   while (!gpsLatched && gpsPowerState) {
     uint32_t now = millis();
     uint32_t elapsed = now - gpsExtStart;
-    if (elapsed >= limit) break;
+    serviceLoopWatch();
+    if (elapsed >= limit || txGuardDue(rtcRead())) break;
     if (periodic && nextTxTimestamp <= getCurrentTimestamp() + 10u) break;
     gpsPumpRadio();
     if (gpsLatched) break;
@@ -1627,7 +1753,7 @@ static void gpsPreSearch(void)
 
   uint8_t saved = gpsPrintEn;
   gpsPrintEn = 1;
-  gpsRxCount = 0;
+  gpsRxCount = gpsNmeaCount = 0;
   gpsPowerOn();
   gpsSearchStart = millis();
   uint32_t deadline = nextTxTimestamp - RADIO_WAKE_LEAD_SEC;
@@ -1643,7 +1769,7 @@ static void gpsPreSearch(void)
   gpsPreSec = (millis() - gpsSearchStart + 999u) / 1000u;
   gpsPreBytes = gpsRxCount;
   gpsPrintEn = saved;
-  if (!gpsPreFixOk && gpsPromising(&gpsSignal, millis())) {
+  if (!gpsPreFixOk && !txGuardDue(rtcRead()) && gpsPromising(&gpsSignal, millis())) {
     gpsExtStart = millis();
     gpsExtLimit = gpsBudget(cachedBatteryPercent, gpsExtendMin);
   }
@@ -1657,8 +1783,9 @@ static void gpsPreSearch(void)
     gpsFailureStatus(gpsPreStatus, &gpsSignal, millis(), gpsPreBytes, reason);
   }
   if (!gpsExtLimit) gpsPowerOff();
-  Serial.printf("[GPS] pre fix=%u sec=%lu extend_max=%lus\r\n", gpsPreFixOk,
-      (unsigned long)gpsPreSec, (unsigned long)(gpsExtLimit / 1000u));
+  Serial.printf("[GPS] pre fix=%u sec=%lu bytes=%lu status=%s extend_max=%lus\r\n",
+      gpsPreFixOk, (unsigned long)gpsPreSec, (unsigned long)gpsPreBytes, gpsPreStatus,
+      (unsigned long)(gpsExtLimit / 1000u));
 }
 
 static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType) {
@@ -1680,6 +1807,7 @@ static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType) {
 
     rounds++;
     hasFix = gpsSearchAndReport(useGpsType);
+    if (txGuardDue(rtcRead())) break;
     if (hasFix) everFixed = 1;
 
     if (hasFix) {
@@ -1695,10 +1823,40 @@ static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType) {
     remain = deadlineSec - elapsed;
     if (remain < intervalSec) break;
 
-    while ((millis() - slotStart) < intervalSec * 1000u) {
-      gpsTask();
+    uint32_t intervalMs = intervalSec * 1000u;
+#if defined(GPS_WAKE_PIN)
+    /* V4 only. Do not cycle the rail or disturb an unsuccessful acquisition. */
+    bool standby = hasFix && millis() - slotStart + GPS_CONT_WAKE_LEAD_MS < intervalMs;
+    if (standby) {
+      pinMode(GPS_WAKE_PIN, OUTPUT_OPEN_DRAIN);
+      digitalWrite(GPS_WAKE_PIN, LOW);
+      gpsFixValid = 0;
+      gpsLineLen = 0;
+    }
+#endif
+    for (;;) {
+      serviceLoopWatch();
+      if (txGuardDue(rtcRead())) break;
+#if defined(GPS_WAKE_PIN)
+      if (standby && millis() - slotStart >= intervalMs - GPS_CONT_WAKE_LEAD_MS) {
+        /* Drop old bytes BEFORE releasing WAKE, so a previous fix cannot
+         * satisfy the next round. The UART stays attached during standby. */
+        int pending = Serial2.available();
+        while (pending-- > 0) Serial2.read();
+        gpsResetSession();
+        pinMode(GPS_WAKE_PIN, INPUT_PULLUP);
+        standby = false;
+      }
+      if (!standby)
+#endif
+        gpsTask();
+      if (millis() - slotStart >= intervalMs) break;
       delay(100);
     }
+#if defined(GPS_WAKE_PIN)
+    if (standby) pinMode(GPS_WAKE_PIN, INPUT_PULLUP); /* guard interrupted wait */
+#endif
+    if (txGuardDue(rtcRead())) break;
   }
 
   Serial.printf("[CONT] 结束: 共%lu轮 %s\r\n", (unsigned long)rounds,
@@ -2130,12 +2288,18 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
         }
         else if (strcmp(fields[2], "freq") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
-            long mhz = atol(fields[3]);
-            if (mhz < 400 || mhz > 960) {
+            long mhz = (long)gpsParseMHz(fields[3]);
+            if (mhz < 400 || mhz > 960 ||
+                (field_count != 4 && !(field_count == 5 && !fields[4][0]))) {
               Serial.printf("[CMD] freq 越界(%ld)，400~960 MHz\r\n", mhz);
             } else {
-              currentFreqHz = (uint32_t)mhz * 1000000UL;
-              saveUInt("freq", currentFreqHz);
+              uint32_t hz = (uint32_t)mhz * 1000000UL;
+              if (hz == currentFreqHz) break;
+              if (!saveUInt("freq", hz)) {
+                Serial.printf("[CMD] freq save failed\r\n");
+                break;
+              }
+              currentFreqHz = hz;
               Serial.printf("[CMD] LORA频率=%luMHz，重启\r\n", (unsigned long)mhz);
               delay(100);
               Serial.flush();
@@ -2198,7 +2362,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
             }
           }
         }
-        /* settxlen: 9|dev|settxlen|N - 单帧空口上限 N 字节，钳制到 24~48。
+        /* txlen: 9|dev|txlen|N - 单帧空口上限 N 字节，钳制到 24~48。
          * 运行时生效、不写 Flash，断电回默认56。默认56用于观察期完整帧。 */
         else if (strcmp(fields[2], "txlen") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
@@ -2275,8 +2439,14 @@ static void OnMaster(void)
   char tx_msg[TX_LEN];
   uint32_t today_sec = getTodaySecond();
   uint8_t gpsSlot = nextTxTimestamp ? isInGpsWorkWindowAt(nextTxTimestamp) : isInGpsWorkWindow();
+  bool recovery = txGuardDue(rtcRead());
+  if (recovery) {
+    Serial.printf("[TXGUARD] 4h without TXDONE, force type 2\r\n");
+    gpsSlot = gpsLatched = gpsWaitReport = txFailSkipWindow = 0;
+    gpsContTotalMin = 0;
+  }
   cachedBatteryPercent = getBatteryPercent();
-  loraInit();
+  if (!recovery) loraInit(); // recovery initializes via rebuildRadio()
   if (gpsSlot) {
     /* The scheduled type 1 is mandatory even when battery protection,
      * a short wake interval or no signal prevented a usable presearch. */
@@ -2319,8 +2489,7 @@ static void OnMaster(void)
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|",
              MSG_TYPE_TIME, deviceName, (unsigned long)today_sec, cachedBatteryPercent);
 #endif
-    loraTx(tx_msg, 1u);
-    markPeriodicReport();
+    if (loraTx(tx_msg, 1u)) markPeriodicReport();
   }
   gpsPreSearched = gpsPreFixOk = 0;
   gpsPreStatus[0] = 0;
@@ -2348,11 +2517,12 @@ static void OnMaster(void)
     if (gpsPowerState) gpsPowerOff();
   }
 
+  if (txGuardDue(rtcRead())) return;
   if (fastStartRounds > 0) fastStartRounds--;
 
   calcNextTxTime();
   if (gpsExtLimit) {
-    /* An upgps|0 received in this window shares the scheduled acquisition. */
+    /* An gps|0 received in this window shares the scheduled acquisition. */
     gpsWaitReport = 0;
     if (gpsFinishExtension(1u) && nextTxTimestamp > getCurrentTimestamp() + 8u) {
       delay(200u + esp_random() % 801u);
@@ -2401,7 +2571,12 @@ static void fillBootCause(void) {
 /* 省电：确认空闲的 GPIO 设内部下拉，避免悬空输入漏电。
  * 启动 strap / flash-PSRAM / USB / SX1262 / PA / GPS / UART / 电池等引脚不动。 */
 static void pull_unused_pins_low(void) {
-  static const uint8_t spare[] = {5, 6, 16, 22, 23, 24, 25, 40, 41, 45};
+  /* V4 的 40/41 接 GNSS WAKEUP/PPS，不能作为空闲引脚下拉。 */
+  static const uint8_t spare[] = {5, 6, 16, 22, 23, 24, 25,
+#if !defined(WIFI_LORA_32_V4)
+                                  40, 41,
+#endif
+                                  45};
   for (size_t i = 0; i < sizeof(spare) / sizeof(spare[0]); ++i) {
     pinMode(spare[i], INPUT_PULLDOWN);
   }
@@ -2410,7 +2585,7 @@ static void pull_unused_pins_low(void) {
 void setup(void) {
   Serial.begin(115200);
   delay(300);
-  disableLoopWDT();
+  startLoopWatch();
   /* 与参考项目 OnlySendLora_v4 一致：Mcu.begin 在任何 GPS 上电/串口初始化之前完成，
    * 避免 gpsPreSearch() 里的 gpsPowerOn() 先于板级初始化执行。 */
   Mcu.begin(HELTEC_BOARD, SLOW_CLK_TPYE);
@@ -2421,10 +2596,10 @@ void setup(void) {
 
   loadNvsAll();
 
-  if (rtcMagic != MY_RTC_MAGIC) {
+  if (rtcMagic != MY_RTC_MAGIC || esp_reset_reason() != ESP_RST_DEEPSLEEP) {
     /* 冷启动 */
     rtcMagic = MY_RTC_MAGIC;
-    rtcSecAcc = 0;
+    rtcSecAcc = lastTxDoneRtc = 0;
     timeSyncedFlag = 0;
     syncedTimestamp = 0;
     syncedRtcSec = 0;
@@ -2453,15 +2628,7 @@ void setup(void) {
     syncStateToRtc();
   } else {
     restoreStateFromRtc();
-    if (esp_reset_reason() != ESP_RST_DEEPSLEEP) {
-      gpsPreStatus[0] = 0;
-      gpsPreSearched = gpsPreFixOk = 0; /* discard stale presearch on reset */
-      gpsPreSec = gpsPreBytes = 0;
-      fillBootCause();
-      bootRstPending = 1;
-    } else {
-      bootRstPending = 0;
-    }
+    bootRstPending = 0;
   }
 
   gpsPowerOff();
@@ -2479,6 +2646,10 @@ void setup(void) {
 }
 
 void loop(void) {
+  if (txGuardDue(rtcRead())) {
+    OnMaster();
+    return;
+  }
   linkSilenceCheck();
   uint32_t now = getCurrentTimestamp();
   if (now >= nextTxTimestamp) {
@@ -2488,6 +2659,7 @@ void loop(void) {
   uint32_t lead = RADIO_WAKE_LEAD_SEC;
   if (!gpsPreSearched && !gpsContTotalMin && gpsNeededTimelyAt(nextTxTimestamp)) {
     uint32_t interval = getConfigIntervalSec();
+    if (fastStartRounds && interval > 60u) interval = 60u;
     uint32_t maxLead = interval - RADIO_WAKE_LEAD_SEC;
     uint32_t wanted = (gpsSearchMaxMs + GPS_PWR_ON_DELAY_MS) / 1000u + RADIO_WAKE_LEAD_SEC;
     lead = wanted < maxLead ? wanted : maxLead;
@@ -2501,6 +2673,7 @@ void loop(void) {
   if (lead > RADIO_WAKE_LEAD_SEC) {
     cachedBatteryPercent = getBatteryPercent();
     gpsPreSearch();
+    if (txGuardDue(rtcRead())) return;
     now = getCurrentTimestamp();
     if (!gpsExtLimit && nextTxTimestamp > now + RADIO_WAKE_LEAD_SEC) {
       syncStateToRtc();
@@ -2509,6 +2682,8 @@ void loop(void) {
   }
   loraInit();
   while (getCurrentTimestamp() < nextTxTimestamp) {
+    serviceLoopWatch();
+    if (txGuardDue(rtcRead())) break;
     gpsPumpRadio();
     delay(50);
   }
