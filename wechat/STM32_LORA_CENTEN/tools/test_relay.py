@@ -266,3 +266,40 @@ g.service(10000)
 assert len(g.sent) == 1
 print('PASS: ARM find, targeted replay, CRC, DTU isolation, coordinates, time, LIFO wrap, pull|125, TX timing, type7 cache, timeout and sleep.')
 
+
+# Relay management is independent of type 7 and has no automatic RF response.
+g = Gateway()
+g.now = 9000
+for bad in ['R|*|info|4', 'R|*|reset|0', 'R|*|rfsw|0', 'R|*|freq|433',
+            'R|*|ren|name', 'R|other|info|4', 'R|'+NAME+'|info|0',
+            'R|'+NAME+'|info|2', 'R|'+NAME+'|info|4|junk', 'R|*|dbg|2',
+            'R|*|unknown|0', 'R|*|batch|off','R|'+NAME+'|pwr|99']:
+    g.receive(bad)
+g.receive('R|'+NAME+'|info|4',bad=True)
+assert g.call('centen_relay_count') == 0 and not g.sent
+g.receive('8|dev|test|')
+g.receive('R|'+NAME+'|info|4')
+g.service(1000)
+assert g.call('centen_relay_count') == 2 and not g.sent
+assert g.read('dtuQueueCount',1) == 2
+for sid in '12':
+    rows=decode(g.drain('R|'+NAME+'|read8|1'),sid)
+    assert len(rows)==1 and rows[0].startswith('8|'+NAME+'|state|STM32|') and rows[0].endswith(' t=9')
+    assert g.call('centen_relay_count') == 2
+rows=decode(g.drain(),'3')
+assert len(rows)==2 and rows[1].startswith('8|dev|test|')
+assert not g.drain('R|'+NAME+'|read8|1')
+g.receive('R|*|dbg|1')
+assert g.call('centen_relay_count') == 1 and not g.call('centen_relay_active')
+assert not g.drain(POLL+'|125') and g.call('centen_relay_count') == 0
+g = Gateway()
+g.on('flash_save_all',lambda:g.ret(1))
+g.on('rf_set_tx_power',lambda:g.ret(0))
+g.receive('R|*|pwr|18')
+assert g.read('localTxPower',1)==18 and not g.sent
+assert '|18dbm|' in decode(g.drain('R|'+NAME+'|read8|1'))[0]
+g.receive('R|'+NAME+'|ren|v3-109')
+assert g.string('deviceName')=='v3-109'
+assert not g.drain('R|'+NAME+'|read8|1')
+assert decode(g.drain('R|v3-109|read8|1'),'2')[0].startswith('8|v3-109|INFO|')
+print('PASS: remote + broadcast scope, no unsolicited RF, DTU, read8, pull, rename and power')

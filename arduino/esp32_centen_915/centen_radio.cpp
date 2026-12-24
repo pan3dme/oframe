@@ -8,7 +8,7 @@ static uint8_t gLastPower = 0;
 
 static void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr) {
     centen_on_lora_rx(payload, size, rssi, snr);
-    Radio.Rx(0);
+    if (centen_lora_enabled() && !centen_onebyone_tx_active()) Radio.Rx(0);
 }
 
 static void OnRxTimeout(void) {

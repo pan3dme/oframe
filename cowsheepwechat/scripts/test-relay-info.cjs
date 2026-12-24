@@ -68,7 +68,7 @@ for (const page of [relay,radio]) {
       const req=requests.pop()
       assert.deepEqual(JSON.parse(req.data.msg),{cmd:'info',value:String(i),time:0,deviceId:dev})
       req.success({statusCode:200,data:{}})
-      assert.match(relay.data.relayNote,/提交/)
+      assert.match(relay.data.sendLog[1].text,/查询已提交/)
     }
   }
 }
@@ -89,14 +89,12 @@ function reply() {
   group.complete()
 }
 relay.data.deviceList=[{deviceId:dev},{deviceId:'v3-111'}]
-relay.onRefreshRelay()
+assert.equal(relay.onRefreshRelay, undefined)
+const template = fs.readFileSync(path.join(dir, 'pages/relay-dtu-cmd/relay-dtu-cmd.wxml'), 'utf8')
+assert.doesNotMatch(template, /刷新回执|onRefreshRelay/)
+assert.match(template, /onReadSnapshot/)
 relay.onDeviceChange({detail:{value:1}})
-reply()
-assert.equal(relay.data.relayRows.length,0)
-relay.onDeviceChange({detail:{value:0}})
-relay.onRefreshRelay()
-reply()
-assert.equal(relay.data.relayRows.length,12)
+assert.equal(requests.length,0)
 const index=load('index')
 index.data.deviceInfo={deviceId:dev,ProductKey:'test'}
 index.onGetVisionInfo()

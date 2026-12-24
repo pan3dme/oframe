@@ -14,6 +14,7 @@ uint16_t centen_relay_count(void);
 void centen_relay_time_sync(uint32_t epochNow, uint32_t localNowSec);
 int centen_relay_control(const char *text, const char *name, uint32_t now);
 int centen_relay_next(char *out, const char *name, uint32_t now);
+int centen_relay_read_status(const char *name, uint32_t now);
 int centen_relay_active(void);
 void centen_relay_cancel(void);
 

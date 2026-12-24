@@ -47,7 +47,7 @@ g.run(1)
 for _ in range(14):g.run()
 print(g.sent)
 assert [x.split('|')[2] for x in g.sent]==tags
-assert 'V1.13|' in g.sent[0] and 'noRX' in g.sent[4] and '|batch|off|0|' in g.sent[10]
+assert 'V1.14|' in g.sent[0] and 'noRX' in g.sent[4] and '|batch|off|0|' in g.sent[10]
 assert '|dtu|-1,' in g.sent[-1]
 assert g.read('dtuQueueDropped')==0
 for i,tag in enumerate(tags,1):

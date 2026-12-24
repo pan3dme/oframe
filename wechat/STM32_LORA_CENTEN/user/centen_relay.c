@@ -19,6 +19,7 @@ static uint8_t count;
 uint16_t centen_relay_count(void) { return count; }
 static uint32_t nameDue, nextTx;
 static uint8_t namePending, remaining, importantOnly, sid, rec, offset, length;
+static uint8_t statusPending;
 static char record[RECORD_SIZE];
 static const char codes[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -115,13 +116,44 @@ void centen_relay_time_sync(uint32_t epochNow, uint32_t localNowSec)
 
 int centen_relay_active(void)
 {
-    return remaining || offset;
+    return remaining || offset || statusPending;
 }
 
 void centen_relay_cancel(void)
 {
     /* Keep queued records across RF sleep/recovery, discard the in-flight one. */
-    namePending = remaining = offset = 0;
+    namePending = remaining = offset = statusPending = 0;
+}
+
+/* A read8 request peeks at the newest own type 8, without consuming the
+ * snapshot or any locator data. Copy once, before starting the fragments. */
+int centen_relay_read_status(const char *name, uint32_t now)
+{
+    unsigned pos = head, found = CACHE_BYTES, i, j;
+    size_t len = strlen(name);
+    if (centen_relay_active()) return 0;
+    for (i = 0; i < count; ++i) {
+        unsigned n = cache[pos] & 0x7Fu;
+        if (n > len+3 && cache[(pos+5u)%CACHE_BYTES] == '8' &&
+            cache[(pos+6u)%CACHE_BYTES] == '|' &&
+            cache[(pos+7u+len)%CACHE_BYTES] == '|') {
+            for (j = 0; j < len && cache[(pos+7u+j)%CACHE_BYTES] == name[j]; ++j) {}
+            if (j == len) found = pos;
+        }
+        pos = (pos + 5u + n) % CACHE_BYTES;
+    }
+    if (found == CACHE_BYTES) return 0;
+    unsigned n = cache[found] & 0x7Fu;
+    for (i = 0; i < n; ++i) record[i] = cache[(found+5u+i)%CACHE_BYTES];
+    int extra = snprintf(record+n,sizeof(record)-n," dev=%s t=%lu",name,
+                         (unsigned long)cache_read_u32(found+1u));
+    if (extra < 0 || (size_t)extra >= sizeof(record)-n) return 0;
+    length = (uint8_t)(n+extra);
+    namePending = rec = 0;
+    sid = (sid+1u)%36u;
+    statusPending = 1;
+    nextTx = now;
+    return 1;
 }
 
 int centen_relay_control(const char *text, const char *name, uint32_t now)
@@ -187,7 +219,7 @@ int centen_relay_next(char *out, const char *name, uint32_t now)
         return snprintf(out, CENTEN_RELAY_FRAME_SIZE, "name|%s", name);
     }
     if (!centen_due(now, nextTx)) return 0;
-    while (!offset) {
+    while (!offset && !statusPending) {
         uint32_t epoch;
         unsigned n;
         int suffix;
@@ -204,6 +236,7 @@ int centen_relay_next(char *out, const char *name, uint32_t now)
         length = n + suffix;
         break;
     }
+    statusPending = 0;
     part = offset / CHUNK + 1u;
     parts = (length + CHUNK - 1u) / CHUNK;
     bytes = length - offset;

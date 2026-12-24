@@ -164,6 +164,29 @@ static bool cache_pop_frame(char *buf, size_t size, uint32_t *epoch) {
     return true;
 }
 
+// Store management snapshots even with the local BLE stream enabled.
+void centen_store_status(const char *body) {
+    char line[160];
+    snprintf(line, sizeof(line), "[LORA RX] %s dev=%s t=0", body, centen_device_name());
+    cache_lora_rx(line);
+}
+
+// Reuse the existing ring and fragment sender. A read never consumes a record.
+bool centen_peek_status(char *out, size_t size) {
+    char prefix[40];
+    snprintf(prefix,sizeof(prefix),"[LORA RX] 8|%s|",centen_device_name());
+    uint16_t limit = centen_cache_limit();
+    for (uint16_t i = 0; i < gRxCacheCount; ++i) {
+        const char *s = gRxCache[(gRxCacheNext + limit - i - 1u) % limit].text;
+        if (strncmp(s,prefix,strlen(prefix))) continue;
+        s += 10;
+        if (strlen(s) >= size) return false;
+        strcpy(out,s);
+        return true;
+    }
+    return false;
+}
+
 static void cache_clear_all(void) {
     gRxCacheCount = 0;
     gRxCacheNext = 0;

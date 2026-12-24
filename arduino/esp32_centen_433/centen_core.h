@@ -60,6 +60,8 @@ typedef struct {
 
 void centen_init(HardwareSerial *dtuSerial);
 void centen_loop(void);
+void centen_store_status(const char *body);
+bool centen_peek_status(char *out, size_t size);
 
 /* Byte feeds from USB debug, BLE (FFE1 writes) and DTU UART. */
 void centen_feed_debug(uint8_t byte);

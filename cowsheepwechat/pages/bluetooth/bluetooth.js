@@ -75,7 +75,15 @@ Page({
     }
   },
 
+  openRelayManagement() {
+    this._fromManagement = true
+    wx.navigateTo({ url: '/pages/relay-dtu-cmd/relay-dtu-cmd' })
+  },
   onShow() {
+    if (this._fromManagement) {
+      this._fromManagement = false
+      this._relaySeqSeen = bleManager.getState().relayListSeq || 0
+    }
     // 订阅全局状态：每次状态变化（收到数据、连接变化）自动刷新
     if (!this._onBleUpdateBound) {
       this._onBleUpdateBound = this._onBleUpdate.bind(this)
@@ -301,7 +309,7 @@ Page({
     const showDevice = bleDev || upDateDevice || connDevice || deviceId || '-'
     // 只解读中继自己的类型 8，避免与同名定位器字段混淆。
     const own = upDateDevice ? upDateDevice === deviceId : connDevice === deviceId || connDevice.replace(/-(433|915)$/, '') === deviceId
-    const reply = typeId === '8' && !rxPrefix && own ? relayInfo.parseFrame(lorainfo) : null
+    const reply = typeId === '8' && ((!rxPrefix && own) || (rxPrefix === '[RELAY]' && bleDev === deviceId)) ? relayInfo.parseFrame(lorainfo) : null
     if (reply) {
       typeLabel = '信息'
       typeCls = 'rt-set'

@@ -24,6 +24,9 @@
       </view>
     </view>
 
+    <view class="manage-entry" wx:if="{{bluetoothConnected}}" bindtap="openRelayManagement">
+      <text>中继管理</text><text>当前 · 指定 · 全部 ›</text>
+    </view>
     <!-- 发送指令弹窗 -->
     <view class="cmd-modal" wx:if="{{showCmdModal}}">
       <view class="cmd-mask" bindtap="closeCmdModal"></view>

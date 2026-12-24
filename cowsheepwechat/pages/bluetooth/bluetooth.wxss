@@ -716,3 +716,5 @@ page {
   font-size: 30rpx;
   color: #1989fa;
 }
+
+.manage-entry { display:flex; justify-content:space-between; padding:20rpx 24rpx; margin:12rpx 0 20rpx; background:#eaf4ff; color:#1261af; font-size:26rpx; border-radius:14rpx; }

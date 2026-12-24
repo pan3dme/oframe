@@ -1,5 +1,5 @@
 // pages/relay-dtu-cmd/relay-dtu-cmd.js
-// 中继DTU指令页面：选择设备 → 输入/快捷指令 → HTTP发送到云函数
+// 中继管理入口。蓝牙和云端使用独立的目标与发送路径。
 const dataCache = require('../../config/data-cache.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
 const relayInfo = require('../../utils/relay-info.js')
@@ -9,8 +9,14 @@ const FC_URL = 'https://gpsmoveinfo.cn/fc/sendtodtucmd'
 // 指令缓存时间：小程序本地缓存，默认取上次选择
 const CMD_TIME_STORAGE_KEY = 'dtu_cmd_time'
 
+const ble = require('../../utils/ble-manager.js')
+const validName = name => /^[A-Za-z0-9_-]{1,15}$/.test(name)
+const bare = name => String(name || '').replace(/-(433|915)$/, '')
+
 Page({
   data: {
+    useBle: false, bleName: '', scope: 'self', remoteName: '', nearby: [],
+    scanning: false, sending: false, waiting: false,
     // 目标设备列表
     deviceList: [],         // 完整设备记录 [{deviceId, ProductKey, DeviceName, rename}, ...]
     deviceDisplayList: [],  // 下拉显示用 ["deviceId (rename)", ...]
@@ -21,7 +27,7 @@ Page({
     cmdTime: '0',      // 随指令发送的 time 参数（默认0，发送时自动注入到JSON）
     quickSelected: 0,  // 当前选中快捷按钮
     readInfoSheetShow: false,
-    readinfoIndex: 0,
+    readinfoIndex: 0, readMenuIndex: 0,
     readinfoOptions: relayInfo.options,
     readinfoValues: relayInfo.options.map(o => o.value),
 
@@ -51,8 +57,222 @@ Page({
     // 发送日志
     sendLog: [],
     relayRows: [],
-    relayNote: '',
-    readingRelay: false
+    relayNote: ''
+  },
+
+  onShow() {
+    ble.init()
+    if (!this._listener) this._listener = state => this._syncLink(state)
+    ble.subscribe(this._listener)
+    this._syncLink(ble.getState())
+  },
+  onHide() { this._stopListening() },
+  onUnload() { this._stopListening() },
+  _stopListening() {
+    if (this._listener) ble.unsubscribe(this._listener)
+    clearTimeout(this._scanTimer)
+    clearTimeout(this._readTimer)
+    this._generation = (this._generation || 0) + 1
+    this.setData({ scanning: false, sending: false, waiting: false })
+  },
+  _resetRoute(patch) {
+    this._generation = (this._generation || 0) + 1
+    clearTimeout(this._readTimer)
+    const scope = patch.scope || this.data.scope
+    const opts = scope === 'one' ? relayInfo.options.filter(item => !['0','2','3'].includes(item.value)) : relayInfo.options
+    this.setData(Object.assign({ cmdText: '', quickSelected: 0, relayNote: '', relayRows: [], readinfoOptions: opts,
+      waiting: false, sending: false, readInfoSheetShow: false,
+      showConfigModal: false, showActionModal: false, readinfoIndex: 0, readMenuIndex: 0 }, patch))
+  },
+  _syncLink(s) {
+    const id = (s.connected && s.writeDeviceInfo && s.writeDeviceInfo.deviceId) || ''
+    const name = id ? s.connectedDeviceName : ''
+    if (id !== this._link || name !== this.data.bleName) {
+      const first = this._link === undefined
+      this._link = id
+      this._seq = s.relayListSeq
+      this._latest = s.receivedList && s.receivedList[0]
+      clearTimeout(this._scanTimer)
+      const patch = { bleName: name, scanning: false, nearby: [], scope: 'self', remoteName: '' }
+      // Never reroute a BLE operation to the cloud on disconnect.
+      if (first || this.data.useBle || (id && !this._choseDtu)) {
+        this._resetRoute(Object.assign(patch, { useBle: !!id || this.data.useBle }))
+      } else this.setData(patch)
+      return
+    }
+    if (!id || !this.data.useBle) return
+    if (s.relayListSeq !== this._seq) {
+      this._seq = s.relayListSeq
+      if (this.data.scanning) {
+        clearTimeout(this._scanTimer)
+        const nearby = (s.relayList || []).filter(x => validName(x.name) && x.name !== bare(name))
+          .map(x => Object.assign({}, x, { alias: (this._aliases || {})[x.name] || '' }))
+        this.setData({ nearby, scanning: false })
+        this.addLog('info', '找到 ' + nearby.length + ' 台其他中继')
+      }
+    }
+    const top = (s.receivedList || [])[0]
+    if (!top || top === this._latest) return
+    this._latest = top
+    const line = String(top.text || '').trim()
+    if (line.startsWith('[RM] ')) {
+      const code = line.slice(5)
+      const status = { queued: '入口已排队', sent: '入口已完成 LoRa 发射，未确认远端执行',
+        busy: '入口正忙，请稍后重试', off: '入口 LoRa 已关闭', invalid: '入口拒绝了指令，请检查参数',
+        expired: '入口等待超时，未发送', timeout: 'LoRa 发射超时' }
+      const err = code !== 'queued' && code !== 'sent'
+      if (err && this.data.waiting) {
+        clearTimeout(this._readTimer)
+        this.setData({ waiting: false, relayNote: status[code] || line })
+      }
+      this.addLog(err ? 'error' : 'info', status[code] || line)
+      return
+    }
+    let raw, stamp
+    if (this.data.scope === 'one') {
+      const match = line.match(/^\[RELAY\]\s+(8\|\S+)\s+dev=(\S+)\s+t=(\d+)/)
+      if (!match || match[2] !== this.data.remoteName) return
+      raw = match[1]
+      stamp = Number(match[3])
+    } else if (this.data.scope === 'self') {
+      try {
+        const p = JSON.parse(line).params
+        if (!p || p.upDateDevice !== bare(name)) return
+        raw = p.lorainfo
+        stamp = Number(p.tm)
+      } catch (e) { return }
+    } else return
+    const row = relayInfo.parseFrame(raw)
+    if (!row || row.deviceId !== this._target()) return
+    row.stamp = stamp || 0
+    row.when = stamp > 1577836800 ? new Date(stamp * 1000).toISOString().slice(0,19).replace('T',' ') : '未对时'
+    const old = this.data.relayRows.find(x => x.key === row.key)
+    if (old && old.stamp > row.stamp && old.stamp > 1577836800 && row.stamp > 1577836800) {
+      clearTimeout(this._readTimer)
+      this.setData({ waiting: false, relayNote: '刚收到更早的快照，保留时间较新的记录。' })
+      return
+    }
+    clearTimeout(this._readTimer)
+    this.setData({ waiting: false, relayRows: [row].concat(this.data.relayRows.filter(x => x.key !== row.key)),
+      relayNote: this.data.scope === 'one' ? '显示远端缓存快照，请核对时间。' : '当前中继通过蓝牙返回的信息。' })
+  },
+  _target() {
+    return this.data.scope === 'self' ? bare(this.data.bleName) : this.data.scope === 'all' ? '*' : this.data.remoteName
+  },
+  onChannel(e) {
+    const useBle = e.currentTarget.dataset.channel === 'ble'
+    if (useBle === this.data.useBle || (useBle && !this._link)) return
+    this._choseDtu = !useBle
+    this._resetRoute({ useBle, scope: 'self', remoteName: '', scanning: false })
+  },
+  onScope(e) {
+    const scope = e.currentTarget.dataset.scope
+    if (scope !== this.data.scope) this._resetRoute({ scope, remoteName: '', scanning: false })
+  },
+  onRemoteName(e) {
+    const remoteName = String(e.currentTarget.dataset.name || e.detail.value || '').trim()
+    if (remoteName !== this.data.remoteName) this._resetRoute({ remoteName })
+  },
+  _sendBle(obj, label, done) {
+    const s = ble.getState()
+    if (!this.data.useBle || !s.connected || !s.writeDeviceInfo || !this._link ||
+        s.writeDeviceInfo.deviceId !== this._link || s.connectedDeviceName !== this.data.bleName) {
+      wx.showToast({ title: '蓝牙连接已变化，请重新选择', icon: 'none' })
+      return
+    }
+    const generation = this._generation
+    obj.deviceId = this.data.bleName
+    this.setData({ sending: true })
+    ble.send(JSON.stringify(obj), () => {
+      if (generation !== this._generation) return
+      this.setData({ sending: false })
+      this.addLog('info', '蓝牙已写入 · ' + label)
+      if (done) done()
+    }, () => {
+      if (generation !== this._generation) return
+      this.setData({ sending: false, scanning: false })
+      this.addLog('error', '蓝牙写入失败 · ' + label)
+    })
+  },
+  onScanRelays() {
+    if (this.data.scanning || this.data.sending || this.data.waiting) return
+    this._resetRoute({ remoteName: '', nearby: [] })
+    this._seq = ble.getState().relayListSeq
+    this._sendBle({ cmd: 'scan', value: 0, time: 0 }, '搜索中继', () => {
+      this.setData({ scanning: true })
+      clearTimeout(this._scanTimer)
+      this._scanTimer = setTimeout(() => {
+        if (!this.data.scanning) return
+        this.setData({ scanning: false })
+        this.addLog('info', '未收到搜索列表，可手动输入中继名')
+      }, 10000)
+    })
+  },
+  onReadSnapshot() {
+    if (this.data.scope === 'one' && !this.data.waiting) this._manage(true)
+  },
+  _manage(read) {
+    const scope = this.data.scope, target = this._target(), local = scope === 'self', all = scope === 'all'
+    const fail = title => wx.showToast({ title, icon: 'none' })
+    if (this.data.sending || this.data.scanning) return
+    if (!this._link) return fail('请重新连接蓝牙')
+    if (this.data.waiting) return fail('请等待状态读取完成')
+    if (!all && !validName(target)) return fail('请选择或输入中继名')
+    if (!local && target === bare(this.data.bleName)) return fail('请改选当前中继')
+    let input
+    try { input = read ? { cmd: 'read8', value: 1 } : JSON.parse(this.data.cmdText) }
+    catch (e) { return fail('请输入正确的指令 JSON') }
+    if (!input || typeof input.cmd !== 'string' || !['string','number'].includes(typeof input.value)) return fail('请检查指令和参数')
+    const op = input.cmd
+    let v = String(input.value).trim()
+    if (!v || !/^[a-zA-Z0-9_=,.-]+$/.test(v) || v.length > 31) return fail('参数为空、过长或含无效字符')
+    const common = ['pwr','cent','cfg','cache','dbg','reset']
+    if (!common.includes(op) && (all || !['info','ren','freq','rfsw'].includes(op)) && !read) return fail('当前范围不支持该指令')
+    if (op === 'ren') {
+      const pair = v.split('=')
+      if (pair.length === 2 && pair[0] === target) v = pair[1]
+      if (!validName(v) || v === target) return fail('请填写不同的新中继名')
+    }
+    if (op === 'info' && (!/^(?:[0-9]|1[0-2])$/.test(v) ||
+          (!local && ['0','2','3'].includes(v)))) return fail('远程请选单项，SIM 信息仅限本机或 DTU')
+    const ranges = { pwr: [1, /-915$/.test(this.data.bleName) ? 22 : 23],
+      cache: [10,100], dbg: [0,1], reset: [1,1], freq: [local ? 400 : 405,960], rfsw: [0,1] }
+    const range = ranges[op]
+    if (range && (!/^(0|[1-9]\d*)$/.test(v) || Number(v) < range[0] || Number(v) > range[1])) return fail('参数范围 ' + range.join('～'))
+    if (op === 'cent' && (!/^-?\d+(\.\d+)?,\-?\d+(\.\d+)?$/.test(v) ||
+        Math.abs(Number(v.split(',')[0])) > 90 || Math.abs(Number(v.split(',')[1])) > 180)) return fail('请检查纬度和经度')
+    if (op === 'cfg') {
+      const parts = v.split(','), w = timeWindowCodec.decodeTimeWindow(parts[1]), rx = timeWindowCodec.decodeTimeWindow(parts[2])
+      if (parts.length !== 3 || !/^\d+$/.test(parts[0]) || +parts[0] < 5 || +parts[0] > 60 ||
+          !w || !rx || rx.start < w.start || rx.end > w.end) return fail('请检查周期和接收时间范围')
+    }
+    const frame = 'R|' + target + '|' + op + '|' + v
+    if (!local && frame.length > 33) return fail('超过 LoRa 单包上限，请缩短参数')
+    const obj = local ? { cmd: op, value: op === 'ren' ? target + '=' + v : v, time: 0 } :
+      { cmd: 'rc', relay: target, op, value: v, time: 0 }
+    const text = (all ? '全部同频中继（含本机）' : target) + ' · ' + op + ' ' + v
+    const generation = this._generation
+    const preview = this.data.cmdText
+    const send = () => {
+      if (!read && preview !== this.data.cmdText) return fail('指令已变化，请重新确认')
+      if (generation !== this._generation || !this.data.useBle || this._target() !== target) return fail('目标已变化，请重新确认')
+      this._sendBle(obj, text, () => {
+        if (read) {
+          this.setData({ waiting: true, relayNote: '等候缓存快照，已有内容为历史记录。' })
+          clearTimeout(this._readTimer)
+          this._readTimer = setTimeout(() => {
+            if (!this.data.waiting) return
+            this.setData({ waiting: false, relayNote: '未收到快照。缓存可能为空、已被清理或无线未送达。' })
+          }, 20000)
+        }
+      })
+    }
+    const warning = { reset: '重启将丢失内存缓存。', cache: '修改容量可能清空或淘汰已有记录。',
+      cfg: '工作时段变更可能使中继暂时离线。', freq: '切换频率会重启，同频连接可能中断。',
+      ren: '改名后请使用新名称，ESP32 会重启。', rfsw: v === '0' ? '关闭后无法再通过 LoRa 唤醒，请确保能通过 DTU 或现场恢复。' : '' }[op]
+    if (all || warning) wx.showModal({ title: '确认操作范围', content: text + '\n' + (warning || '所有直接收到广播的同频中继都将执行。'),
+      success: res => { if (res.confirm) send() } })
+    else send()
   },
 
   onLoad(options) {
@@ -65,6 +285,10 @@ Page({
     // 从缓存获取设备列表
     dataCache.getDeviceList((deviceData) => {
       if (deviceData && deviceData.recordList && deviceData.recordList.length > 0) {
+        this._aliases = Object.create(null)
+        deviceData.recordList.forEach(r => {
+          if (r.deviceId && r.rename && r.rename !== '-' && r.rename !== r.deviceId) this._aliases[r.deviceId] = r.rename
+        })
         // 只显示有 ProductKey 的设备
         const validDevices = deviceData.recordList.filter(r =>
           r.deviceId && r.deviceId !== '-' && r.ProductKey && r.ProductKey !== '-'
@@ -121,8 +345,7 @@ Page({
     const idx = parseInt(e.detail.value)
     const oldDevice = this.data.deviceList[this.data.deviceIndex]
     const newDevice = this.data.deviceList[idx]
-    this._relayReq = (this._relayReq || 0) + 1
-    const patch = { deviceIndex: idx, relayRows: [], relayNote: '', readingRelay: false }
+    const patch = { deviceIndex: idx }
     // 已生成「绑定IMU卡」模板且 value 仍是旧设备名（未被手动改过）时，
     // 同步成新设备名：发送时 deviceId 会自动注入当前设备，value 需与之保持一致
     if (oldDevice && newDevice && oldDevice.deviceId !== newDevice.deviceId) {
@@ -135,23 +358,6 @@ Page({
       } catch (err) { /* 非JSON，忽略 */ }
     }
     this.setData(patch)
-  },
-
-  onRefreshRelay() {
-    const target = this.data.deviceList[this.data.deviceIndex]
-    if (!target || this.data.readingRelay) return
-    const req = this._relayReq = (this._relayReq || 0) + 1
-    this.setData({ readingRelay: true })
-    relayInfo.load(target.deviceId, result => {
-      if (req !== this._relayReq) return
-      if (result && result.raw.length) dataCache.cacheType8FromRecords(result.raw)
-      const rows = result ? result.rows : []
-      this.setData({
-        readingRelay: false, relayRows: rows,
-        relayNote: !result ? '读取失败，请重试' : rows.length
-          ? '显示各项最近的云端回执。请核对回执时间。' : '暂无回执，中继上报后可再次刷新。'
-      })
-    })
   },
 
   // ========== 指令输入 ==========
@@ -168,12 +374,18 @@ Page({
   },
   // 选中获取信息项：填入 readinfo 指令并关闭弹层
   onSelectReadInfo(e) {
-    const idx = Number(e.currentTarget.dataset.index)
-    if (!relayInfo.options[idx]) return
+    const option = this.data.readinfoOptions[Number(e.currentTarget.dataset.index)]
+    if (!option) return
+    const idx = Number(option.value)
+    if (this.data.useBle && this.data.scope === 'one' && [0,2,3].includes(idx)) {
+      wx.showToast({ title: '远程请选单项，SIM 信息仅限本机或 DTU', icon: 'none' })
+      return
+    }
     this.setData({
       readInfoSheetShow: false,
       readinfoIndex: idx,
-      cmdText: JSON.stringify({ cmd: 'info', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+      readMenuIndex: Number(e.currentTarget.dataset.index),
+      cmdText: JSON.stringify({ cmd: 'info', value: this.data.readinfoValues[idx], time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }),
       quickSelected: 21
     })
   },
@@ -195,23 +407,77 @@ Page({
   // ========== 快捷按钮 ==========
 
   // ========== action 快捷按钮（弹出输入框，value 自定义） ==========
+  onQuickFarmCenter() {
+    let serverData = null
+    try {
+      serverData = getApp().globalData.serverData || wx.getStorageSync('login_server_data')
+    } catch (e) { /* ignore */ }
+    let center = ''
+    if (serverData && serverData.data) {
+      const attrs = serverData.data.attributes
+      if (Array.isArray(attrs)) {
+        const item = attrs.find(a => a && a.columnName === 'mapcenter')
+        if (item && item.columnValue) center = String(item.columnValue)
+      }
+      if (!center && serverData.data.mapcenter) center = String(serverData.data.mapcenter)
+    }
+    if (!center || center === '-') {
+      wx.showToast({ title: '未获取到农场坐标', icon: 'none' })
+      return
+    }
+    const parts = String(center).split(/[｜|,，]\s*/)
+    if (parts.length < 2) {
+      wx.showToast({ title: '坐标格式有误', icon: 'none' })
+      return
+    }
+    const lat = parseFloat(parts[0])
+    const lng = parseFloat(parts[1])
+    if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) {
+      wx.showToast({ title: '坐标格式有误', icon: 'none' })
+      return
+    }
+    const value = lat.toFixed(5) + ',' + lng.toFixed(5)
+    this.setData({
+      cmdText: JSON.stringify({ cmd: 'cent', value, time: 0 }),
+      quickSelected: 20
+    })
+  },
+
   onQuickAction() {
     this.setData({ showActionModal: true, quickSelected: 14 })
   },
+  _pickBle(cmd, quickSelected, values, labels) {
+    const generation = this._generation
+    wx.showActionSheet({
+      itemList: labels,
+      success: ({ tapIndex }) => {
+        const value = values[tapIndex]
+        if (value === undefined || generation !== this._generation || !this.data.useBle) return
+        this.setData({ quickSelected, cmdText: JSON.stringify({ cmd, value, time: 0 }) })
+      }
+    })
+  },
   onQuickTxPower() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'pwr', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
+    if (this.data.useBle) {
+      const values = [10, 15, 18, 20, 22]
+      if (/-433$/.test(this.data.bleName)) values.push(23)
+      return this._pickBle('pwr', 16, values, values.map(n => n + ' dBm'))
+    }
+    this.setData({ cmdText: JSON.stringify({ cmd: 'pwr', value: 20, time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
   },
   // LoRa 频段：433↔915 切换（点击发当前值，再翻转到另一个，按钮显示下一次将发送的值）
   onQuickLoraHz() {
+    if (this.data.useBle) return this._pickBle('freq', 28, [433,915], ['433 MHz','915 MHz'])
     const val = this.data.loraHzValue
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'freq', value: val, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'freq', value: val, time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }),
       quickSelected: 28,
       loraHzValue: val === 433 ? 915 : 433
     })
   },
   // 缓存条数：20/50/100 三选一，默认100；填入 {"cmd":"cache","value":N} 后由用户点发送
   onQuickCacheLimit() {
+    if (this.data.useBle) return this._pickBle('cache', 29, [20,50,100], ['20 条','50 条','100 条'])
     const options = [20, 50, 100]
     wx.showActionSheet({
       itemList: ['20 条', '50 条', '100 条（默认）'],
@@ -219,41 +485,61 @@ Page({
         const n = options[res.tapIndex]
         if (!n) return
         this.setData({
-          cmdText: JSON.stringify({ cmd: 'cache', value: n, time: Number(this.data.cmdTime) || 0 }),
+          cmdText: JSON.stringify({ cmd: 'cache', value: n, time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }),
           quickSelected: 29
         })
       }
     })
   },
   onQuickLoraSw() {
+    if (this.data.useBle) return this._pickBle('rfsw', 17, [1,0], ['开启 LoRa','关闭 LoRa'])
     const newVal = this.data.loraSwValue === 0 ? 1 : 0
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'rfsw', value: newVal, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'rfsw', value: newVal, time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }),
       quickSelected: 17,
       loraSwValue: newVal
     })
   },
   onQuickRelayReboot() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'reset', value: 1, time: Number(this.data.cmdTime) || 0 }), quickSelected: 18 })
+    this.setData({ cmdText: JSON.stringify({ cmd: 'reset', value: 1, time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }), quickSelected: 18 })
   },
   // 绑定IMU卡：value 就是当前选中的目标设备名（如 v3-108），
   // 点击后自动填入，用户仍可在文本框里修改后再发送
   onQuickBindImu() {
     const device = this.data.deviceList[this.data.deviceIndex]
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'bind', value: device ? device.deviceId : '', time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'bind', value: device ? device.deviceId : '', time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }),
       quickSelected: 24
     })
   },
   // 修改设备名：value 格式为 "目标设备名=新设备名"（如 v3-0=v3-5），
   // 点击后填入可编辑模板，用户把两端改成实际名字后再点发送
   onQuickRelayName() {
+    if (this.data.useBle) {
+      const generation = this._generation
+      wx.showModal({ title: '设置中继新名称', editable: true, placeholderText: '1～15 位字母、数字、短横线或下划线',
+        success: res => {
+          if (!res.confirm || generation !== this._generation) return
+          const value = String(res.content || '').trim()
+          if (!validName(value) || value === this._target()) {
+            wx.showToast({ title: '请检查中继新名称', icon: 'none' })
+            return
+          }
+          this.setData({ quickSelected: 25, cmdText: JSON.stringify({ cmd: 'ren', value, time: 0 }) })
+        } })
+      return
+    }
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'ren', value: 'v0-0=v0-0', time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'ren', value: 'v0-0=v0-0', time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }),
       quickSelected: 25
     })
   },
   onQuickConfig() {
+    if (this.data.useBle) {
+      this.setData({ quickSelected: 19 })
+      this._openConfigModal(null)
+      return
+    }
     const device = this.data.deviceList[this.data.deviceIndex]
     if (!device) {
       wx.showToast({ title: '请先选择目标设备', icon: 'none' })
@@ -273,7 +559,7 @@ Page({
     // 走 dataCache 而非直接 wx.request，请求自动去重并写入 app.globalData.deviceConfigCache，其他页面（设备列表等）也会复用
     const that = this
     dataCache.refreshDeviceConfigAll((configData) => {
-      if (!that.data.showConfigModal) return // 弹框已被关闭则忽略
+      if (that.data.useBle || !that.data.showConfigModal) return // 弹框已被关闭则忽略
       const configMap = (configData && configData.configMap) || {}
       const cfg = configMap[device.deviceId]
       const configLorastr = (cfg && cfg.lorastr) || ''
@@ -395,15 +681,16 @@ Page({
     const value = period + ',' + workCode + ',' + recvCode
 
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'cfg', value, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'cfg', value, time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }),
       showConfigModal: false
     })
     this.addLog('info', '已生成配置指令: ' + value)
   },
   onQuickDebug() {
+    if (this.data.useBle) return this._pickBle('dbg', 4, [1,0], ['Debug 1','Debug 0'])
     const newVal = this.data.debugValue === 0 ? 1 : 0
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'dbg', value: newVal, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'dbg', value: newVal, time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }),
       quickSelected: 4,
       debugValue: newVal
     })
@@ -422,7 +709,7 @@ Page({
     // 纯数字转 Number，否则保留字符串
     const value = /^-?\d+(\.\d+)?$/.test(String(raw).trim()) ? Number(raw) : raw
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'act', value, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: JSON.stringify({ cmd: 'act', value, time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }),
       showActionModal: false
     })
   },
@@ -435,6 +722,7 @@ Page({
 
   // ========== 发送指令 ==========
   onSend() {
+    if (this.data.useBle) return this._manage(false)
     const device = this.data.deviceList[this.data.deviceIndex]
     if (!device) {
       wx.showToast({ title: '请选择目标设备', icon: 'none' })
@@ -526,11 +814,8 @@ Page({
           wx.showToast({ title: '指令提交失败', icon: 'none' })
           return
         }
-        const current = that.data.deviceList[that.data.deviceIndex]
-        if (msgObj.cmd === 'info' && current && current.deviceId === targetDeviceId) {
-          that.setData({ relayNote: Number(msgObj.value || 0) === 0
-            ? '已提交全部查询。各项分时回传，约 25 秒后刷新查看，繁忙时更久。'
-            : '查询已提交，请稍后刷新并核对回执时间。' })
+        if (msgObj.cmd === 'info') {
+          that.addLog('info', targetDeviceId + ' 查询已提交，请稍后在首页中继设备信息中查看。')
         }
         that.addLog('success', '返回: ' + JSON.stringify(data))
         wx.showToast({ title: '指令已提交', icon: 'success' })

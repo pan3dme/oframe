@@ -16,6 +16,7 @@
 /* USER CODE BEGIN Includes */
 #include "centen_forward.h"
 #include "centen_info.h"
+#include "centen_manage.h"
 #include "centen_support.h"
 #include "centen_uart.h"
 #include "centen_recovery.h"
@@ -80,7 +81,7 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER "V1.13"                // 演示版本�?
+#define DEMO_VER "V1.14"                // 演示版本�?
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节�?
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
@@ -340,6 +341,9 @@ static int center_coord_valid(double lat, double lng); // 经纬度合法性校�
 static void syncRelayCenter(void);      // 中心坐标字符�?>数值缓�?1e-5�?
 static uint8_t restoreRelCoord(const char *in, char *out,
                                int outSize); // 相对偏移帧还原成绝对坐标
+static void applyRelayCommand(char *cmd, char *val, uint32_t timeMin, const char *devId);
+static void receiveManagement(char *frame);
+static void reportRelayItem(unsigned item, uint8_t cache);
 static void parseDtuCommand(char *buf);         // JSON 解析 DTU 下发指令
 static uint32_t getCurrentTimestamp(void);      // 获取当前实时时间�?
 static uint32_t dateTimeToTimestamp(int year, int month, int day, int hour,
@@ -620,6 +624,11 @@ static void OnSlave(void) {
     local_snr = RxDoneParams.Snr;
     memcpy(local_buf, RxDoneParams.Payload, local_size);
     local_buf[local_size] = 0;
+    if (!strncmp(report, "R|", 2)) {
+      if (RxDoneParams.Size <= 36u && RxDoneParams.Size == local_size + 3u)
+        receiveManagement((char *)local_buf);
+      return;
+    }
     if (centen_relay_control(report, deviceName, HAL_GetTick())) {
       loraLastRxTick = HAL_GetTick();
       return;
@@ -2057,6 +2066,11 @@ static void serviceRelayInfo(void) {
   unsigned item = relay_query_next(&relayInfo, now,
       DTU_LINK_ON() && dtuQueueCount < DTU_QUEUE_SIZE - 1u, 2000u);
   if (!item) return;
+  reportRelayItem(item, 0);
+}
+
+static void reportRelayItem(unsigned item, uint8_t cache) {
+  uint32_t now = HAL_GetTick();
   RelayView v = {0};
   v.name = deviceName; v.version = DEMO_VER; v.board = "STM32";
   v.iccid = dtuIccidStr; v.imsi = dtuImsiStr;
@@ -2079,7 +2093,42 @@ static void serviceRelayInfo(void) {
     v.remainingSec = (gBatch.duration - (now - gBatch.start) + 999u) / 1000u;
   }
   char text[96];
-  if (relay_info_frame(text,sizeof(text),item,&v,&relayStats)) sendToDtu(text,dtuCsqRssi,0);
+  if (!relay_info_frame(text,sizeof(text),item,&v,&relayStats)) return;
+  if (cache) {
+    centen_relay_cache(text, dtuTimeValid ? getCurrentTimestamp() : now/1000u, !dtuTimeValid);
+    if (!DTU_LINK_ON() || dtuQueueCount >= DTU_QUEUE_SIZE - 1u) return;
+  }
+  sendToDtu(text,dtuCsqRssi,0);
+}
+
+/* Terminal management frames do not prove DTU connectivity. Run only
+ * allowlisted operations on this relay, never a locator command. */
+static void receiveManagement(char *frame) {
+  RelayMgmt m;
+  if (!rm_parse(frame, &m, currentFreqHz < 565000000u ? 23u : 22u) ||
+      (!m.all && strcmp(deviceName, m.target))) return;
+  if (!strcmp(m.op, "cfg") && (!centen_config_valid(m.value) || !configWindowsValid(m.value))) return;
+  if (!strcmp(m.op, "cent")) {
+    double lat, lon;
+    if (!centen_center_parse(m.value,&lat,&lon) || !center_coord_valid(lat,lon)) return;
+  }
+  loraLastRxTick = HAL_GetTick();
+  printf("[RM RX] %s %s %s\r\n",m.target,m.op,m.value);
+  if (!strcmp(m.op,"read8")) {
+    centen_relay_read_status(deviceName, HAL_GetTick());
+    return;
+  }
+  if (!strcmp(m.op,"ren")) {
+    /* DTU ren addresses a locator. This dedicated operation renames the relay. */
+    char old[sizeof(deviceName)];
+    if (!device_name_valid(m.value)) return;
+    strcpy(old,deviceName);
+    strcpy(deviceName,m.value);
+    if (!flash_save_all()) strcpy(deviceName,old);
+  } else if (strcmp(m.op,"info")) {
+    applyRelayCommand(m.op, m.value, 0, deviceName);
+  }
+  if (m.item) reportRelayItem(m.item, 1);
 }
 
 /**
@@ -2136,6 +2185,10 @@ static void parseDtuCommand(char *buf) {
     return;
   }
 
+  applyRelayCommand(cmd, val, timeMin, devId);
+}
+
+static void applyRelayCommand(char *cmd, char *val, uint32_t timeMin, const char *devId) {
   /* Step 4: 执行指令 */
   if (strcmp(cmd, "reset") == 0) {
     printf("[DTU] boot\r\n");

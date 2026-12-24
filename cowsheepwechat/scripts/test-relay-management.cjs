@@ -1,0 +1,96 @@
+// Run with node scripts/test-relay-management.cjs, no BLE, cloud or hardware needed.
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const fs = require('node:fs')
+const vm = require('node:vm')
+const src = path.resolve(__dirname, '..')
+const device = 'v3-110-433'
+const cache = { getDeviceList: cb => cb({ recordList: [{ deviceId: 'v3-108', rename: '北坡', DeviceName: 'mock', ProductKey: 'mock' }] }) }
+let state = { connected: true, connectedDeviceName: device, writeDeviceInfo: { deviceId: 'link1' }, receivedList: [], relayListSeq: 0 }
+let page, listener, modal, timer, sheet
+const sent = [], cloud = []
+const ble = { init() {}, subscribe(fn) { listener = fn }, unsubscribe() {}, getState: () => state,
+  send(text, success) { sent.push(JSON.parse(text)); success() } }
+const wx = { getStorageSync: () => '', showToast() {}, showLoading() {}, hideLoading() {},
+  showModal(opts) { modal = opts }, showActionSheet(opts) { sheet = opts }, request(opts) { cloud.push(JSON.parse(opts.data.msg)) } }
+const app = { getWechatId: () => 'test', globalData: { serverData: { data: { mapcenter: '26.52995,109.39024' } } } }
+vm.runInNewContext(fs.readFileSync(path.join(src,'pages/relay-dtu-cmd/relay-dtu-cmd.js'),'utf8'), {
+  Page: p => { page = p }, wx, getApp: () => app, console, setTimeout: f => { timer = f }, clearTimeout() {},
+  require: n => n.includes('ble-manager') ? ble : n.includes('data-cache') ? cache : require(path.resolve(src,'pages/relay-dtu-cmd',n))
+})
+page.setData = obj => Object.assign(page.data,obj)
+const evt = dataset => ({ currentTarget: { dataset }, detail: {} })
+const select = scope => page.onScope(evt({ scope }))
+const target = name => page.onRemoteName(evt({ name }))
+const enter = (cmd,value) => { page.data.cmdText = JSON.stringify({ cmd, value }); page.onSend() }
+const receive = text => { state.receivedList.unshift({text}); listener(state) }
+page.onLoad({})
+page.onShow()
+assert(page.data.useBle && page.data.scope === 'self')
+page.onQuickTxPower()
+sheet.success({tapIndex:3})
+page.onSend()
+assert.deepEqual(sent.pop(), {cmd:'pwr',value:'20',deviceId:device,time:0})
+receive(JSON.stringify({params:{upDateDevice:'v3-110',lorainfo:'8|v3-110|state|ESP32-V4|1|1|3|',tm:1798145050}}))
+assert.equal(page.data.relayRows[0].key,'state')
+select('one')
+page.onScanRelays()
+assert.equal(sent.pop().cmd,'scan')
+listener(Object.assign(state,{relayListSeq:1,relayList:[{name:'v3-108',rssi:-65}]}))
+assert.equal(page.data.nearby[0].alias,'北坡')
+target('v3-108')
+page.onQuickLoraHz()
+sheet.success({tapIndex:1})
+assert.equal(JSON.parse(page.data.cmdText).value,915)
+page.onQuickLoraSw()
+sheet.success({tapIndex:1})
+assert.equal(JSON.parse(page.data.cmdText).value,0)
+page.onQuickRelayName()
+modal.success({confirm:true,content:'v3-112'})
+assert.equal(JSON.parse(page.data.cmdText).value,'v3-112')
+modal=null
+page.onQuickReadInfo()
+assert.deepEqual(Array.from(page.data.readinfoOptions,o=>o.value),['1','4','5','6','7','8','9','10','11','12'])
+page.onSelectReadInfo(evt({index:1}))
+page.onSend()
+assert.deepEqual(sent.pop(),{cmd:'rc',op:'info',value:'4',relay:'v3-108',time:0,deviceId:device})
+page.onReadSnapshot()
+assert.equal(sent.pop().op,'read8')
+receive('[RELAY] 8|v3-109|state|STM32|1|1|30| dev=v3-109 t=1798145050 rssi=-78 snr=9')
+assert.equal(page.data.relayRows.length,0)
+receive('[RELAY] 8|v3-108|state|STM32|1|1|30| dev=v3-108 t=1798145050 rssi=-78 snr=9')
+assert.match(page.data.relayRows[0].detail,/STM32/)
+assert(!page.data.waiting)
+page.onQuickFarmCenter()
+page.onSend()
+assert.equal(sent.pop().value,'26.52995,109.39024')
+for (const [op,value] of [['info','0'],['info',2],['info',3],['dbg',2],['bind',1],['batch','off'],['pwr',99],['ren','other=new']]) enter(op,value)
+target('123456789012345')
+enter('cent','26.52995,109.39024')
+target('v3-110')
+enter('reset',1)
+assert.equal(sent.length,0)
+assert(!modal)
+select('all')
+for (const op of ['ren','info','freq','rfsw','read8']) enter(op,'1')
+assert(!modal)
+enter('cfg','30,0M,0M')
+modal.success({confirm:false})
+assert.equal(sent.length,0)
+enter('pwr',18)
+modal.success({confirm:true})
+assert.equal(sent.pop().relay,'*')
+enter('reset',1)
+state.writeDeviceInfo = {deviceId:'link2'}
+listener(state)
+modal.success({confirm:true})
+assert(!sent.length && page.data.scope==='self')
+state.connected=false
+listener(state)
+enter('pwr',20)
+assert(!sent.length && !cloud.length)
+page.onChannel(evt({channel:'dtu'}))
+enter('pwr',20)
+assert.equal(cloud.pop().deviceId,'v3-108')
+page.onHide()
+console.log('PASS local, remote, scan, cache, filtered commands, length, broadcast, reconnect, DTU')

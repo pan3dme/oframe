@@ -45,7 +45,7 @@ function load(name = 'dtu-cmd', selected = 'v3-11', records = rows) {
   }
   let p
   vm.runInNewContext(fs.readFileSync(file + '.js', 'utf8'), {
-    Page: options => { p = options }, wx, console: { log() {}, error() {} },
+    Page: options => { p = options }, wx, clearTimeout, setTimeout, console: { log() {}, error() {} },
     getApp: () => ({ getWechatId: () => 'mock', globalData: { serverData: { data: { mapcenter: '30.12345,109.39087' } } } }),
     require: name => name.includes('relay-info') ? relayInfo : name.includes('locator-batch') ? locatorBatch : name.includes('ble-manager') ? manager : name.includes('codec') ? codec : cache
   })
@@ -129,6 +129,7 @@ p.onQuickExtendTime()
 sheet.success({ tapIndex: 0 })
 sendBatch('extm,0', all)
 p.onQuickTxPower()
+sheet.success({ tapIndex: 3 }) // Select 20 dBm on the locator action sheet.
 sendBatch('pwr,20', all)
 p.onQuickDebug()
 sendBatch('dbg,0', all)
@@ -164,6 +165,8 @@ assert.equal(cacheReads, 1)
 p.onConfigModalCancel()
 ble = { connected: true, connectedDeviceName: 'v3-108-915', writeDeviceInfo: { deviceId: 'local' } }
 p._onBleUpdate()
+assert.equal(d.bleForward,true)
+p.onBleScope({currentTarget:{dataset:{fwd:'0'}}})
 p.onSend()
 assert.deepEqual(packets.splice(0), [['BLE', { ...single, deviceId: 'v3-10', time: 30, fwd: 0 }]])
 p.onDeviceChange(change(0))
@@ -198,10 +201,10 @@ p.onSend()
 scope(0)
 modal.success({confirm:true})
 assert.equal(packets.length,0)
-scope(1)
+scope(0)
 ble.connectedDeviceName='v3-109-433'
 p._onBleUpdate()
-assert.equal(d.bleForward,false)
+assert.equal(d.bleForward,true)
 console.log('PASS: BLE scope, local override, alias, full batch + stop, long center, stale confirmation, reconnect')
 p.onSend()
 ble = {}
@@ -210,11 +213,13 @@ assert.equal(packets.length, 0)
 for (const records of [null, [], [rows[0]], [rows[1]], [{ deviceId: '' }]]) {
   const page = load('dtu-cmd', 'missing', records)
   page.onQuickTxPower()
+  sheet.success({ tapIndex: 3 }) // Select 20 dBm on the locator action sheet.
   assert.equal(page.data.batchMode, false)
   blocked(page)
 }
 const missing = load('dtu-cmd', 'missing')
 missing.onQuickTxPower()
+sheet.success({ tapIndex: 3 }) // Select 20 dBm on the locator action sheet.
 missing.onDeviceChange(change(''))
 blocked(missing)
 const relay = load('relay-dtu-cmd', 'v3-108')

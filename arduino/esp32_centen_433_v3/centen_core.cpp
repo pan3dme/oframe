@@ -1,7 +1,8 @@
 #include "centen_core.h"
 #include "centen_info.h"
+#include "centen_manage.h"
 #include <esp_timer.h>
-#define RELAY_VERSION "V1.11"
+#define RELAY_VERSION "V1.12"
 
 #include "centen_forward.h"
 #include <stdarg.h>
@@ -185,6 +186,7 @@ typedef struct {
 static CentenCachePop gCachePop = NULL;
 static CentenCacheClear gCacheClear = NULL;
 static CentenCacheTimeSync gCacheTimeSync = NULL;
+static bool gStatusOnly = false;
 static bool gPullImportant = false;
 static uint8_t gOneByOneActive = 0;        /* 正在逐条转发中 */
 static uint32_t gOneByOneDue = 0;
@@ -577,15 +579,14 @@ static bool index_window(int idx, uint8_t *start, uint8_t *end) {
 }
 
 static int config_code(const char *cfg, int n) {
-    char buf[8] = "";
-    int part = 0, i = 0, k = 0;
-    while (cfg && *cfg) {
-        if (*cfg == ',') { ++part; k = 0; ++cfg; continue; }
-        if (part == n && k < (int)sizeof(buf) - 1) buf[k++] = *cfg;
-        ++k; ++cfg; ++i;
-    }
-    buf[k] = 0;
-    return two_char_index(buf);
+    // Only decode the requested two-character field in period,work,rx.
+    if (!cfg || (n != 1 && n != 2)) return -1;
+    const char *field = strchr(cfg, ',');
+    if (!field) return -1;
+    if (n == 2) field = strchr(field + 1, ',');
+    if (!field || !field[1] || !field[2] || field[3] != (n == 1 ? ',' : 0)) return -1;
+    char code[3] = {field[1],field[2],0};
+    return two_char_index(code);
 }
 
 static int config_period(const char *cfg) {
@@ -1176,7 +1177,13 @@ static void service_onebyone(void) {
 
     /* idx==0 表示要取一条新记录并切片 */
     if (gRelaySendIdx == 0) {
-        char body[64];
+        if (gStatusOnly) {
+            gStatusOnly = false;
+            gOneByOneActive = 0;
+            centenRadioWake();
+            return;
+        }
+        char body[96];
         uint32_t epoch = 0;
         // Consume skipped records too. Only transmitted records get a fragment ID.
         do {
@@ -1223,7 +1230,7 @@ static void service_onebyone(void) {
  * 超时未集齐的丢弃，避免被干扰打断的半条记录一直占位。 */
 static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
     /* 期望 frame = "3|S|R|i/n|payload"，payload 内可含 '|' */
-    if (frame[0] != CACHE_REPLAY_TAG || frame[1] != '|') return;
+    if (strlen(frame) < 11u || frame[0] != CACHE_REPLAY_TAG || frame[1] != '|') return;
     uint8_t sid = (uint8_t)frame[2];
     uint8_t rec = (uint8_t)frame[4];
     const char *bar = strchr(frame + 6, '|');       /* idx/cnt 与 payload 之间 */
@@ -1235,7 +1242,9 @@ static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
     if (idx < 1 || idx > 8 || cnt < 1 || cnt > 8 || idx > cnt) return;
     const char *payload = bar + 1;
     size_t plen = strlen(payload);
-    if (plen > RELAY_CHUNK_MAX) plen = RELAY_CHUNK_MAX;
+    if (!plen || plen > RELAY_CHUNK_MAX || (idx < cnt && plen != RELAY_CHUNK_MAX) ||
+        (size_t)(cnt-1) * RELAY_CHUNK_MAX >= RELAY_TEXT_MAX-1u ||
+        (size_t)(idx-1) * RELAY_CHUNK_MAX + plen >= RELAY_TEXT_MAX) return;
 
     /* 找 (sid,rec) 槽，没有则占用一个空闲槽 */
     RelayReasm *slot = NULL;
@@ -1265,7 +1274,6 @@ static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
     }
     if (slot->lens[idx - 1] != 0) return;           /* 重复片，忽略 */
     size_t off = (size_t)(idx - 1) * RELAY_CHUNK_MAX;
-    if (off + plen > sizeof(slot->text)) plen = sizeof(slot->text) - off;
     memcpy(slot->text + off, payload, plen);
     slot->lens[idx - 1] = (uint8_t)plen;
     slot->stamp = millis();
@@ -1274,7 +1282,7 @@ static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
     for (uint8_t i = 0; i < slot->cnt; ++i)
         if (slot->lens[i] == 0) return;
     size_t total = (size_t)(slot->cnt - 1) * RELAY_CHUNK_MAX + slot->lens[slot->cnt - 1];
-    if (total > sizeof(slot->text)) total = sizeof(slot->text);
+    if (total >= sizeof(slot->text)) return;
     slot->text[total] = 0;
     centen_debug_printf("[RELAY] %s rssi=%d snr=%d\r\n", slot->text, (int)rssi, (int)snr);
     memset(slot, 0, sizeof(*slot));
@@ -1445,6 +1453,93 @@ static void handle_relay_cmd_frame(const char *frame, int16_t rssi, int8_t snr) 
     centen_debug_printf("[RELAY CMD] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
 }
 
+// BLE management uses an explicit envelope. An older gateway will ignore
+// "rc" instead of applying a remote reset/power change to itself.
+static char manageTx[34];
+static uint32_t manageDue;
+static bool manageSending, manageLocal;
+static void execute_command(CentenCommand *, bool, bool);
+static void report_relay_item(unsigned item, bool cache);
+static bool valid_management(char *line, RelayMgmt *m) {
+    if (!rm_parse(line, m, max_tx_power())) return false;
+    if (!strcmp(m->op, "cfg")) return config_valid(m->value) && config_windows_valid(m->value);
+    if (!strcmp(m->op, "cent")) {
+        double lat, lon;
+        return center_parse(m->value, &lat, &lon);
+    }
+    return true;
+}
+
+static void manage_received(char *frame) {
+    RelayMgmt m;
+    if (!valid_management(frame, &m) || (!m.all && strcmp(m.target, gName))) return;
+    centen_debug_printf("[RM RX] %s %s %s\r\n", m.target, m.op, m.value);
+    if (!strcmp(m.op,"read8")) {
+        if (gOneByOneActive || !centen_peek_status(gRelaySendBuf, sizeof(gRelaySendBuf))) return;
+        gOneByOneActive = 1;
+        gOneByOneDue = millis();
+        gRelaySid = (gRelaySid + 1u) % 36u;
+        gRelaySendRec = 0;
+        gRelaySendIdx = 1;
+        gRelaySendLen = strlen(gRelaySendBuf);
+        gRelaySendCnt = (gRelaySendLen + RELAY_CHUNK_MAX - 1u) / RELAY_CHUNK_MAX;
+        gStatusOnly = true;
+        return;
+    }
+    if (strcmp(m.op,"info")) {
+        CentenCommand req = {};
+        strcpy(req.deviceId, gName);
+        strcpy(req.cmd, m.op);
+        if (!strcmp(m.op,"ren")) snprintf(req.value, sizeof(req.value), "%s=%s", gName, m.value);
+        else strcpy(req.value, m.value);
+        execute_command(&req, false, false);
+    }
+    if (m.item) report_relay_item(m.item, true);
+}
+
+static void manage_from_ble(const char *json, const CentenCommand *cmd) {
+    char target[16], op[10], check[34];
+    RelayMgmt m;
+    if ((strcmp(cmd->deviceId, gName) && (!gBleAlias[0] || strcmp(cmd->deviceId,gBleAlias))) ||
+        json_get_string(json, "relay", target, sizeof(target)) != 1 ||
+        json_get_string(json, "op", op, sizeof(op)) != 1 ||
+        !strcmp(target,gName) || strchr(target,'|') || strchr(op,'|')) {
+        queue_ble_reply("[RM] invalid"); return;
+    }
+    int n = snprintf(check, sizeof(check), "R|%s|%s|%s", target, op, cmd->value);
+    if (n <= 0 || n >= (int)sizeof(check) || !valid_management(check, &m)) {
+        queue_ble_reply("[RM] invalid"); return;
+    }
+    if (!gLoraSw) { queue_ble_reply("[RM] off"); return; }
+    if (manageTx[0] || gOneByOneActive || gCallnameSendPending || gGetAllInfoActive) {
+        queue_ble_reply("[RM] busy"); return;
+    }
+    snprintf(manageTx, sizeof(manageTx), "R|%s|%s|%s", target, op, cmd->value);
+    manageDue = millis();
+    queue_ble_reply("[RM] queued");
+}
+static void service_management(void) {
+    if (!manageTx[0] || manageSending) return;
+    if (manageLocal) {
+        // The origin applies a broadcast only after TXDONE, notably before reboot.
+        char copy[sizeof(manageTx)];
+        strcpy(copy,manageTx);
+        manageTx[0] = 0;
+        manageLocal = false;
+        manage_received(copy);
+        return;
+    }
+    uint32_t now = millis();
+    if (!gLoraSw || now - manageDue >= 30000u) {
+        manageTx[0] = 0;
+        queue_ble_reply("[RM] expired");
+        return;
+    }
+    if (gRadioTxActive || gOneByOneActive || (gProtectRx && now - gUplinkMs < 4000u)) return;
+    manageSending = true;
+    send_lora_now(manageTx);
+}
+
 void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr) {
     if (!size || size >= CENTEN_LORA_RX_MAX) return;
     /* Software CRC16 (trailing 2 bytes, low first). Drop frame on mismatch. */
@@ -1463,6 +1558,11 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     char frame[CENTEN_LORA_RX_MAX];
     memcpy(frame, payload, size);
     frame[size] = 0;
+    if (!strncmp(frame,"R|",2)) {
+        if (size + 2u <= CENTEN_LORA_TX_MAX && strlen(frame)+1u == size)
+            manage_received(frame);
+        return;
+    }
     if (frame[0] == (char)('0' + CENTEN_MSG_RELAY_CMD) && frame[1] == '|') {
         gLastLoraRxTick = millis();
         if (size + 2u > CENTEN_LORA_TX_MAX || strlen(frame)>FWD_TEXT_MAX ||
@@ -1600,6 +1700,12 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
 }
 
 void centen_on_lora_tx_done(void) {
+    if (manageSending) {
+        manageSending = false;
+        manageLocal = !strncmp(manageTx,"R|*|",4);
+        if (!manageLocal) manageTx[0] = 0;
+        queue_ble_reply("[RM] sent");
+    }
     if (gRadioTxActive) ++relayStats.txDone;
     if (gRadioTxPendingSlot >= 0 && gPending[gRadioTxPendingSlot].used &&
         gPending[gRadioTxPendingSlot].gen == gRadioTxGeneration) {
@@ -1611,6 +1717,11 @@ void centen_on_lora_tx_done(void) {
     gRadioTxActive = 0;
 }
 void centen_on_lora_tx_timeout(void) {
+    if (manageSending) {
+        manageSending = false;
+        manageTx[0] = 0;
+        queue_ble_reply("[RM] timeout");
+    }
     if (gRadioTxActive) ++relayStats.timeouts;
     gRadioTxPendingSlot = -1;
     gRadioTxGeneration = 0;
@@ -1654,6 +1765,12 @@ static void service_relay_info(void) {
     if (gBleLinked && (gBleReplyHead + 1u) % 8u == gBleReplyTail) ready = false;
     unsigned item = relay_query_next(&relayInfo,now,ready,dtu ? DTU_SEND_GAP_MS : 120u);
     if (!item) return;
+    report_relay_item(item, false);
+}
+
+static void report_relay_item(unsigned item, bool cache) {
+    uint32_t now = millis();
+    unsigned queued = (gDtuQueueTail + CENTEN_DTU_QUEUE - gDtuQueueHead) % CENTEN_DTU_QUEUE;
     RelayView v = {};
     v.name = gName; v.version = RELAY_VERSION;
 #if defined(WIFI_LORA_32_V4)
@@ -1679,6 +1796,7 @@ static void service_relay_info(void) {
     }
     char text[96];
     if (!relay_info_frame(text,sizeof(text),item,&v,&relayStats)) return;
+    if (cache) centen_store_status(text);
     // Delayed replies must use the ungated command path even if syncing is off.
     ++gCommandReplyDepth;
     send_frame_to_dtu(text);
@@ -1933,6 +2051,10 @@ static void process_command_frame(char *buf, bool from_ble) {
         return;
     }
     centen_debug_printf("[DBG CMD] %s\r\n", buf);
+    if (!strcmp(cmd.cmd,"rc")) {
+        if (from_ble) manage_from_ble(buf, &cmd);
+        return;
+    }
     if (strcmp(cmd.deviceId, gName) != 0 &&
         !(gBleAlias[0] && strcmp(cmd.deviceId, gBleAlias) == 0) &&
         strcmp(cmd.cmd, "bind") != 0) {
@@ -2132,8 +2254,10 @@ void centen_loop(void) {
     if (gPowerDirty && !gRadioTxActive) {
         centenRadioSetPower(gPower);
         gPowerDirty = 0;
+        if (gLoraSw && !gOneByOneActive) centenRadioWake();
     }
     service_replies();
+    service_management();
     service_relay_fwd();
     service_callname();
     service_getallinfo();
