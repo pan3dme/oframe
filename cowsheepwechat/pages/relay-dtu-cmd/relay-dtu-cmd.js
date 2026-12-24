@@ -85,22 +85,19 @@ Page({
       showConfigModal: false, showActionModal: false, readinfoIndex: 0, readMenuIndex: 0 }, patch))
   },
   _syncLink(s) {
-    const id = (s.connected && s.writeDeviceInfo && s.writeDeviceInfo.deviceId) || ''
-    const name = id ? s.connectedDeviceName : ''
-    if (id !== this._link || name !== this.data.bleName) {
-      const first = this._link === undefined
+    const useBle = !!s.connected
+    const id = (useBle && s.writeDeviceInfo && s.writeDeviceInfo.deviceId) || ''
+    const name = useBle ? s.connectedDeviceName || '' : ''
+    if (useBle !== this.data.useBle || id !== this._link || name !== this.data.bleName) {
       this._link = id
       this._seq = s.relayListSeq
       this._latest = s.receivedList && s.receivedList[0]
       clearTimeout(this._scanTimer)
-      const patch = { bleName: name, scanning: false, nearby: [], scope: 'self', remoteName: '' }
-      // Never reroute a BLE operation to the cloud on disconnect.
-      if (first || this.data.useBle || (id && !this._choseDtu)) {
-        this._resetRoute(Object.assign(patch, { useBle: !!id || this.data.useBle }))
-      } else this.setData(patch)
+      // Switching transports invalidates the previous draft and pending confirmations.
+      this._resetRoute({ useBle, bleName: name, scanning: false, nearby: [], scope: 'self', remoteName: '' })
       return
     }
-    if (!id || !this.data.useBle) return
+    if (!id) return
     if (s.relayListSeq !== this._seq) {
       this._seq = s.relayListSeq
       if (this.data.scanning) {
@@ -130,7 +127,7 @@ Page({
     }
     let raw, stamp
     if (this.data.scope === 'one') {
-      const match = line.match(/^\[RELAY\]\s+(8\|\S+)\s+dev=(\S+)\s+t=(\d+)/)
+      const match = line.match(/^\[RELAY\]\s+(8\|.*?)\s+dev=(\S+)\s+t=(\d+)/)
       if (!match || match[2] !== this.data.remoteName) return
       raw = match[1]
       stamp = Number(match[3])
@@ -142,9 +139,11 @@ Page({
         stamp = Number(p.tm)
       } catch (e) { return }
     } else return
-    const row = relayInfo.parseFrame(raw)
-    if (!row || row.deviceId !== this._target()) return
-    row.stamp = stamp || 0
+    // Keep the exact type-8 payload, including empty fields and unknown firmware keys.
+    if (typeof raw !== 'string' || !raw.startsWith('8|')) return
+    const fields = raw.split('|', 3)
+    if (fields[1] !== this._target() || !fields[2]) return
+    const row = { key: fields[2].toLowerCase(), raw, stamp: stamp || 0 }
     row.when = stamp > 1577836800 ? new Date(stamp * 1000).toISOString().slice(0,19).replace('T',' ') : '未对时'
     const old = this.data.relayRows.find(x => x.key === row.key)
     if (old && old.stamp > row.stamp && old.stamp > 1577836800 && row.stamp > 1577836800) {
@@ -158,12 +157,6 @@ Page({
   },
   _target() {
     return this.data.scope === 'self' ? bare(this.data.bleName) : this.data.scope === 'all' ? '*' : this.data.remoteName
-  },
-  onChannel(e) {
-    const useBle = e.currentTarget.dataset.channel === 'ble'
-    if (useBle === this.data.useBle || (useBle && !this._link)) return
-    this._choseDtu = !useBle
-    this._resetRoute({ useBle, scope: 'self', remoteName: '', scanning: false })
   },
   onScope(e) {
     const scope = e.currentTarget.dataset.scope
@@ -215,7 +208,7 @@ Page({
     const scope = this.data.scope, target = this._target(), local = scope === 'self', all = scope === 'all'
     const fail = title => wx.showToast({ title, icon: 'none' })
     if (this.data.sending || this.data.scanning) return
-    if (!this._link) return fail('请重新连接蓝牙')
+    if (!this._link) return fail('蓝牙尚未就绪，请稍后再试')
     if (this.data.waiting) return fail('请等待状态读取完成')
     if (!all && !validName(target)) return fail('请选择或输入中继名')
     if (!local && target === bare(this.data.bleName)) return fail('请改选当前中继')

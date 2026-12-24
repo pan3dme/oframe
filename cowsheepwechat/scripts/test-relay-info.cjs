@@ -43,7 +43,7 @@ assert.equal(mixed.rows[0].version,'V1.9')
 assert(!JSON.stringify(mixed.rows).includes('123456789'))
 assert.equal(info.collect(dev, [{ INFO: old }]).rows[0].version, 'V1.6')
 const cache = { cacheType8FromRecords() {}, getType8Info() { return null } }
-const ble = { loraBizPrefix: t=>t.startsWith('[LORA RX]')?'[LORA RX]':'',
+const ble = { loraBizPrefix: t=>['[LORA RX]','[RELAY]'].find(p=>t.startsWith(p)) || '',
   getState: () => ({ connected:true, connectedDeviceName:dev+'-433', writeDeviceInfo:{}, receivedList:responses }),
   send(msg, ok) { assert.equal(JSON.parse(msg).deviceId,dev+'-433'); ok() } }
 function load(name) {
@@ -76,7 +76,20 @@ radio.data.connectedDeviceName=dev+'-433'
 responses.push({ts:1234,text:JSON.stringify({params:{upDateDevice:dev, lorainfo:all[10]}})})
 radio.onCmdSend()
 assert.equal(radio.data.loraRxOnly,false)
-assert.match(radio.data.filteredList[0].loraValue,/批量任务/)
+assert.equal(radio.data.filteredList[0].typeLabel,'8')
+assert.equal(radio.data.filteredList[0].loraValue,all[10])
+for (const showConverted of [true,false]) {
+  radio.data.showConverted=showConverted
+  for (const frame of [...all,'8|v3-110|NEW||MixedCase|']) {
+    for (const text of [frame, JSON.stringify({params:{upDateDevice:dev,lorainfo:frame}}),
+        '[RELAY] '+frame+' dev=v3-110 t=5 rssi=-60 snr=8',
+        '[LORA RX] '+frame+' dev=v3-110 t=5 rssi=-60 snr=8']) {
+      const rec=radio._parseRecord({text})
+      assert.equal(rec.typeLabel,'8')
+      assert.equal(rec.loraValue,frame)
+    }
+  }
+}
 assert.equal(radio._parseRecord({text:'[LORA RX] 8|v3-8|cache|4,8,1| dev=v3-110 t=5'}).typeLabel,'8')
 function reply() {
   assert.equal(requests.length,2)

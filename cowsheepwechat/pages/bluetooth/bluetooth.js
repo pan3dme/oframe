@@ -262,7 +262,6 @@ Page({
     const seg = lorainfo.split('|')
     const typeId = seg[0] || ''
     const deviceId = seg[1] || upDateDevice || ''
-    const dataSeg = seg[2] || ''
 
     // 只有「1-2 位数字」才是合法的管道类型 id（如 1/2/3/5/6/8）。
     // 非管道消息（[BOOT]/[DTU Q TX] JSON/纯文本等）的 seg[0] 是整行文本，
@@ -307,14 +306,6 @@ Page({
     // 再回退 lorainfo 第2段。括号内为云端设备表的 rename 别名。
     const connDevice = this._connDeviceName || this.data.connectedDeviceName || ''
     const showDevice = bleDev || upDateDevice || connDevice || deviceId || '-'
-    // 只解读中继自己的类型 8，避免与同名定位器字段混淆。
-    const own = upDateDevice ? upDateDevice === deviceId : connDevice === deviceId || connDevice.replace(/-(433|915)$/, '') === deviceId
-    const reply = typeId === '8' && ((!rxPrefix && own) || (rxPrefix === '[RELAY]' && bleDev === deviceId)) ? relayInfo.parseFrame(lorainfo) : null
-    if (reply) {
-      typeLabel = '信息'
-      typeCls = 'rt-set'
-      rssi = snr = ''
-    }
     const alias = (this._deviceRenameMap && this._deviceRenameMap[showDevice]) || ''
 
     return {
@@ -328,7 +319,7 @@ Page({
       deviceColor: this._deviceColor(showDevice),
       // 管道消息显示 lorainfo；非管道消息（日志/JSON/纯文本）显示完整原文
       // 开启"显示转换"时，对时/设置记录里的时间戳转明文（与设备记录页一致）
-      loraValue: reply && this.data.showConverted ? reply.label + ' · ' + reply.detail : isPipeType ? this._buildDisplayLoraValue((lorainfo || text), typeId) : text,
+      loraValue: isPipeType ? this._buildDisplayLoraValue((lorainfo || text), typeId) : text,
       // LORA 数值颜色：与云端记录 / 设备记录一致，统一蓝色
       valueColor: '#1565c0',
       rssi,

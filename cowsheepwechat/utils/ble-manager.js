@@ -227,17 +227,36 @@ function saveLastDevice(deviceId, deviceName) {
 }
 
 // ========== 连接管理 ==========
+let activeSession = null
+let appVisible = true
+let pendingDisconnect = null
+
+function showDisconnectNotice() {
+  if (!appVisible || !pendingDisconnect) return
+  const name = pendingDisconnect.name
+  pendingDisconnect = null
+  wx.showModal({
+    title: '蓝牙连接已断开',
+    content: name && name !== '已连接设备' ? '已与 ' + name + ' 断开连接。' : '与中继的蓝牙连接已断开。',
+    showCancel: false,
+    confirmText: '知道了'
+  })
+}
+
 function connect(deviceId, deviceName, onSuccess, onFail) {
   wx.openBluetoothAdapter({
     success() {
       wx.createBLEConnection({
         deviceId,
         success() {
+          pendingDisconnect = null
+          activeSession = { deviceId, closing: false }
+          state.writeDeviceInfo = null
           state.connected = true
           state.connectedDeviceName = deviceName || '已连接设备'
           state.syncOnConnectSent = false   // 新连接：允许发送一次"连接后同步时间"
           saveLastDevice(deviceId, state.connectedDeviceName)
-          setupSession(deviceId)
+          setupSession(activeSession)
           // 自动上传开启时：重连后自动恢复上传模式
           if (state.autoUpload && !state.isCenterUploading) {
             startAutoUpload()
@@ -259,13 +278,15 @@ function connect(deviceId, deviceName, onSuccess, onFail) {
 }
 
 // 获取设备服务
-function setupSession(deviceId) {
+function setupSession(session) {
+  const { deviceId } = session
   wx.getBLEDeviceServices({
     deviceId,
     success(res) {
+      if (session !== activeSession) return
       console.log('设备服务列表:', res.services)
       if (res.services.length > 0) {
-        setupCharacteristics(deviceId, res.services[0].uuid)
+        setupCharacteristics(session, res.services[0].uuid)
       }
     },
     fail(err) { console.error('获取服务失败:', err) }
@@ -273,11 +294,13 @@ function setupSession(deviceId) {
 }
 
 // 获取特征值、开启通知、记录可写特征值
-function setupCharacteristics(deviceId, serviceId) {
+function setupCharacteristics(session, serviceId) {
+  const { deviceId } = session
   wx.getBLEDeviceCharacteristics({
     deviceId,
     serviceId,
     success(res) {
+      if (session !== activeSession) return
       console.log('特征值列表:', res.characteristics)
       let writeChar = null
       for (let i = 0; i < res.characteristics.length; i++) {
@@ -317,23 +340,34 @@ function setupCharacteristics(deviceId, serviceId) {
   })
 }
 
-// 断开蓝牙（手动断开时调用；页面销毁不再自动断开）
+// A dropped radio link and a manual disconnect must publish the same state.
+function clearConnection() {
+  activeSession = null
+  state.connected = false
+  state.connectedDeviceName = ''
+  state.writeDeviceInfo = null
+  state.isSyncing = false
+  state.receivedList = []
+  state.uploading = false
+  state.uploadedCount = 0
+  state.isCenterUploading = false
+  // Preserve the offline LoRa records.
+  emit()
+}
+
 function disconnect(onDone) {
+  const session = activeSession
+  // WeChat may deliver the disconnect event before the close callback.
+  if (session) session.closing = true
   wx.closeBluetoothAdapter({
     success: () => {
-      state.connected = false
-      state.connectedDeviceName = ''
-      state.writeDeviceInfo = null
-      state.isSyncing = false
-      state.receivedList = []
-      state.uploading = false
-      state.uploadedCount = 0
-      state.isCenterUploading = false
-      // cacheQueue / loraRxList / loraRxQueue 保留，不随断开清空（供其它用途）
-      emit()
+      if (session === activeSession) clearConnection()
       if (onDone) onDone()
     },
-    fail: () => { if (onDone) onDone() }
+    fail: () => {
+      if (session && session === activeSession) session.closing = false
+      if (onDone) onDone()
+    }
   })
 }
 
@@ -1119,6 +1153,22 @@ function init() {
   state.autoUpload = false
   state.isCenterUploading = false
   // 全局注册数据接收回调：页面销毁后依然生效，连接保持期间持续收数
+  // Listen once for the whole mini program, independent of page navigation.
+  if (typeof wx.onAppHide === 'function' && typeof wx.onAppShow === 'function') {
+    wx.onAppHide(() => { appVisible = false })
+    wx.onAppShow(() => {
+      appVisible = true
+      showDisconnectNotice()
+    })
+  }
+  if (typeof wx.onBLEConnectionStateChange === 'function') {
+    wx.onBLEConnectionStateChange(({ deviceId, connected }) => {
+      if (connected !== false || !activeSession || deviceId !== activeSession.deviceId) return
+      if (!activeSession.closing) pendingDisconnect = { name: state.connectedDeviceName }
+      clearConnection()
+      showDisconnectNotice()
+    })
+  }
   wx.onBLECharacteristicValueChange(function (res) {
     handleBleData(res)
   })

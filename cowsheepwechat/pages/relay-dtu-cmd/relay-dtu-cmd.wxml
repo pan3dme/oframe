@@ -3,16 +3,8 @@
 <navigation-bar title="{{useBle ? '中继蓝牙指令' : '中继DTU指令'}}" back="{{true}}" color="black" background="#FFF"></navigation-bar>
 <scroll-view class="scrollarea" scroll-y type="list">
 
-  <view class="section-card" wx:if="{{bleName || useBle}}">
-    <view class="section-title">通信方式</view>
-    <view class="rm-options">
-      <button class="rm-option {{useBle ? 'rm-chosen' : ''}}" data-channel="ble" bindtap="onChannel" disabled="{{!bleName}}">蓝牙通信</button>
-      <button class="rm-option {{!useBle ? 'rm-chosen' : ''}}" data-channel="dtu" bindtap="onChannel">DTU 通信</button>
-    </view>
-    <view class="rm-hint" wx:if="{{useBle}}">{{bleName ? '蓝牙入口 · ' + bleName : '蓝牙已断开，请重新连接或切换到 DTU。'}}</view>
-  </view>
-  <view class="section-card" wx:if="{{useBle && bleName}}">
-    <view class="section-title">目标中继</view>
+  <view class="section-card" wx:if="{{useBle}}">
+    <view class="section-title">目标中继 · {{bleName || '蓝牙连接中'}}</view>
     <view class="rm-options">
       <button class="rm-option {{scope === 'self' ? 'rm-chosen' : ''}}" data-scope="self" bindtap="onScope">当前中继</button>
       <button class="rm-option {{scope === 'one' ? 'rm-chosen' : ''}}" data-scope="one" bindtap="onScope">指定中继</button>
@@ -29,7 +21,6 @@
       <view class="rm-hint">同频单跳，无主动回执。填写中继实际名称，省略蓝牙频段后缀。</view>
     </view>
     <view class="rm-alert" wx:elif="{{scope === 'all'}}">包括当前中继和直接收到广播的同频中继，不逐台确认。请核对范围。</view>
-    <view class="rm-hint" wx:else>直接控制蓝牙连接的中继。</view>
   </view>
   <!-- 设备选择 -->
   <view class="section-card" wx:if="{{!useBle}}">
@@ -162,7 +153,10 @@
     <view class="section-title">中继信息 · {{scope === 'one' ? (remoteName || '指定中继') : bleName}}</view>
     <button wx:if="{{scope === 'one'}}" class="rm-peek" bindtap="onReadSnapshot" disabled="{{!remoteName || scanning || sending || waiting}}">{{waiting ? '等候远端快照…' : '读取最近状态'}}</button>
     <view class="ri-note">{{relayNote || (scope === 'one' ? '读取最近一条中继自身状态，不清缓存。内容可能早于本次指令。' : '发送“获取信息”后在此查看蓝牙数据。')}}</view>
-    <template is="relayRows" data="{{rows: relayRows}}" />
+    <view class="ri-row" wx:for="{{relayRows}}" wx:key="key">
+      <text class="ri-stamp">{{item.when}}</text>
+      <text class="ri-detail" selectable="true">{{item.raw}}</text>
+    </view>
   </view>
   <!-- 发送日志 -->
   <view class="log-card" wx:if="{{sendLog.length > 0}}">
