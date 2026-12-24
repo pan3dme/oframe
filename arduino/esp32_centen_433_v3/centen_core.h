@@ -48,6 +48,7 @@ typedef struct {
     char deviceId[32];
     char value[32];
     uint32_t timeMin;
+    bool pullImportant;  /* BLE pull filter=125 */
 } CentenCommand;
 
 typedef struct {
@@ -93,9 +94,9 @@ bool centen_time_valid(void);
 void centen_debug_printf(const char *fmt, ...);
 
 /* onebyone 逐条转发：core 负责状态机与发送，sketch 提供缓存帧访问。
- * cache_pop 取最旧一帧本体（去掉 [LORA RX]/dev/t/rssi/snr）到 buf，
+ * cache_pop 取最新一帧本体（去掉 [LORA RX]/dev/t/rssi/snr）到 buf，
  * 并通过 epoch 带出该帧接收时刻（Unix 秒），成功返回 true；
- * cache_clear 在发送结束后清空全部缓存帧。 */
+ * cache_clear 仅用于重设缓存容量。 */
 typedef bool (*CentenCachePop)(char *buf, size_t size, uint32_t *epoch);
 typedef void (*CentenCacheClear)(void);
 /* Notify the cache when a valid wall clock becomes available so records

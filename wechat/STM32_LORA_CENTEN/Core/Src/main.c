@@ -80,7 +80,7 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER "V1.12"                // 演示版本�?
+#define DEMO_VER "V1.13"                // 演示版本�?
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节�?
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
@@ -552,7 +552,7 @@ static void serviceRadio(void) {
     if (len > 0 && len < (int)CENTEN_RELAY_FRAME_SIZE) {
       startLoraTx((uint8_t *)txData, len, -1);
     } else if (replaying && !centen_relay_active()) {
-      radioEnterRx(); /* Last record exceeded the ESP32 reassembly limit. */
+      radioEnterRx(); /* Last record filtered or oversized. */
     }
     return;
   }

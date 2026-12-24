@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* STM32F103C8 has 20 KiB RAM. Pack variable-length records into a byte FIFO:
+/* STM32F103C8 has 20 KiB RAM. Pack variable-length records into a byte ring:
  * one length byte (bit 7 = timestamp still boot-relative), four epoch bytes,
  * then the same text as the DTU report. */
 #define CACHE_BYTES 3200u
@@ -18,7 +18,7 @@ static uint16_t head, used;
 static uint8_t count;
 uint16_t centen_relay_count(void) { return count; }
 static uint32_t nameDue, nextTx;
-static uint8_t namePending, remaining, sid, rec, offset, length;
+static uint8_t namePending, remaining, importantOnly, sid, rec, offset, length;
 static char record[RECORD_SIZE];
 static const char codes[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -138,18 +138,42 @@ int centen_relay_control(const char *text, const char *name, uint32_t now)
         printf("[CALL] reply in %lums\r\n", (unsigned long)(nameDue - now));
         return 1;
     }
-    if (n && !strncmp(text, name, n) && !strcmp(text + n, "|pull")) {
+    if (n && !strncmp(text, name, n) &&
+        (!strcmp(text + n, "|pull") || !strcmp(text + n, "|pull|125"))) {
         if (!centen_relay_active()) {
             namePending = 0;
             sid = (sid + 1u) % 36u;
             rec = 0;
+            importantOnly = !strcmp(text + n, "|pull|125");
             remaining = count;
             nextTx = now;
-            printf("[ONE] sid=%c count=%u\r\n", codes[sid], remaining);
+            printf("[ONE] sid=%c count=%u filter=%s\r\n", codes[sid], remaining, importantOnly ? "125" : "all");
         }
         return 1;
     }
     return 0;
+}
+
+/* Locate the last record belonging to this pull. At most 100 length bytes
+ * are visited, so the ring needs no reverse index or extra per-record storage.
+ * Usually RX is off during replay. Keep any later arrivals for the next pull. */
+static unsigned pop_newest(uint32_t *epoch)
+{
+    unsigned i, start = 0, pos, n, span;
+    for (i = 1; i < remaining; ++i)
+        start += 5u + (cache[(head + start) % CACHE_BYTES] & 0x7Fu);
+    pos = (head + start) % CACHE_BYTES;
+    n = cache[pos] & 0x7Fu;
+    span = 5u + n;
+    *epoch = cache_read_u32(pos + 1u);
+    for (i = 0; i < n; ++i)
+        record[i] = cache[(pos + 5u + i) % CACHE_BYTES];
+    for (i = start + span; i < used; ++i)
+        cache[(head + i - span) % CACHE_BYTES] = cache[(head + i) % CACHE_BYTES];
+    used -= span;
+    --count;
+    --remaining;
+    return n;
 }
 
 /* Called only with the radio idle. Consume one attempt per fragment, including
@@ -163,23 +187,22 @@ int centen_relay_next(char *out, const char *name, uint32_t now)
         return snprintf(out, CENTEN_RELAY_FRAME_SIZE, "name|%s", name);
     }
     if (!centen_due(now, nextTx)) return 0;
-    if (!offset) {
+    while (!offset) {
         uint32_t epoch;
-        uint8_t n;
+        unsigned n;
         int suffix;
-        take(&n, 1);
-        n &= 0x7Fu;
-        take(&epoch, sizeof(epoch));
-        take(record, n);
-        --count;
-        --remaining;
+        if (!remaining) return 0;
+        n = pop_newest(&epoch);
+        if (importantOnly && (n < 2 || record[1] != '|' ||
+            (record[0] != '1' && record[0] != '2' && record[0] != '5'))) continue;
         suffix = snprintf(record + n, sizeof(record) - n, " dev=%s t=%lu",
                           name, (unsigned long)epoch);
         if (suffix < 0 || (size_t)suffix >= sizeof(record) - n) {
             printf("[ONE] skip oversized record\r\n");
-            return 0;
+            continue;
         }
         length = n + suffix;
+        break;
     }
     part = offset / CHUNK + 1u;
     parts = (length + CHUNK - 1u) / CHUNK;

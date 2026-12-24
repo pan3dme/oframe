@@ -35,6 +35,7 @@ Page({
     loraHzValue: 433,     // LoRa 频段：433↔915 切换
     // 中继名选择弹层（getallinfo 发现多个中继时由中继经蓝牙发来列表）
     relaySheetShow: false,
+    pullImportant: false,
     relayNames: [],
     readInfoSheetShow: false,
     readinfoIndex: 0,
@@ -49,6 +50,9 @@ Page({
 
   // ========== 页面生命周期 ==========
   onLoad() {
+    try {
+      this.setData({ pullImportant: wx.getStorageSync('relay_pull_filter') === '125' })
+    } catch (err) { console.warn('读取中继回传偏好失败', err) }
     // 初始化全局蓝牙管理（幂等，只注册一次数据接收回调）
     bleManager.init()
     // 进入页面把已处理序号对齐到当前全局序号：上次已关闭的中继列表不再重复弹框。
@@ -794,6 +798,13 @@ Page({
   },
 
   // ===== 中继名选择弹层（getallinfo → 选一个 → ONEBYONE 转发）=====
+  onPullMode(e) {
+    const pullImportant = e.currentTarget.dataset.mode === 'important'
+    this.setData({ pullImportant })
+    try {
+      wx.setStorageSync('relay_pull_filter', pullImportant ? '125' : 'all')
+    } catch (err) { console.warn('保存中继回传偏好失败', err) }
+  },
   onCloseRelaySheet() {
     this.setData({ relaySheetShow: false })
   },
@@ -806,9 +817,16 @@ Page({
       wx.showToast({ title: '未连接蓝牙设备', icon: 'none' })
       return
     }
-    const sendText = JSON.stringify({ cmd: 'pull', value: name, deviceId, time: 0 })
+    const important = this.data.pullImportant
+    if (name.length + (important ? 9 : 5) > 33) {
+      wx.showToast({ title: '中继名过长，无法点名', icon: 'none' })
+      return
+    }
+    const request = { cmd: 'pull', value: name, deviceId, time: 0 }
+    if (important) request.filter = '125'
+    const sendText = JSON.stringify(request)
     bleManager.send(sendText, () => {
-      wx.showToast({ title: '已转发 → ' + name, icon: 'success' })
+      wx.showToast({ title: (important ? '已请求重要数据 · ' : '已请求全部数据 · ') + name, icon: 'none' })
       console.log('ONEBYONE 指令已发送:', sendText)
       this.setData({ relaySheetShow: false })
     }, (err) => {

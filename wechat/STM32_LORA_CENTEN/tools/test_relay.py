@@ -58,8 +58,8 @@ class Gateway(ArmCPU):
         self.call('rf_set_transmit_flag', 1)
         self.service(elapsed)
 
-    def drain(self):
-        self.receive(POLL)
+    def drain(self, poll=POLL):
+        self.receive(poll)
         result = []
         for _ in range(601):
             before = len(self.sent)
@@ -127,7 +127,7 @@ for other in ['v3-10|pull', 'other|pull', POLL + '|more', 'pull']:
     g.service()
 assert not g.sent
 frames = g.drain()
-assert decode(frames) == [row + ' dev=' + NAME + ' t=5' for row in rows]
+assert decode(frames) == [row + ' dev=' + NAME + ' t=5' for row in reversed(rows)]
 assert g.rx == 2 and not g.drain()
 assert g.read('dtuQueueCount', 1) == len(rows)
 
@@ -149,7 +149,7 @@ assert decode(g.drain()) == [
     '2|dev|63000|78|1| dev=' + NAME + ' t=1727999994',
     '8|dev|ok| dev=' + NAME + ' t=1727999998',
     '8|dev|new| dev=' + NAME + ' t=1728000001',
-]
+][::-1]
 
 g = Gateway()
 g.now = 12000
@@ -162,7 +162,7 @@ g.receive('2|dev|100|99|1|')
 g.now += 1000
 g.receive('5|dev|10,-10|1|')
 assert decode(g.drain()) == ['2|dev|1728000100|99|1| dev=v3-108 t=1728000000',
-                            '5|dev|30.12355,109.39077|1| dev=v3-108 t=1728000001']
+                            '5|dev|30.12355,109.39077|1| dev=v3-108 t=1728000001'][::-1]
 
 g = Gateway()
 g.now = 0xffffff80
@@ -189,7 +189,7 @@ for batch, size in enumerate([9, 36], 1):
     for row in rows:
         g.receive(row)
     kept = min(100, 3200 // (len(rows[0]) + 5))
-    assert decode(g.drain(), str(batch)) == [r + ' dev=' + NAME + ' t=' + str(boot_t) for r in rows[-kept:]]
+    assert decode(g.drain(), str(batch)) == [r + ' dev=' + NAME + ' t=' + str(boot_t) for r in reversed(rows[-kept:])]
 
 # ESP32 has 120 bytes including NUL. Never transmit an incomplete suffix.
 g = Gateway()
@@ -201,6 +201,28 @@ g.receive(row)
 g.receive(row + 'x')
 assert decode(g.drain()) == [row + suffix] and g.rx == 1
 assert g.read('dtuQueueCount', 1) == 2
+
+# Filter in reverse insertion order, preserving original time, IDs and DTU data.
+g = Gateway()
+rows = ['8|dev|old|', '1|dev|0.0,0.0|88|', '6|dev|cfg|', '2|dev|77|80|',
+        '5|dev|30.12345,109.39087|81|', '8|dev|new|']
+for row in rows:
+    g.receive(row)
+queued = g.read('dtuQueueCount', 1)
+for invalid in [POLL + '|12', POLL + '|125|', 'other|pull|125']:
+    g.receive(invalid)
+    assert not g.call('centen_relay_active')
+assert decode(g.drain(POLL + '|125')) == [
+    rows[i] + ' dev=' + NAME + ' t=0' for i in (4, 3, 1)]
+assert g.call('centen_relay_count') == 0 and g.read('dtuQueueCount', 1) == queued
+assert not g.drain()
+g = Gateway()
+g.receive('8|dev|skip|')
+g.receive('6|dev|skip|')
+assert not g.drain(POLL + '|125')
+assert g.rx and not g.call('centen_relay_active') and not g.call('centen_relay_count')
+g.receive('8|dev|fresh|')
+assert decode(g.drain(), '2')[0].startswith('8|dev|fresh|')
 
 # Type 7 relay-to-relay commands cache only, overwrite per target and use the
 # same 800 ms pending-command downlink path; bad frames are ignored.
@@ -242,5 +264,5 @@ g.call('lora_rf_sleep')
 assert not g.call('centen_relay_active')
 g.service(10000)
 assert len(g.sent) == 1
-print('PASS: ARM find, targeted replay, CRC, DTU isolation, coordinates, time, FIFO wrap, TX timing, type7 cache, timeout and sleep.')
+print('PASS: ARM find, targeted replay, CRC, DTU isolation, coordinates, time, LIFO wrap, pull|125, TX timing, type7 cache, timeout and sleep.')
 

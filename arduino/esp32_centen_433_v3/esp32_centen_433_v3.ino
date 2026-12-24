@@ -139,13 +139,14 @@ static void cache_time_sync(uint32_t epochNow, uint32_t nowMs) {
     }
 }
 
-/* onebyone 取帧：弹出最旧一条缓存，提取 LoRa 帧本体
+/* onebyone 取帧：弹出最新一条缓存，提取 LoRa 帧本体
  * （去掉 "[LORA RX] " 前缀与 " dev=.. t=.. rssi=.. snr=.." 尾部），
  * 并通过 epoch 带出该帧接收时刻。 */
 static bool cache_pop_frame(char *buf, size_t size, uint32_t *epoch) {
     if (gRxCacheCount == 0) return false;
     uint16_t limit = centen_cache_limit();
-    uint16_t slot = (uint16_t)((gRxCacheNext + limit - gRxCacheCount) % limit);
+    uint16_t slot = (uint16_t)((gRxCacheNext + limit - 1u) % limit);
+    gRxCacheNext = slot;
     const char *s = gRxCache[slot].text;
     const char *p = s;
     if (strncmp(p, "[LORA RX] ", 10) == 0) p += 10;   /* 跳过前缀(含空格) */
@@ -308,7 +309,7 @@ static void service_ble_notify(void) {
 
 /* ??0.5s ????????????????????????OLED ??C<n> ???????? * ?????????????? [LORA RX] ??????????????"rssi=<n> snr=<n>"?? * ?????_parseLoraRxLine ????????snr ??????????????????????*/
 static void service_ble_replay(void) {
-    if (!gReplayActive || !gBleConnected || !gBlePushEnabled) return;
+    if (!gReplayActive || !gBleConnected || !gBlePushEnabled || centen_onebyone_tx_active()) return;
     if (millis() - gReplayTick < 500UL) return;
     if (gRxCacheCount == 0) {
         gReplayActive = 0;

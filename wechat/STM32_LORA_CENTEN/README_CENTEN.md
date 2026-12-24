@@ -68,8 +68,8 @@ STM32 作为应答端，使用 PAN3029 收发，无需蓝牙。两端实际工�
 
 1. ESP32 发出整帧 `find`，STM32 打印 `[CALL]`，按芯片 ID 和时钟分散等待 2～5 秒。
    再次收到时重新计时，射频空闲时回复 `name|本机名`。
-2. 仅收到完整的 `本机名|pull` 后启动一批，`[ONE]` 显示批次和条数。空缓存不发包。
-3. 按接收先后从缓存取记录，拼成 `原上报文本 dev=本机名 t=接收时刻`。
+2. 收到完整的 `本机名|pull`（全部）或 `本机名|pull|125`（仅 1、2、5 类）后启动一批，`[ONE]` 显示批次和条数。空缓存不发包。
+3. 从最新缓存开始逐条取出，重要模式直接清除未选中的记录，类型 1 的零坐标也保留在回传内容中。每条待发记录拼成 `原上报文本 dev=本机名 t=接收时刻`。
    未对时则 t 先存开机秒数（`HAL_GetTick()/1000`）；取得有效网络时间后，
    缓存中尚未取出的记录按各自接收时刻换算为 Unix 秒，之后新记录直接存 Unix 秒。
    已取出的记录不追溯。
@@ -324,3 +324,18 @@ protocol still has no new application-level acknowledgement or offline disk
 queue. The 5-entry upload queue still discards the oldest message when full;
 the 2-second send throttle is unchanged. Device UID/name mappings are unchanged.
 The time zone contract with the DTU/platform also remains unchanged.
+
+## 按中继回传缓存（pull）
+
+ESP32 433 V3/V4 从 V1.11 起、915 分支从 V1.7.1 起、STM32 从 V1.13 起支持最新优先和重要数据模式。
+小程序蓝牙页发现中继后，先选数据范围再点中继名。首次默认全部，记住上次选择。
+例如手机连接 v3-110-433，点名 v3-105。
+
+~~~json
+{"cmd":"pull","value":"v3-105","deviceId":"v3-110-433","time":0}
+{"cmd":"pull","value":"v3-105","deviceId":"v3-110-433","time":0,"filter":"125"}
+~~~
+
+- 全部数据使用 `v3-105|pull`。重要数据使用 `v3-105|pull|125`，只回传类型 1、2、5，包含零坐标的类型 1。其他类型直接清除，无法补取。
+- 按入缓存顺序从新到旧逐条取出。同一条记录的类型 3 分片仍从第 1 片开始，保留原接收时间。沿用取出即消费的策略，不等确认，丢片也不补发。空缓存或全部被过滤时没有回传帧。
+- 发起点名的 ESP32 和被点名中继都要升级。旧版 ESP32 可能按全部数据处理筛选请求，旧版 STM32 可能忽略该请求。此选择不改变本机蓝牙自动同步或 DTU 上报。

@@ -12,23 +12,23 @@ page {
 }
 
 .section-placeholder {
-  height: 40rpx;
+  height: 16rpx;
 }
 
 /* ===== 通用卡片 ===== */
 .section-card {
-  margin: 16rpx 24rpx;
-  padding: 24rpx;
+  margin: 12rpx 24rpx;
+  padding: 16rpx 20rpx;
   background: #fff;
   border-radius: 16rpx;
   box-shadow: 0 2rpx 12rpx rgba(0,0,0,0.06);
 }
 
 .section-title {
-  font-size: 30rpx;
+  font-size: 28rpx;
   font-weight: bold;
   color: #333;
-  margin-bottom: 20rpx;
+  margin-bottom: 12rpx;
   padding-left: 8rpx;
   border-left: 6rpx solid #1989fa;
 }
@@ -36,8 +36,8 @@ page {
 /* ===== 设备下拉 ===== */
 .cmd-picker {
   width: 100%;
-  height: 80rpx;
-  line-height: 80rpx;
+  height: 68rpx;
+  line-height: 68rpx;
   border: 2rpx solid #e0e0e0;
   border-radius: 12rpx;
   padding: 0 24rpx;
@@ -96,34 +96,34 @@ page {
 /* ===== 指令输入 ===== */
 .cmd-input {
   width: 100%;
-  height: 132rpx; /* 固定约两行高度，长指令可在框内滚动 */
+  height: 96rpx; /* 压缩高度，长指令可在框内滚动 */
   border: 2rpx solid #e0e0e0;
   border-radius: 12rpx;
-  padding: 20rpx 24rpx;
+  padding: 16rpx 20rpx;
   font-size: 28rpx;
   box-sizing: border-box;
-  margin-bottom: 24rpx;
+  margin-bottom: 14rpx;
   font-family: 'Courier New', monospace;
-  line-height: 1.6;
+  line-height: 1.5;
 }
 
 /* ===== 快捷按钮 ===== */
 .quick-label {
-  font-size: 24rpx;
+  font-size: 22rpx;
   color: #999;
-  margin-bottom: 16rpx;
+  margin-bottom: 10rpx;
 }
 
 /* 获取信息内容下拉 */
 .readinfo-picker {
   display: flex;
   align-items: center;
-  height: 72rpx;
-  line-height: 72rpx;
+  height: 60rpx;
+  line-height: 60rpx;
   border: 2rpx solid #e0e0e0;
   border-radius: 12rpx;
-  padding: 0 24rpx;
-  margin-bottom: 16rpx;
+  padding: 0 20rpx;
+  margin-bottom: 10rpx;
   background: #fff;
   box-sizing: border-box;
 }
@@ -152,14 +152,14 @@ page {
 .quick-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 12rpx;
+  gap: 10rpx;
 }
 
 .quick-btn {
-  flex: 0 0 calc((100% - 24rpx) / 3);
-  height: 60rpx;
-  line-height: 60rpx;
-  font-size: 22rpx;
+  flex: 0 0 calc((100% - 20rpx) / 3);
+  height: 64rpx;
+  line-height: 64rpx;
+  font-size: 24rpx;
   padding: 0;
   border-radius: 10rpx;
   background: #f5f5f5;
@@ -179,15 +179,19 @@ page {
   font-weight: 600;
 }
 
-/* ===== 发送按钮 ===== */
+/* ===== 发送按钮（吸底固定，第一屏始终可见） ===== */
 .send-section {
-  margin: 24rpx 24rpx;
+  flex-shrink: 0;
+  padding: 16rpx 24rpx calc(16rpx + env(safe-area-inset-bottom));
+  background: #fff;
+  border-top: 1rpx solid #e8e8e8;
+  box-shadow: 0 -2rpx 12rpx rgba(0,0,0,0.05);
 }
 
 .send-btn {
   width: 100%;
-  height: 88rpx;
-  line-height: 88rpx;
+  height: 84rpx;
+  line-height: 84rpx;
   background: #07c160;
   color: #fff;
   font-size: 32rpx;
@@ -450,7 +454,7 @@ page {
   display: flex;
   align-items: center;
   gap: 16rpx;
-  margin: 12rpx 0 4rpx;
+  margin: 8rpx 0 10rpx;
 }
 
 .cmd-time-label {
@@ -549,11 +553,11 @@ page {
   display: flex;
   align-items: center;
   gap: 14rpx;
-  margin-bottom: 20rpx;
+  margin-bottom: 12rpx;
 }
 .batch-time, .batch-stop {
   font-size: 27rpx;
-  line-height: 72rpx;
+  line-height: 60rpx;
   border-radius: 12rpx;
   margin: 0;
   padding: 0;
@@ -573,8 +577,8 @@ page {
 .batch-stop {
   width: 100%;
   color: #b34332;
-  margin-top: 18rpx;
+  margin-top: 10rpx;
 }
 .batch-time::after, .batch-stop::after { border: 0; }
 
-.ble-scope { margin: 18rpx 0 0; }
+.ble-scope { margin: 10rpx 0 0; }

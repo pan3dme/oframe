@@ -8,7 +8,6 @@
     <picker mode="selector" range="{{deviceDisplayList}}" value="{{deviceIndex}}" bindchange="onDeviceChange">
       <view class="cmd-picker {{batchMode ? 'batch-picker' : ''}}">{{deviceDisplayList[deviceIndex] || '请选择定位器'}}</view>
     </picker>
-    <view wx:if="{{batchMode}}" class="batch-note">仅在收到类型 1 或 2 上报后下发。单机指令优先，有效期内可重复下发。</view>
   </view>
 
   <!-- 蓝牙入口固定，单跳转发范围独立于 DTU 选择。 -->
@@ -23,14 +22,11 @@
         <button class="batch-time {{!bleForward ? 'is-selected' : ''}}" data-fwd="0" bindtap="onBleScope">仅当前中继</button>
         <button class="batch-time {{bleForward ? 'is-selected' : ''}}" data-fwd="1" bindtap="onBleScope">全量中继</button>
       </view>
-      <view wx:if="{{bleForward}}" class="batch-note">当前中继保存并向同频中继单跳广播。仅覆盖能直接接收的中继，不逐台确认。{{batchMode ? '批量下发和停止均使用此范围。' : ''}}</view>
-      <view wx:else class="relay-hint">只由当前蓝牙中继处理。请使用支持范围选择的新版中继固件。</view>
     </block>
     <block wx:else>
       <picker mode="selector" range="{{relayDisplayList}}" value="{{relayIndex}}" bindchange="onRelayChange">
         <view class="cmd-picker relay-picker">{{relayDisplayList[relayIndex] || '全量'}}</view>
       </picker>
-      <view wx:if="{{relayIndex === 0}}" class="relay-hint">向全部 {{relayDeviceList.length - 1}} 台可用中继{{batchMode ? '分别设置批量指令' : '下发同一条单机指令'}}</view>
     </block>
   </view>
 
@@ -66,7 +62,7 @@
       <button class="quick-btn {{quickSelected === 21 ? 'quick-active' : ''}}" bindtap="onQuickReadInfo">ℹ️ 获取信息</button>
       <button class="quick-btn {{quickSelected === 22 ? 'quick-active' : ''}}" bindtap="onQuickRelayReboot">🔁 设备重启({{relayrebootValue}})</button>
 
-      <button class="quick-btn {{quickSelected === 16 ? 'quick-active' : ''}}" bindtap="onQuickTxPower">📡 发射功率</button>
+      <button class="quick-btn {{quickSelected === 16 ? 'quick-active' : ''}}" bindtap="onQuickTxPower">📡 发射功率({{txPowerValue}})</button>
       <button class="quick-btn {{quickSelected === 28 ? 'quick-active' : ''}}" bindtap="onQuickLoraHz">📻 LORA HZ({{loraHzValue}})</button>
       <button class="quick-btn {{quickSelected === 23 ? 'quick-active' : ''}}" bindtap="onQuickSearchTime">🔍 搜星时间({{searchtimeValue}})</button>
       <button class="quick-btn {{quickSelected === 29 ? 'quick-active' : ''}}" bindtap="onQuickExtendTime">⏱️ 延长搜星({{extendtimeValue}}分)</button>
@@ -78,12 +74,6 @@
       <button class="quick-btn {{quickSelected === 27 ? 'quick-active' : ''}}" bindtap="onQuickDebug">🐞 debug({{debugValue}})</button>
       <button class="quick-btn {{quickSelected === 30 ? 'quick-active' : ''}}" bindtap="onQuickSetTxLen">📏 字节上限({{settxlenValues[settxlenIndex % settxlenValues.length]}})</button>
     </view>
-  </view>
-
-  <!-- 发送按钮 -->
-  <view class="send-section">
-    <button class="send-btn" bindtap="onSend">{{batchMode ? '发送批量指令' : '发送指令'}}{{bleConnected && bleForward ? ' · 全量中继' : ''}}</button>
-    <button wx:if="{{batchMode}}" class="batch-stop" bindtap="onStopBatch">停止{{bleConnected ? (bleForward ? '全量中继' : '当前中继') : '所选中继'}}的批量下发</button>
   </view>
 
   <!-- 获取信息选择弹层（13项，wx.showActionSheet 上限6项故自定义） -->
@@ -136,6 +126,12 @@
 
   <view class="section-placeholder"></view>
 </scroll-view>
+
+<!-- 发送按钮固定在底部，第一屏始终可见 -->
+<view class="send-section">
+  <button class="send-btn" bindtap="onSend">{{batchMode ? '发送批量指令' : '发送指令'}}{{bleConnected && bleForward ? ' · 全量中继' : ''}}</button>
+  <button wx:if="{{batchMode}}" class="batch-stop" bindtap="onStopBatch">停止{{bleConnected ? (bleForward ? '全量中继' : '当前中继') : '所选中继'}}的批量下发</button>
+</view>
 
 <!-- 配置下发弹框 -->
 <view class="modal-overlay" wx:if="{{showConfigModal}}">

@@ -130,9 +130,15 @@
   <!-- 中继名选择弹层：getallinfo 发现中继(1个或多个)时，选一个让中继转发 ONEBYONE -->
   <view class="cmd-modal" wx:if="{{relaySheetShow}}">
     <view class="cmd-mask" bindtap="onCloseRelaySheet"></view>
-    <view class="cmd-dialog">
+    <view class="cmd-dialog pull-dialog">
       <view class="cmd-close" bindtap="onCloseRelaySheet">✕</view>
-      <view class="cmd-title">选择要转发的中继</view>
+      <view class="cmd-title">回传中继缓存</view>
+      <view class="pull-modes">
+        <button class="pull-mode {{!pullImportant ? 'is-active' : ''}}" data-mode="all" bindtap="onPullMode">全部数据</button>
+        <button class="pull-mode {{pullImportant ? 'is-active' : ''}}" data-mode="important" bindtap="onPullMode">重要数据</button>
+      </view>
+      <view wx:if="{{pullImportant}}" class="pull-hint pull-warn">最新优先，仅回传 1、2、5 类。其他类型直接清除，无法补取。</view>
+      <view wx:else class="pull-hint">最新优先，逐条回传并清除所选中继的缓存。</view>
       <view class="cmd-label">发现 {{relayNames.length}} 个中继，请选择</view>
       <view class="relay-opt" wx:for="{{relayNames}}" wx:key="name" data-name="{{item.name}}" bindtap="onSelectRelay">
         <view class="relay-opt-left">

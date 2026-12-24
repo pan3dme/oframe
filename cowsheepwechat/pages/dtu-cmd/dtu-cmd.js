@@ -55,7 +55,7 @@ Page({
   data: {
     // 蓝牙状态（已连接时页面切换为"设备蓝牙指令"模式）
     bleConnected: false,
-    bleForward: false, // 连接或换中继后默认仅本机，独立于 DTU 的选择。
+    bleForward: true, // 连接或换中继后默认全量中继，独立于 DTU 的选择。
     bleDeviceName: '',
     navTitle: '设备DTU指令',
     // 只有用户明确选择的批量选项才有 isBatch 标记，空列表和无效 ID 均不能触发。
@@ -107,6 +107,7 @@ Page({
     gpsReportIndex: 0,
     searchtimeValue: 2, // 搜星时间：当前选中值（2/3/5/8/10 分钟，最小2最大10）
     extendtimeValue: 0, // 延长搜星时间：弹出选择（0/2/3/5/8/10 分钟），按钮显示当前值
+    txPowerValue: 20,   // 发射功率：弹出选择（10/15/18/20/24 dbm），按钮显示当前值
     pre5Action: '', // 仅标识待发送的操作，设备状态以查询回执为准
     relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
     debugValue: 0,     // debug：下一次点击将发送的 value（0↔1 切换）
@@ -202,7 +203,7 @@ Page({
     const changed = !s.connected || this._bleId !== id || this.data.bleDeviceName !== s.connectedDeviceName
     this._bleId = id
     this.setData({
-      bleForward: changed ? false : this.data.bleForward,
+      bleForward: changed ? true : this.data.bleForward,
       bleConnected: s.connected,
       bleDeviceName: s.connectedDeviceName,
       navTitle: s.connected ? '设备蓝牙指令' : '设备DTU指令'
@@ -343,8 +344,21 @@ Page({
     })
   },
 
+  // 发射功率：弹出 10/15/18/20/24 dbm
   onQuickTxPower() {
-    this.setData({ cmdText: this._commandText('pwr', 20), quickSelected: 16 })
+    const options = [10, 15, 18, 20, 24]
+    wx.showActionSheet({
+      itemList: options.map(v => v + ' dbm'),
+      success: (res) => {
+        const val = options[res.tapIndex]
+        if (val === undefined) return
+        this.setData({
+          cmdText: this._commandText('pwr', val),
+          quickSelected: 16,
+          txPowerValue: val
+        })
+      }
+    })
   },
   // LoRa 频段：433↔915 切换（点击发当前值，再翻转到另一个，按钮显示下一次将发送的值）
   onQuickLoraHz() {

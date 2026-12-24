@@ -1,7 +1,7 @@
 #include "centen_core.h"
 #include "centen_info.h"
 #include <esp_timer.h>
-#define RELAY_VERSION "V1.10"
+#define RELAY_VERSION "V1.11"
 
 #include "centen_forward.h"
 #include <stdarg.h>
@@ -150,7 +150,7 @@ static uint32_t gCallnameDue = 0;
 static uint8_t gGetAllInfoActive = 0;
 static uint32_t gGetAllInfoUntil = 0;
 static uint8_t gCallnameSendPending = 0;   /* 1=发callname 2=发gCallnameSendText，radio空闲时由service发 */
-static char gCallnameSendText[40] = "";    /* 待发的 "<name>|onebyone" 点名帧 */
+static char gCallnameSendText[40] = "";    /* 待发的 "<name>|pull[|125]" 点名帧 */
 /* getallinfo 窗口内收集到的其它中继名（去重）及其信号强度。
  * 无论 1 个还是多个，都把列表(含 rssi/snr)经蓝牙发给小程序显示，
  * 收到小程序下发的 onebyone 指令后才点名。 */
@@ -185,6 +185,7 @@ typedef struct {
 static CentenCachePop gCachePop = NULL;
 static CentenCacheClear gCacheClear = NULL;
 static CentenCacheTimeSync gCacheTimeSync = NULL;
+static bool gPullImportant = false;
 static uint8_t gOneByOneActive = 0;        /* 正在逐条转发中 */
 static uint32_t gOneByOneDue = 0;
 static uint8_t gRelaySid = 0;              /* 批次计数，每次转发 +1 */
@@ -534,6 +535,13 @@ static bool parse_command(const char *json, CentenCommand *cmd, int *scope) {
     if (r < 0 || (r == 1 && !parse_uint(t, 0, 120, &cmd->timeMin))) return false;
     if (scope) {
         // Only a BLE transport may select forwarding. Missing retains old defaults.
+        if (!strcmp(cmd->cmd, "pull")) {
+            char filter[4] = "";
+            int has = json_get_string(src, "filter", filter, sizeof(filter));
+            if (has < 0 || (has && strcmp(filter, "125")) ||
+                (!has && strstr(src, "\"filter\""))) return false;
+            cmd->pullImportant = (has == 1);
+        }
         char flag[3] = "";
         int got = json_get_string(src, "fwd", flag, sizeof(flag));
         if (got < 0 || (!got && strstr(src, "\"fwd\"")) ||
@@ -1080,7 +1088,7 @@ static void service_callname(void) {
         uint8_t kind = gCallnameSendPending;
         gCallnameSendPending = 0;
         centenRadioWake();                /* 发送后回到接收 */
-        if (kind == 2) send_lora_now(gCallnameSendText); /* "<name>|onebyone" 点名帧 */
+        if (kind == 2) send_lora_now(gCallnameSendText); /* "<name>|pull[|125]" 点名帧 */
         else send_lora_now("find");
         return;
     }
@@ -1160,7 +1168,7 @@ static int  relay_decode(char c)  { return (c >= '0' && c <= '9') ? (c - '0') :
 /* 被点名后逐条转发缓存：每条记录组装 "<帧本体> dev=<本机> t=<接收时刻>"，
  * 按 RELAY_CHUNK_MAX 切片，逐片发 "3|sid|rec|idx/cnt|payload"，片间隔 250ms。
  * 发送期间 gOneByOneActive=1 让 radio 的 OnTxDone 不自动恢复接收，
- * 全部发完后清缓存、恢复接收。 */
+ * 最新记录先出，逐条消费，结束后恢复接收。 */
 static void service_onebyone(void) {
     if (!gOneByOneActive) return;
     if (gRadioTxActive) return;           /* 等当前这片发完 */
@@ -1170,14 +1178,16 @@ static void service_onebyone(void) {
     if (gRelaySendIdx == 0) {
         char body[64];
         uint32_t epoch = 0;
-        if (!gCachePop || !gCachePop(body, sizeof(body), &epoch)) {
-            /* 缓存已空：清理、恢复接收、结束 */
-            if (gCacheClear) gCacheClear();
-            gOneByOneActive = 0;
-            centenRadioWake();
-            centen_debug_printf("[ONE] done, rx re-armed\r\n");
-            return;
-        }
+        // Consume skipped records too. Only transmitted records get a fragment ID.
+        do {
+            if (!gCachePop || !gCachePop(body, sizeof(body), &epoch)) {
+                gOneByOneActive = 0;
+                centenRadioWake();
+                centen_debug_printf("[ONE] done, rx re-armed\r\n");
+                return;
+            }
+        } while (gPullImportant && !(body[0] && body[1] == '|' &&
+                 (body[0] == '1' || body[0] == '2' || body[0] == '5')));
         int len = snprintf(gRelaySendBuf, sizeof(gRelaySendBuf),
                            "%s dev=%s t=%lu", body, gName, (unsigned long)epoch);
         if (len < 0) len = 0;
@@ -1492,20 +1502,19 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
         centen_debug_printf("[ALLINFO] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
         return;
     }
-    /* "<本机名>|onebyone"：被点名，开始把缓存帧逐条转发出去。 */
-    if (strstr(frame, "|pull") != NULL) {
-        char *bar = strchr(frame, '|');
-        if (bar && (size_t)(bar - frame) == strlen(gName) &&
-            strncmp(frame, gName, strlen(gName)) == 0) {
-            if (!gOneByOneActive) {
-                gOneByOneActive = 1;
-                gOneByOneDue = millis();     /* 立即发第一条 */
-                gRelaySid = (uint8_t)((gRelaySid + 1u) % 36u);  /* 新批次 */
-                gRelaySendRec = 0;
-                gRelaySendIdx = 0;           /* 0 = 下一轮取新记录 */
-                centen_debug_printf("[ONE] start -> replay cache sid=%c\r\n",
-                                    (char)relay_code(gRelaySid));
-            }
+    // Match the entire request. Never trigger a pull on embedded text or unknown filters.
+    const char *pullBar = strchr(frame, '|');
+    if (pullBar && (size_t)(pullBar - frame) == strlen(gName) &&
+        !strncmp(frame, gName, (size_t)(pullBar - frame)) &&
+        (!strcmp(pullBar, "|pull") || !strcmp(pullBar, "|pull|125"))) {
+        if (!gOneByOneActive) {
+            gPullImportant = !strcmp(pullBar, "|pull|125");
+            gOneByOneActive = 1;
+            gOneByOneDue = millis();
+            gRelaySid = (uint8_t)((gRelaySid + 1u) % 36u);
+            gRelaySendRec = gRelaySendIdx = 0;
+            centen_debug_printf("[ONE] newest first sid=%c filter=%s\r\n",
+                                (char)relay_code(gRelaySid), gPullImportant ? "125" : "all");
         }
         return;
     }
@@ -1837,9 +1846,13 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble, bool forward
         if (!found) {
             centen_debug_printf("[CMD] pull bad name: %s\r\n", v);
         } else {
-            strncpy(gCallnameSendText, v, sizeof(gCallnameSendText) - 10);
-            size_t n = strlen(gCallnameSendText);
-            strcpy(gCallnameSendText + n, "|pull");
+            const char *suffix = cmd->pullImportant ? "|pull|125" : "|pull";
+            if (strlen(v) + strlen(suffix) > FWD_TEXT_MAX) {
+                centen_debug_printf("[CMD] pull name too long\r\n");
+                return;
+            }
+            strcpy(gCallnameSendText, v);
+            strcat(gCallnameSendText, suffix);
             gCallnameSendPending = 2;
             centen_debug_printf("[CMD] pull -> %s\r\n", gCallnameSendText);
         }
