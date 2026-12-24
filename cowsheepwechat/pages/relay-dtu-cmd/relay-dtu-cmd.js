@@ -69,7 +69,7 @@ Page({
       if (deviceData && deviceData.recordList && deviceData.recordList.length > 0) {
         // 只显示有 ProductKey 的设备
         const validDevices = deviceData.recordList.filter(r =>
-          r.deviceId && r.deviceId !== '-' && r.ProductKey
+          r.deviceId && r.deviceId !== '-' && r.ProductKey && r.ProductKey !== '-'
         )
 
         // 去重（同一 deviceId 只保留一条）
@@ -433,6 +433,10 @@ Page({
     // 校验 tm 字段不能超过 60
     try {
       const cmdObj = JSON.parse(cmdText)
+      if (cmdObj && cmdObj.cmd === 'batch') {
+        wx.showToast({ title: '请在设备DTU指令页选择全部定位器', icon: 'none' })
+        return
+      }
       if (cmdObj.tm !== undefined && Number(cmdObj.tm) > 60) {
         cmdObj.tm = 60
         cmdText = JSON.stringify(cmdObj)

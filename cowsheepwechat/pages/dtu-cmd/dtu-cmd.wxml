@@ -4,10 +4,11 @@
 
   <!-- 设备选择 -->
   <view class="section-card">
-    <view class="section-title">📡 目标设备</view>
+    <view class="section-title">📡 目标定位器</view>
     <picker mode="selector" range="{{deviceDisplayList}}" value="{{deviceIndex}}" bindchange="onDeviceChange">
-      <view class="cmd-picker">{{deviceDisplayList[deviceIndex] || '请选择设备'}}</view>
+      <view class="cmd-picker {{batchMode ? 'batch-picker' : ''}}">{{deviceDisplayList[deviceIndex] || '请选择定位器'}}</view>
     </picker>
+    <view wx:if="{{batchMode}}" class="batch-note">仅在收到类型 1 或 2 上报后下发。单机指令优先，有效期内可重复下发。</view>
   </view>
 
   <!-- 中继转发设备选择（已连接蓝牙时固定为蓝牙设备，不可选） -->
@@ -24,7 +25,7 @@
       <picker mode="selector" range="{{relayDisplayList}}" value="{{relayIndex}}" bindchange="onRelayChange">
         <view class="cmd-picker relay-picker">{{relayDisplayList[relayIndex] || '全量'}}</view>
       </picker>
-      <view class="relay-hint">全量模式：向所有中继都下发一条</view>
+      <view wx:if="{{relayIndex === 0}}" class="relay-hint">向全部 {{relayDeviceList.length - 1}} 台可用中继{{batchMode ? '分别设置批量指令' : '下发同一条单机指令'}}</view>
     </block>
   </view>
 
@@ -32,10 +33,14 @@
   <view class="section-card">
     <view class="section-title">⚡ 指令内容</view>
     <!-- 配置下发弹框打开期间禁用：iOS 上弹框内点 picker 会穿透聚焦到这里弹键盘 -->
-    <textarea class="cmd-input" value="{{cmdText}}" placeholder="输入指令JSON或文本..." bindinput="onCmdInput" maxlength="-1" disabled="{{showConfigModal}}" />
+    <textarea class="cmd-input" value="{{cmdText}}" placeholder="{{batchMode ? '选择快捷指令，或输入定位器指令 JSON' : '输入指令 JSON 或文本'}}" bindinput="onCmdInput" maxlength="-1" disabled="{{showConfigModal}}" />
 
-    <!-- time 参数：发送时自动附加到指令JSON，默认0 -->
-    <view class="cmd-time-row">
+    <view wx:if="{{batchMode}}" class="batch-window">
+      <text class="cmd-time-label">批量有效期</text>
+      <button class="batch-time {{batchMinutes === 30 ? 'is-selected' : ''}}" data-minutes="30" bindtap="onBatchDuration">30 分钟</button>
+      <button class="batch-time {{batchMinutes === 60 ? 'is-selected' : ''}}" data-minutes="60" bindtap="onBatchDuration">60 分钟</button>
+    </view>
+    <view wx:else class="cmd-time-row">
       <text class="cmd-time-label">⏱ 指令缓存时间</text>
       <view class="cmd-time-input" bindtap="onCmdTimeTap">{{cmdTime}} ▾</view>
     </view>
@@ -72,7 +77,8 @@
 
   <!-- 发送按钮 -->
   <view class="send-section">
-    <button class="send-btn" bindtap="onSend">发送指令</button>
+    <button class="send-btn" bindtap="onSend">{{batchMode ? '发送批量指令' : '发送指令'}}</button>
+    <button wx:if="{{batchMode}}" class="batch-stop" bindtap="onStopBatch">停止所选中继的批量下发</button>
   </view>
 
   <!-- 获取信息选择弹层（13项，wx.showActionSheet 上限6项故自定义） -->

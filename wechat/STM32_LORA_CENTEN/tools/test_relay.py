@@ -8,7 +8,7 @@ from arm_test_cpu import ArmCPU
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'build/test-image/CENTEN.axf'
 NAME = 'v3-108'
-POLL = NAME + '|onebyone'
+POLL = NAME + '|pull'
 
 
 def packet(text):
@@ -95,15 +95,15 @@ def decode(frames, sid='1'):
 
 g = Gateway()
 g.now = 0xffffff00
-g.receive('callname', bad=True)
-g.receive('callname-extra')
+g.receive('find', bad=True)
+g.receive('find-extra')
 g.service(5001)
 assert not g.sent
 g.now = 0xffffff00
-g.receive('callname')
+g.receive('find')
 g.service(1999)
 assert not g.sent
-g.receive('callname')
+g.receive('find')
 g.service(1999)
 assert not g.sent
 g.service(3001)
@@ -122,7 +122,7 @@ rows = ['2|dev|63000|78|130|', '1|dev|30.12345,109.39087|123|456|', '8|dev|ok|']
 for row in rows:
     g.receive(row)
 assert g.read('dtuQueueCount', 1) == len(rows)
-for other in ['v3-10|onebyone', 'other|onebyone', POLL + '|more', 'onebyone']:
+for other in ['v3-10|pull', 'other|pull', POLL + '|more', 'pull']:
     g.receive(other)
     g.service()
 assert not g.sent
@@ -242,5 +242,5 @@ g.call('lora_rf_sleep')
 assert not g.call('centen_relay_active')
 g.service(10000)
 assert len(g.sent) == 1
-print('PASS: ARM callname, targeted replay, CRC, DTU isolation, coordinates, time, FIFO wrap, TX timing, type7 cache, timeout and sleep.')
+print('PASS: ARM find, targeted replay, CRC, DTU isolation, coordinates, time, FIFO wrap, TX timing, type7 cache, timeout and sleep.')
 

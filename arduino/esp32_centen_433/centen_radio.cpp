@@ -42,8 +42,10 @@ static void apply_config(uint8_t power) {
     Radio.SetPublicNetwork(false);
     Radio.SetRxConfig(MODEM_LORA, CENTEN_BW_125_INDEX, LORA_SF11, LORA_CR_4_8,
                       0, 8, 0, 0, 0, false, 0, 0, false, false);
+    /* A 36-byte SF11/BW125 CR4/8 downlink can exceed 1 s. Allow the full
+     * frame, below the 3 s core guard. TXDONE still ends TX immediately. */
     Radio.SetTxConfig(MODEM_LORA, power, 0, CENTEN_BW_125_INDEX, LORA_SF11, LORA_CR_4_8,
-                      8, false, false, 0, 0, false, 1000);
+                      8, false, false, 0, 0, false, 2500);
 }
 
 void centen_radio_init(void) {

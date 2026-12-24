@@ -14,6 +14,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "centen_batch.h"
 #include "centen_support.h"
 #include "centen_uart.h"
 #include "centen_recovery.h"
@@ -78,14 +79,14 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER "V1.8"                // 演示版本�?
+#define DEMO_VER "V1.10"                // 演示版本�?
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节�?
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
 #define CENTEN_LORA_TX_MAX 36 /* max bytes sent in one LoRa frame (truncated) */
 #define CENTEN_MSG_RELAY_CMD 7 /* relay-to-relay command forward (legacy type 7 unused on air) */
 /* LoRa 接收后延时下发时间（ms）：指令�?upgps �?1000，对时帧�?1500 */
-#define LORA_CMD_DELAY_MS      800 // 有缓存指令或 gpstm 有效时，收到上行后延时下发指�?
+#define LORA_CMD_DELAY_MS      800 // Individual and batch downlinks share the same delay.
 #define LORA_SYNCTIME_DELAY_MS 2300 // after uplink: wait past cmd frame air time (~1.0s @SF11) before timesync reply
 
 /* Work mode - 工作模式定义 */
@@ -167,10 +168,12 @@ static uint32_t radioJobsDropped;
 #define CONFIG_PAGE_B 0x0800FC00u
 #define LORA_JOB_COUNT 8
 typedef struct {
-  uint8_t used, kind;
+  uint8_t used;
   char deviceId[32];
+  uint16_t batchGeneration;
   uint32_t due;
 } LoraJob;
+static CentenBatch gBatch;
 static LoraJob loraJobs[LORA_JOB_COUNT];
 extern int centen_radio_spi_failed(void);
 extern void centen_radio_spi_clear(void);
@@ -271,11 +274,6 @@ typedef struct {
 
 static PendingCmd_t pendingCmdCache[PENDING_CMD_MAX_SLOTS];
 
-/* gpstm 中继指令状态：收到 gpstm 后在有效期内下发 upgps 指令 */
-static uint8_t gpstmActive = 0;      // gpstm 中继是否激活（0=未激�? 1=激活）
-static uint32_t gpstmRecvTick = 0;   // 收到 gpstm 时的 HAL_GetTick() �?
-static uint32_t gpstmTimeoutMin = 0; // gpstm 有效时长（分钟），来�?value 字段
-
 /* lorasw 指令状态：LoRa 射频开�?
  *   1 = 射频工作，正常收�?
  *   0 = 射频深度休眠（rf_deepsleep），不再收发
@@ -359,7 +357,7 @@ static uint8_t sendPendingCommand(
     const char *deviceId); // 发送缓存指令并清除，返�?=已发�?0=�?
 
 static void serviceRadio(void);
-static void scheduleLoraReply(const char *deviceId, uint8_t kind);
+static void scheduleLoraReply(const char *deviceId, uint8_t hasCommand, uint16_t batchGeneration);
 static int startLoraTx(const uint8_t *data, int len, int pendingSlot);
 static void processDtuInput(void);
 static void processDtuFrame(char *frame);
@@ -466,7 +464,7 @@ static int startLoraTx(const uint8_t *data, int len, int pendingSlot) {
   return 1;
 }
 
-static void scheduleLoraReply(const char *deviceId, uint8_t kind) {
+static void scheduleLoraReply(const char *deviceId, uint8_t hasCommand, uint16_t batchGeneration) {
   int i, slot = -1;
   for (i = 0; i < LORA_JOB_COUNT; i++) {
     if (loraJobs[i].used && strcmp(loraJobs[i].deviceId, deviceId) == 0) { slot = i; break; }
@@ -474,10 +472,10 @@ static void scheduleLoraReply(const char *deviceId, uint8_t kind) {
   }
   if (slot < 0) { radioJobsDropped++; return; }
   loraJobs[slot].used = 1;
-  loraJobs[slot].kind = kind;
+  loraJobs[slot].batchGeneration = batchGeneration;
   strcpy(loraJobs[slot].deviceId, deviceId);
   loraJobs[slot].due = HAL_GetTick() +
-      (kind == 0 ? LORA_SYNCTIME_DELAY_MS : LORA_CMD_DELAY_MS);
+      (hasCommand ? LORA_CMD_DELAY_MS : LORA_SYNCTIME_DELAY_MS);
 }
 
 static void serviceRadio(void) {
@@ -560,9 +558,10 @@ static void serviceRadio(void) {
   }
   if (checkPendingCommand(loraJobs[selected].deviceId)) {
     sendPendingCommand(loraJobs[selected].deviceId);
-  } else if (gpstmActive && now - gpstmRecvTick < gpstmTimeoutMin * 60000u) {
-    len = centen_command_frame(txData, sizeof(txData), loraJobs[selected].deviceId, "gps", "0");
-    if (len > 0) startLoraTx((uint8_t *)txData, len, -1);
+  } else if ((len = batch_reply(&gBatch, loraJobs[selected].batchGeneration, now,
+                                loraJobs[selected].deviceId, CENTEN_LORA_TX_MAX,
+                                txData, sizeof(txData))) > 0) {
+    startLoraTx((uint8_t *)txData, len, -1);
   } else if (dtuTimeValid) {
     uint32_t ts = getCurrentTimestamp();
     len = snprintf(txData, sizeof(txData), "%d|%lu|%s|", MSG_TYPE_SYN_TIME,
@@ -624,7 +623,7 @@ static void OnSlave(void) {
     if (msgType == CENTEN_MSG_RELAY_CMD) {
       CentenCommand relayCmd;
       loraLastRxTick = HAL_GetTick();
-      if (centen_parse_relay_command((const char *)local_buf, &relayCmd)) {
+      if (centen_parse_relay_command((const char *)local_buf, &relayCmd) && strcmp(relayCmd.cmd, "batch")) {
         cachePendingCommand(relayCmd.deviceId, relayCmd.cmd, relayCmd.value,
                             relayCmd.timeMin);
         printf("[RELAY CMD] %s\r\n", local_buf);
@@ -659,9 +658,9 @@ static void OnSlave(void) {
       sendToDtu(report, local_rssi - 256, (int)local_snr);
     }
     if (msgType == MSG_TYPE_GPS || msgType == MSG_TYPE_TIME) {
-      uint8_t kind = checkPendingCommand(loraDevId) ? 1u :
-          (gpstmActive && HAL_GetTick() - gpstmRecvTick < gpstmTimeoutMin * 60000u ? 2u : 0u);
-      if (kind || dtuTimeValid) scheduleLoraReply(loraDevId, kind);
+      uint16_t batch = batch_for_uplink(&gBatch, HAL_GetTick(), loraDevId, CENTEN_LORA_TX_MAX);
+      uint8_t hasCommand = checkPendingCommand(loraDevId) || batch;
+      if (hasCommand || dtuTimeValid) scheduleLoraReply(loraDevId, hasCommand, batch);
     }
     /* Continuous RX is already active; do not stop it while waiting to reply. */
   } else if (rf_get_recv_flag() == RADIO_FLAG_RXERR ||
@@ -1934,6 +1933,7 @@ static void cleanupExpiredPendingCmds(void) {
 
   if (now - lastCleanTick < 30000)
     return;
+  batch_active(&gBatch, now);
   lastCleanTick = now;
 
   for (int i = 0; i < PENDING_CMD_MAX_SLOTS; i++) {
@@ -2070,6 +2070,7 @@ static void parseDtuCommand(char *buf) {
    * txpower 不再排除：云端对子节点的 txpower 同样缓存转发，
    * 只有 devId==本机名 时才在本机执行分支改中继自身功率 */
   if (strcmp(devId, deviceName) != 0) {
+    if (!strcmp(cmd, "batch")) return; /* relay-local only */
     cachePendingCommand(devId, cmd, val, timeMin);
     return;
   }
@@ -2137,18 +2138,13 @@ static void parseDtuCommand(char *buf) {
       printConfigWindows();
       sendConfigToDtu();
     }
-  } else if (strcmp(cmd, "gwin") == 0) {
-    /* gpstm 中继指令：仅�?deviceId 匹配本机时激活，记录当前时间和有效时�?*/
-    if (strcmp(devId, (char *)deviceName) != 0) {
-      printf("[DTU] gskip\r\n");
-      return;
+  } else if (strcmp(cmd, "batch") == 0) {
+    if (batch_set(&gBatch, val, timeMin, HAL_GetTick()))
+      printf("[BATCH] %s %lu min\r\n", val, (unsigned long)timeMin);
+    else {
+      dtuParseRejected++;
+      printf("[BATCH] rejected\r\n");
     }
-    if (!centen_parse_uint(val, 0, 120, &gpstmTimeoutMin)) return;
-    gpstmActive = 1;
-    gpstmRecvTick = HAL_GetTick();
-    if (gpstmTimeoutMin == 0)
-      gpstmTimeoutMin = 30; // 默认 30 分钟
-    printf("[DTU] gwin %lu\r\n", (unsigned long)gpstmTimeoutMin);
   } else if (strcmp(cmd, "rfsw") == 0) {
     /* lorasw 中继 LoRa 射频开�?
      *   value=1 �?开启射频，恢复收发

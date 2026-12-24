@@ -4,7 +4,7 @@
 
   <!-- 设备选择 -->
   <view class="section-card">
-    <view class="section-title">📡 目标设备</view>
+    <view class="section-title">📡 目标中继</view>
     <picker mode="selector" range="{{deviceDisplayList}}" value="{{deviceIndex}}" bindchange="onDeviceChange">
       <view class="cmd-picker">{{deviceDisplayList[deviceIndex] || '请选择设备'}}</view>
     </picker>

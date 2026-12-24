@@ -93,7 +93,7 @@ class Flash:
 
 # Cut after erase and EVERY halfword, including each half of the final commit.
 for active, inactive in ((A, B), (B, A)):
-    for cut in range(61):
+    for cut in range(69):
         c = cpu()
         c.cpu.mem_write(A, b'\xff' * 2048)
         c.cpu.mem_write(active, settings(10, '20,0M,0M', 'v3-107', 8))
@@ -107,14 +107,14 @@ for active, inactive in ((A, B), (B, A)):
         c.call('flash_save_all', stopped=True)
         check(flash.interrupted, f'cut {cut} was not reached')
         values = load(c)
-        expected = ('30,0M,0M', 'v3-108', 7) if cut == 60 else ('20,0M,0M', 'v3-107', 8)
+        expected = ('30,0M,0M', 'v3-108', 7) if cut == 68 else ('20,0M,0M', 'v3-107', 8)
         check(values == expected, f'mixed snapshot at page {active:x}, cut {cut}: {values}')
         check(c.call('centen_settings_valid', active), 'old snapshot erased')
-scenarios.append('122 halfword/erase power-loss cutpoints, both page directions')
+scenarios.append('138 halfword/erase power-loss cutpoints, both page directions')
 
 # The first V2 save must protect the previous V1 identity through every cut.
 for active, inactive in ((A, B), (B, A)):
-    for cut in range(61):
+    for cut in range(69):
         c = cpu()
         c.cpu.mem_write(A, b'\xff' * 2048)
         c.cpu.mem_write(active, legacy(10))
@@ -123,13 +123,13 @@ for active, inactive in ((A, B), (B, A)):
         c.write('localTxPower', 7, 1)
         f = Flash(c, cut=cut)
         c.call('flash_save_all', stopped=True)
-        expected = ('30,0M,0M', 'v3-108', 7) if cut == 60 else ('20,0M,0M', 'v3-107', 8)
+        expected = ('30,0M,0M', 'v3-108', 7) if cut == 68 else ('20,0M,0M', 'v3-107', 8)
         check(load(c) == expected, f'migration mixed identity at {active:x}/{cut}')
         check(c.call('centen_record_valid', active), 'V1 source erased during migration')
-scenarios.append('122 additional cutpoints during V1-to-V2 migration')
+scenarios.append('138 additional cutpoints during V1-to-V2 migration')
 
 # Program errors must preserve the previous active snapshot and report failure.
-for error in (1, 25, 50, 51, 52, 58, 59, 60):
+for error in (1, 25, 50, 51, 52, 58, 59, 60, 66, 67, 68):
     c = cpu()
     c.cpu.mem_write(A, b'\xff' * 2048)
     c.cpu.mem_write(A, settings(1, '20,0M,0M', 'v3-107', 8))
@@ -285,7 +285,7 @@ def feed(c, frame):
 c = cpu(); rf_hardware(c, 1)
 c.text('deviceName', 'v3-108')
 c.call('scheduleRadioRecovery')
-feed(c, json.dumps({'cominfo': json.dumps({'cmd': 'lorasw', 'deviceId': 'v3-108', 'value': 0})}))
+feed(c, json.dumps({'cominfo': json.dumps({'cmd': 'rfsw', 'deviceId': 'v3-108', 'value': 0})}))
 c.now = 200000
 c.call('serviceRadio')
 check(not c.reset and not c.read('radioRecoverPending', 1), 'manual RF off did not suspend recovery')

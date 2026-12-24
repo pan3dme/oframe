@@ -101,7 +101,7 @@ page {
 }
 
 /* 右上角：全体工作期间中继 GPS 指令按钮（样式与右下功能按钮一致） */
-.gpstim-btn {
+.batch-gps-btn {
   position: fixed;
   right: 20rpx;
   top: 200rpx;

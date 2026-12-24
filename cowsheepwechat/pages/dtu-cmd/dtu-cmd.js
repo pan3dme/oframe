@@ -4,11 +4,52 @@
 const bleManager = require('../../utils/ble-manager.js')
 const dataCache = require('../../config/data-cache.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
+const { buildLocatorBatch } = require('../../utils/locator-batch.js')
 
 // DTU 指令转发云函数地址
 const FC_URL = 'https://gpsmoveinfo.cn/fc/sendtodtucmd'
 // 指令缓存时间：小程序本地缓存，默认取上次选择
 const CMD_TIME_STORAGE_KEY = 'dtu_cmd_time'
+
+const BATCH_LABEL = '全部定位器（批量下发）'
+
+function hasKey(field) {
+  return !!field && !!String(field).trim() && String(field).trim() !== '-'
+}
+
+function displayName(record) {
+  const { deviceId, rename } = record
+  return hasKey(rename) && rename !== deviceId ? deviceId + ' (' + rename + ')' : deviceId
+}
+
+// 与两种中继的 36 字节空口上限一致。只拆指令名，保留 cfg / cent 的全部参数。
+function batchError(cmd, value) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(cmd) || cmd === 'batch') return '请填写定位器指令名，无需手动封装 batch'
+  if (!/^[!-~]+$/.test(value) || value.includes('|')) return '参数不能为空或含空格、竖线及中文'
+  if (cmd.length + 1 + value.length > 25) return '指令名、逗号和参数合计最多 25 字节'
+  const ranges = {
+    pre5: [0, 1], dbg: [0, 1], pwr: [10, 20], srch: [2, 10],
+    extm: [0, 10], gps: [0, 60], txlen: [24, 48], info: [0, 12],
+    dcnt: [1, 60], mode: [0, 255], freq: [400, 960]
+  }
+  const range = ranges[cmd]
+  if (Array.isArray(range) && (!/^(0|[1-9]\d*)$/.test(value) || +value < range[0] || +value > range[1])) {
+    return cmd + ' 参数应为 ' + range[0] + '～' + range[1] + ' 的整数'
+  }
+  if (cmd === 'ren' && !/^[a-zA-Z0-9_-]{1,5}$/.test(value)) return '设备名应为 1～5 位字母、数字、横线或下划线'
+  if (cmd === 'cfg') {
+    const fields = value.split(',')
+    if (!/^\d{1,2},[a-zA-Z0-9]{2},[a-zA-Z0-9]{2}(,([1-9]|10))?$/.test(value) ||
+        +fields[0] < 1 || +fields[0] > 60 || !timeWindowCodec.decodeTimeWindow(fields[1]) ||
+        !timeWindowCodec.decodeTimeWindow(fields[2])) return '请检查周期、时间代号和主周期'
+  }
+  if (cmd === 'cent') {
+    const coords = value.split(',')
+    if (coords.length !== 2 || !coords.every(v => /^-?\d+(\.\d{1,5})?$/.test(v)) ||
+        Math.abs(+coords[0]) > 90 || Math.abs(+coords[1]) > 180) return '请输入有效经纬度，最多 5 位小数'
+  }
+  return ''
+}
 
 Page({
   data: {
@@ -16,15 +57,15 @@ Page({
     bleConnected: false,
     bleDeviceName: '',
     navTitle: '设备DTU指令',
-    // 目标设备列表
-    deviceList: [],         // 完整设备记录 [{deviceId, ProductKey, DeviceName, rename}, ...]
-    deviceDisplayList: [],  // 下拉显示用 ["deviceId (rename)", ...]
+    // 只有用户明确选择的批量选项才有 isBatch 标记，空列表和无效 ID 均不能触发。
+    deviceList: [],
+    deviceDisplayList: [],
     deviceIndex: 0,
-
-    // 中继转发设备列表（手动选择用哪个设备来转发）
-    relayDisplayList: ['全量'],   // 下拉显示用 ["全量", "deviceId (rename)", ...]
-    relayDeviceList: ['ALL'],     // 'ALL'=全量模式(默认,所有中继都下发)
-    relayIndex: 0,                // 默认"全量"
+    batchMode: false,
+    batchMinutes: 30,
+    relayDisplayList: ['全量中继'],
+    relayDeviceList: ['ALL'],
+    relayIndex: 0,
 
     // 指令内容
     cmdText: '',
@@ -63,7 +104,7 @@ Page({
     ],
     gpsReportValues: [0, 1, 10, 15, 30, 45, 59],
     gpsReportIndex: 0,
-  searchtimeValue: 2, // 搜星时间：当前选中值（2/3/5/8/10 分钟，最小2最大10）
+    searchtimeValue: 2, // 搜星时间：当前选中值（2/3/5/8/10 分钟，最小2最大10）
     extendtimeValue: 0, // 延长搜星时间：弹出选择（0/2/3/5/8/10 分钟），按钮显示当前值
     pre5Action: '', // 仅标识待发送的操作，设备状态以查询回执为准
     relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
@@ -99,68 +140,40 @@ Page({
     // 初始化全局蓝牙管理（幂等，只注册一次数据接收回调）
     bleManager.init()
     const preselectDeviceId = options.deviceId || ''
-    // 从缓存获取设备列表
-    dataCache.getDeviceList((deviceData) => {
-      if (deviceData && deviceData.recordList && deviceData.recordList.length > 0) {
-        // 过滤出有有效 deviceId 的设备（显示所有设备）
-        const validDevices = deviceData.recordList.filter(r =>
-          r.deviceId && r.deviceId !== '-'
-        )
-
-        // 去重（同一 deviceId 只保留一条）
-        const seen = new Set()
-        const uniqueDevices = validDevices.filter(r => {
-          if (seen.has(r.deviceId)) return false
-          seen.add(r.deviceId)
-          return true
-        })
-
-        if (uniqueDevices.length > 0) {
-          // 生成显示列表：标注是否有 DTU 密钥
-          const displayList = uniqueDevices.map(r => {
-            const hasKey = r.ProductKey && r.DeviceName
-            let label = r.rename && r.rename !== '-' && r.rename !== r.deviceId
-              ? r.deviceId + ' (' + r.rename + ')'
-              : r.deviceId
-            if (!hasKey) label += ' [无密钥]'
-            return label
-          })
-
-          // 如果传入了 deviceId，自动选中对应设备
-          let selectedIndex = 0
-          if (preselectDeviceId) {
-            const foundIdx = uniqueDevices.findIndex(d => d.deviceId === preselectDeviceId)
-            if (foundIdx >= 0) selectedIndex = foundIdx
-          }
-
-          // 构建中继转发设备列表：只列出有密钥的设备（全量模式也用这份作为目标中继）
-          const keyDevices = uniqueDevices.filter(d => d.ProductKey && d.DeviceName)
-          const relayDisplay = ['全量'].concat(keyDevices.map(d => {
-            return d.rename && d.rename !== '-' && d.rename !== d.deviceId
-              ? d.deviceId + ' (' + d.rename + ')'
-              : d.deviceId
-          }))
-          const relayDevices = ['ALL'].concat(keyDevices)
-
-          this.setData({
-            deviceList: uniqueDevices,
-            deviceDisplayList: displayList,
-            deviceIndex: selectedIndex,
-            relayDisplayList: relayDisplay,
-            relayDeviceList: relayDevices
-          })
-        } else {
-          this.setData({
-            deviceDisplayList: ['暂无可用设备'],
-            deviceIndex: 0
-          })
+    dataCache.getDeviceList(deviceData => {
+      const records = deviceData && Array.isArray(deviceData.recordList) ? deviceData.recordList : []
+      const relays = new Map()
+      const locators = new Map()
+      records.forEach(record => {
+        if (!record || !hasKey(record.deviceId)) return
+        const id = record.deviceId
+        if (hasKey(record.ProductKey)) {
+          locators.delete(id)
+          if (!relays.has(id) || hasKey(record.DeviceName)) relays.set(id, record)
+        } else if (!relays.has(id) && !locators.has(id)) {
+          locators.set(id, record)
         }
-      } else {
-        this.setData({
-          deviceDisplayList: ['暂无可用设备'],
-          deviceIndex: 0
-        })
+      })
+      const targets = Array.from(locators.values()).map(d => ({ deviceId: d.deviceId, label: displayName(d) }))
+      const gateways = Array.from(relays.values()).filter(d => hasKey(d.DeviceName))
+      let index = preselectDeviceId ? targets.findIndex(d => d.deviceId === preselectDeviceId) : 0
+      if (index < 0 || !targets.length) {
+        targets.unshift({ label: locators.size || relays.size ? '请选择目标定位器' : '暂无可用设备' })
+        index = 0
       }
+      if (locators.size || relays.size) {
+        targets.unshift({ deviceId: '', isBatch: true, label: BATCH_LABEL })
+        index++
+      }
+      this.setData({
+        deviceList: targets,
+        deviceDisplayList: targets.map(d => d.label),
+        deviceIndex: index,
+        batchMode: false,
+        relayDisplayList: ['全量中继（' + gateways.length + ' 台）'].concat(gateways.map(displayName)),
+        relayDeviceList: ['ALL'].concat(gateways),
+        relayIndex: 0
+      })
     })
   },
 
@@ -193,7 +206,13 @@ Page({
 
   // ========== 设备选择 ==========
   onDeviceChange(e) {
-    this.setData({ deviceIndex: parseInt(e.detail.value) })
+    const index = Number(e.detail.value)
+    const target = this.data.deviceList[index]
+    if (!target || !Number.isInteger(index) || String(e.detail.value) !== String(index)) return
+    const batchMode = target.isBatch === true
+    const patch = { deviceIndex: index, batchMode }
+    if (batchMode !== this.data.batchMode) patch.cmdText = this._updateTime(batchMode, this.data.cmdTime)
+    this.setData(patch)
   },
 
   // 中继转发设备选择（蓝牙模式下固定为蓝牙设备，不可选）
@@ -207,8 +226,32 @@ Page({
     this.setData({ cmdText: e.detail.value, quickSelected: 0 })
   },
 
-  // time 参数：中继指令缓存时间，0=永久，30/60 分钟；发送时自动注入到指令JSON
+  // 普通指令保留缓存时间。批量有效期仅写入发送时生成的外层 batch。
+  _commandText(cmd, value) {
+    const obj = { cmd, value }
+    if (!this.data.batchMode) obj.time = Number(this.data.cmdTime) || 0
+    return JSON.stringify(obj)
+  },
+
+  _updateTime(batchMode, time) {
+    const text = this.data.cmdText
+    if (!text) return text
+    try {
+      const obj = JSON.parse(text)
+      if (!obj || !obj.cmd) return text
+      if (batchMode) delete obj.time
+      else obj.time = Number(time) || 0
+      return JSON.stringify(obj)
+    } catch (e) { return text }
+  },
+
+  onBatchDuration(e) {
+    const minutes = Number(e.currentTarget.dataset.minutes)
+    if (minutes === 30 || minutes === 60) this.setData({ batchMinutes: minutes })
+  },
+
   onCmdTimeTap() {
+    if (this.data.batchMode) return
     const options = [0, 15, 30, 60]
     wx.showActionSheet({
       itemList: ['0（永久）', '15 分钟', '30 分钟', '60 分钟'],
@@ -216,7 +259,7 @@ Page({
         const n = options[res.tapIndex]
         if (n === undefined) return
         wx.setStorageSync(CMD_TIME_STORAGE_KEY, n)
-        this.setData({ cmdTime: String(n) })
+        this.setData({ cmdTime: String(n), cmdText: this._updateTime(false, n) })
       }
     })
   },
@@ -237,7 +280,7 @@ Page({
     this.setData({
       gpsReportSheetShow: false,
       gpsReportIndex: idx,
-      cmdText: JSON.stringify({ cmd: 'gps', value: val, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: this._commandText('gps', val),
       quickSelected: 5
     })
   },
@@ -245,7 +288,7 @@ Page({
   onQuickNormalMode() {
     const newVal = this.data.sendmodeValue === 0 ? 1 : 0
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'mode', value: newVal, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: this._commandText('mode', newVal),
       quickSelected: 12,
       sendmodeValue: newVal
     })
@@ -265,7 +308,7 @@ Page({
     this.setData({
       readInfoSheetShow: false,
       readinfoIndex: idx,
-      cmdText: JSON.stringify({ cmd: 'info', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+      cmdText: this._commandText('info', this.data.readinfoValues[idx]),
       quickSelected: 21
     })
   },
@@ -275,7 +318,7 @@ Page({
     const idx = parseInt(e.detail.value) || 0
     this.setData({
       readinfoIndex: idx,
-      cmdText: JSON.stringify({ cmd: 'info', value: this.data.readinfoValues[idx], time: Number(this.data.cmdTime) || 0 }),
+      cmdText: this._commandText('info', this.data.readinfoValues[idx]),
       quickSelected: 21
     })
   },
@@ -284,20 +327,20 @@ Page({
   onQuickRelayReboot() {
     const val = this.data.relayrebootValue
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'reset', value: val, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: this._commandText('reset', val),
       quickSelected: 22,
       relayrebootValue: val === 0 ? 1 : 0
     })
   },
 
   onQuickTxPower() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'pwr', value: 20, time: Number(this.data.cmdTime) || 0 }), quickSelected: 16 })
+    this.setData({ cmdText: this._commandText('pwr', 20), quickSelected: 16 })
   },
   // LoRa 频段：433↔915 切换（点击发当前值，再翻转到另一个，按钮显示下一次将发送的值）
   onQuickLoraHz() {
     const val = this.data.loraHzValue
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'freq', value: val, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: this._commandText('freq', val),
       quickSelected: 28,
       loraHzValue: val === 433 ? 915 : 433
     })
@@ -308,7 +351,7 @@ Page({
     const vals = this.data.settxlenValues
     const idx = this.data.settxlenIndex % vals.length
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'txlen', value: vals[idx], time: Number(this.data.cmdTime) || 0 }),
+      cmdText: this._commandText('txlen', vals[idx]),
       quickSelected: 30,
       settxlenIndex: idx + 1
     })
@@ -322,7 +365,7 @@ Page({
         const val = options[res.tapIndex]
         if (val === undefined) return
         this.setData({
-          cmdText: JSON.stringify({ cmd: 'srch', value: val, time: Number(this.data.cmdTime) || 0 }),
+          cmdText: this._commandText('srch', val),
           quickSelected: 23,
           searchtimeValue: val
         })
@@ -338,7 +381,7 @@ Page({
         const val = options[res.tapIndex]
         if (val === undefined) return
         this.setData({
-          cmdText: JSON.stringify({ cmd: 'extm', value: val, time: Number(this.data.cmdTime) || 0 }),
+          cmdText: this._commandText('extm', val),
           quickSelected: 29,
           extendtimeValue: val
         })
@@ -357,7 +400,7 @@ Page({
         const cmd = query ? 'info' : 'pre5'
         const value = query ? '12' : (tapIndex === 0 ? 1 : 0)
         this.setData({
-          cmdText: JSON.stringify({ cmd, value, time: Number(this.data.cmdTime) || 0 }),
+          cmdText: this._commandText(cmd, value),
           quickSelected: 31,
           pre5Action: action,
           readinfoIndex: query ? this.data.readinfoValues.indexOf(value) : this.data.readinfoIndex
@@ -404,7 +447,7 @@ Page({
     // 保留 5 位小数，英文逗号分隔（与示例格式 "26.52958,109.39087" 一致）
     const value = lat.toFixed(5) + ',' + lng.toFixed(5)
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'cent', value, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: this._commandText('cent', value),
       quickSelected: 20
     })
     this.addLog('info', '已生成农场中心指令: ' + value)
@@ -419,7 +462,7 @@ Page({
         const val = options[res.tapIndex]
         if (val === undefined) return
         this.setData({
-          cmdText: JSON.stringify({ cmd: 'dcnt', value: String(val), time: Number(this.data.cmdTime) || 0 }),
+          cmdText: this._commandText('dcnt', String(val)),
           quickSelected: 24
         })
       }
@@ -430,19 +473,25 @@ Page({
   onQuickDebug() {
     const val = this.data.debugValue
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'dbg', value: val, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: this._commandText('dbg', val),
       quickSelected: 27,
       debugValue: val === 0 ? 1 : 0
     })
   },
 
   onQuickConfig() {
+    if (this.data.batchMode) {
+      this.setData({ quickSelected: 18 })
+      this._openConfigModal(null)
+      return
+    }
     const device = this.data.deviceList[this.data.deviceIndex]
-    if (!device) {
+    if (!device || !device.deviceId) {
       wx.showToast({ title: '请先选择目标设备', icon: 'none' })
       return
     }
 
+    const targetIndex = this.data.deviceIndex
     this.setData({ quickSelected: 18 })
     // 打开配置下发弹框：优先用缓存中的设备配置预填（一般与网络一致，避免闪动），无缓存时用默认值
     const cached = dataCache.getCachedDeviceConfig(device.deviceId)
@@ -456,7 +505,8 @@ Page({
     // 走 dataCache 而非直接 wx.request，请求自动去重并写入 app.globalData.deviceConfigCache，其他页面（设备列表等）也会复用
     const that = this
     dataCache.refreshDeviceConfigAll((configData) => {
-      if (!that.data.showConfigModal) return // 弹框已被关闭则忽略
+      if (!that.data.showConfigModal || that.data.batchMode ||
+          that.data.deviceIndex !== targetIndex) return
       const configMap = (configData && configData.configMap) || {}
       const cfg = configMap[device.deviceId]
       const configLorastr = (cfg && cfg.lorastr) || ''
@@ -590,7 +640,7 @@ Page({
     const value = period + ',' + workCode + ',' + gpsCode + ',' + mainPeriod
 
     this.setData({
-      cmdText: JSON.stringify({ cmd: 'cfg', value, time: Number(this.data.cmdTime) || 0 }),
+      cmdText: this._commandText('cfg', value),
       showConfigModal: false
     })
     this.addLog('info', '已生成配置指令: ' + value)
@@ -598,8 +648,9 @@ Page({
 
   // ========== 发送指令 ==========
   onSend() {
+    if (this.data.batchMode) return this._confirmBatch(false)
     const device = this.data.deviceList[this.data.deviceIndex]
-    if (!device) {
+    if (!device || !device.deviceId || device.isBatch) {
       wx.showToast({ title: '请选择目标设备', icon: 'none' })
       return
     }
@@ -612,7 +663,14 @@ Page({
 
     // 校验 tm 字段不能超过 60
     try {
-      const cmdObj = JSON.parse(cmdText)
+      let cmdObj = JSON.parse(cmdText)
+      if (!cmdObj || typeof cmdObj !== 'object' || Array.isArray(cmdObj)) {
+        cmdObj = { text: cmdText }
+      }
+      if (cmdObj && cmdObj.cmd === 'batch') {
+        wx.showToast({ title: '请先选择全部定位器', icon: 'none' })
+        return
+      }
       if (cmdObj.tm !== undefined && Number(cmdObj.tm) > 60) {
         cmdObj.tm = 60
         cmdText = JSON.stringify(cmdObj)
@@ -629,37 +687,97 @@ Page({
       // 非JSON或解析失败，跳过校验
     }
 
-    // 蓝牙已连接：指令通过蓝牙发送（蓝牙网关转发到目标设备），不走 HTTP
+    const route = this._getRoute()
+    if (route) this._dispatch(route, device.deviceId, cmdText)
+  },
+
+  // 路由与指令目标分开。蓝牙只走已连接的网关，不回退到全量中继。
+  _getRoute() {
     if (this.data.bleConnected) {
-      this._sendViaBle(device.deviceId, cmdText)
-      return
+      const state = bleManager.getState()
+      if (!state.connected || !state.writeDeviceInfo) {
+        wx.showToast({ title: '请重新连接蓝牙中继', icon: 'none' })
+        return null
+      }
+      return { ble: true, name: state.connectedDeviceName, id: state.writeDeviceInfo.deviceId }
     }
+    const selected = this.data.relayDeviceList[this.data.relayIndex]
+    const relays = selected === 'ALL' ? this.data.relayDeviceList.slice(1) : [selected]
+    if (!relays.length || relays.some(d => !d || !d.deviceId || !hasKey(d.ProductKey) || !hasKey(d.DeviceName))) {
+      wx.showToast({ title: '没有可用的中继密钥', icon: 'none' })
+      return null
+    }
+    return { relays }
+  },
 
-    // 获取选择的中继转发设备：'ALL'=全量(默认), 其它=手动指定
-    const relayDevice = this.data.relayDeviceList[this.data.relayIndex]
-
-    // 全量模式（默认）：所有有密钥的中继各下发一条；KEY 直接取设备缓存里的 ProductKey/DeviceName
-    if (relayDevice === 'ALL') {
-      const allRelays = (this.data.deviceList || [])
-        .filter(d => d.ProductKey && d.DeviceName)
-        .map(d => ({ device: d, bestRssi: -999 }))
-      if (allRelays.length === 0) {
-        wx.showToast({ title: '没有可用的中继密钥', icon: 'none' })
+  _dispatch(route, targetDeviceId, cmdText, batch = false) {
+    if (route.ble) {
+      const state = bleManager.getState()
+      if (!state.connected || !state.writeDeviceInfo || state.connectedDeviceName !== route.name ||
+          state.writeDeviceInfo.deviceId !== route.id) {
+        wx.showToast({ title: '蓝牙连接已变化，请重新确认', icon: 'none' })
         return
       }
-      this.addLog('info', '全量模式：共 ' + allRelays.length + ' 台中继下发')
-      this._sendToRelays(allRelays, device.deviceId, cmdText)
-      return
-    }
-
-    // 手动指定了中继设备，直接用它的密钥发送
-    if (relayDevice) {
-      this.addLog('info', '中继: ' + relayDevice.deviceId)
-      this._doSend(relayDevice, device.deviceId, cmdText)
-      return
+      this._sendViaBle(batch ? route.name : targetDeviceId, cmdText)
+    } else {
+      this._sendToRelays(route.relays, targetDeviceId, cmdText, batch)
     }
   },
 
+  onStopBatch() {
+    if (this.data.batchMode) this._confirmBatch(true)
+  },
+
+  _confirmBatch(stop) {
+    const { deviceList, deviceIndex, batchMode, batchMinutes, cmdText } = this.data
+    if (!batchMode || !deviceList[deviceIndex] || deviceList[deviceIndex].isBatch !== true) return
+    const route = this._getRoute()
+    if (!route) return
+    if (route.ble && !/^[a-zA-Z0-9_-]+$/.test(route.name || '')) {
+      wx.showToast({ title: '无法识别蓝牙中继名称', icon: 'none' })
+      return
+    }
+    const scope = route.ble ? '蓝牙中继 ' + route.name :
+      (route.relays.length === 1 ? '中继 ' + route.relays[0].deviceId : '全部 ' + route.relays.length + ' 台中继')
+    let batch = { cmd: 'batch', value: 'off', time: 0 }
+    let risk = ''
+    let content = '将停止' + scope + '的批量下发。已生效的设置不会撤销，单机指令不受影响。'
+    if (!stop) {
+      let entry
+      try { entry = JSON.parse(cmdText) } catch (e) { entry = null }
+      if (!entry || typeof entry.cmd !== 'string' || !['string', 'number'].includes(typeof entry.value)) {
+        wx.showToast({ title: '请选择快捷指令或输入含 cmd、value 的 JSON', icon: 'none' })
+        return
+      }
+      if (entry.deviceId) {
+        wx.showToast({ title: '批量下发请移除单机 deviceId', icon: 'none' })
+        return
+      }
+      const cmd = entry.cmd
+      const param = String(entry.value)
+      const error = batchError(cmd, param)
+      if (error || (batchMinutes !== 30 && batchMinutes !== 60)) {
+        wx.showToast({ title: error || '请选择 30 或 60 分钟', icon: 'none' })
+        return
+      }
+      batch = buildLocatorBatch(cmd, param, batchMinutes)
+      if (cmd === 'freq') risk = '改频后定位器可能与中继失联。'
+      if (cmd === 'ren') risk = '批量改名会使多台定位器同名。'
+      if (cmd === 'reset') risk = '定位器在有效期内可能反复重启。'
+      content = scope + '将在 ' + batchMinutes + ' 分钟内向上报的全部定位器重复下发 ' +
+        cmd + '|' + param + '，覆盖原批量指令。' + risk
+    }
+    const msg = JSON.stringify(batch)
+    wx.showModal({
+      title: stop ? '停止批量下发？' : risk ? '高风险批量操作' : '确认批量下发？',
+      content,
+      confirmText: stop ? '停止' : '下发',
+      confirmColor: risk || stop ? '#c0392b' : '#07a855',
+      success: res => {
+        if (res.confirm) this._dispatch(route, '', msg, true)
+      }
+    })
+  },
 
   // 蓝牙模式发送：目标设备ID注入消息，通过蓝牙特征值发给已连接的蓝牙网关
   _sendViaBle(targetDeviceId, cmdText) {
@@ -694,59 +812,8 @@ Page({
     })
   },
 
-  // 实际执行发送：credDevice 提供密钥，targetDeviceId 注入到消息中
-  _doSend(credDevice, targetDeviceId, cmdText) {
-    // 尝试解析为 JSON，并注入目标设备 ID
-    let msgObj
-    try {
-      msgObj = JSON.parse(cmdText)
-    } catch (e) {
-      // 非 JSON，作为纯文本发送
-      msgObj = { text: cmdText }
-    }
-    // 注入目标设备 ID（而非凭据设备的 ID）
-    msgObj.deviceId = targetDeviceId
-    const finalMsg = JSON.stringify(msgObj)
-
-    // 构造发送载荷
-    const payload = {
-      action: 'com',
-      deviceName: credDevice.DeviceName,
-      productKey: credDevice.ProductKey,
-      msg: finalMsg,
-      timestamp: Date.now(),
-      info: { wechatid: getApp().getWechatId() }
-    }
-
-    this.addLog('info', '发送 → ' + targetDeviceId + ': ' + finalMsg)
-    console.log('[DTU指令] 发送:', JSON.stringify(payload))
-
-    wx.showLoading({ title: '发送中...' })
-
-    const that = this
-    wx.request({
-      url: FC_URL,
-      method: 'POST',
-      data: payload,
-      timeout: 10000,
-      success: (res) => {
-        wx.hideLoading()
-        const data = res.data
-        console.log('[DTU指令] 返回:', JSON.stringify(data))
-        that.addLog('success', '返回: ' + JSON.stringify(data))
-        wx.showToast({ title: '指令已发送 → ' + targetDeviceId, icon: 'success' })
-      },
-      fail: (err) => {
-        wx.hideLoading()
-        console.error('[DTU指令] 失败:', err)
-        that.addLog('error', '发送失败: ' + (err.errMsg || '网络错误'))
-        wx.showToast({ title: '发送失败', icon: 'error' })
-      }
-    })
-  },
-
-  // 多中继发送（全量模式）：全部有密钥的中继各发一条，统一管理 loading 与结果提示
-  _sendToRelays(relayList, targetDeviceId, cmdText) {
+  // 单机指令使用定位器名。批量设置和停止逐台注入该中继自己的名称。
+  _sendToRelays(relayList, targetDeviceId, cmdText, batch) {
     const that = this
     const total = relayList.length
     let done = 0
@@ -758,7 +825,7 @@ Page({
       if (done < total) return
       wx.hideLoading()
       if (failed.length === 0) {
-        wx.showToast({ title: total > 1 ? '指令已通过' + total + '台中继发送' : '指令已发送', icon: 'success' })
+        wx.showToast({ title: total > 1 ? '已提交至' + total + '台中继' : '指令已提交', icon: 'success' })
       } else if (failed.length === total) {
         wx.showToast({ title: '发送失败', icon: 'error' })
       } else {
@@ -766,29 +833,27 @@ Page({
       }
     }
 
-    relayList.forEach((item) => {
-      // 消息处理与载荷构造，与 _doSend 保持一致
+    relayList.forEach(device => {
+      const destination = batch ? device.deviceId : targetDeviceId
       let msgObj
       try {
         msgObj = JSON.parse(cmdText)
       } catch (e) {
         msgObj = { text: cmdText }
       }
-      msgObj.deviceId = targetDeviceId
+      msgObj.deviceId = destination
       const finalMsg = JSON.stringify(msgObj)
 
       const payload = {
         action: 'com',
-        deviceName: item.device.DeviceName,
-        productKey: item.device.ProductKey,
+        deviceName: device.DeviceName,
+        productKey: device.ProductKey,
         msg: finalMsg,
         timestamp: Date.now(),
         info: { wechatid: getApp().getWechatId() }
       }
 
-      const rssiInfo = item.bestRssi > -999 ? ' RSSI:' + item.bestRssi : ''
-      that.addLog('info', '经中继 ' + item.device.deviceId + rssiInfo + ' 发送 → ' + targetDeviceId + ': ' + finalMsg)
-      console.log('[DTU指令] 经 ' + item.device.deviceId + ' 发送:', JSON.stringify(payload))
+      that.addLog('info', '经中继 ' + device.deviceId + ' 发送 → ' + destination + ' ' + finalMsg)
 
       wx.request({
         url: FC_URL,
@@ -797,15 +862,20 @@ Page({
         timeout: 10000,
         success: (res) => {
           done++
-          console.log('[DTU指令] ' + item.device.deviceId + ' 返回:', JSON.stringify(res.data))
-          that.addLog('success', item.device.deviceId + ' 返回: ' + JSON.stringify(res.data))
+          if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
+            failed.push(device.deviceId)
+            that.addLog('error', device.deviceId + ' 返回 HTTP ' + res.statusCode)
+            finish()
+            return
+          }
+          that.addLog('success', device.deviceId + ' 返回: ' + JSON.stringify(res.data))
           finish()
         },
         fail: (err) => {
           done++
-          console.error('[DTU指令] ' + item.device.deviceId + ' 发送失败:', err)
-          failed.push(item.device.deviceId)
-          that.addLog('error', item.device.deviceId + ' 发送失败: ' + (err.errMsg || '网络错误'))
+          console.error('[DTU指令] ' + device.deviceId + ' 发送失败:', err)
+          failed.push(device.deviceId)
+          that.addLog('error', device.deviceId + ' 发送失败: ' + (err.errMsg || '网络错误'))
           finish()
         }
       })

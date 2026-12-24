@@ -2,6 +2,7 @@
 const dataCache = require('../../config/data-cache.js')
 const bleManager = require('../../utils/ble-manager.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
+const { buildLocatorBatch } = require('../../utils/locator-batch.js')
 const { wgs84ToGcj02, parseRoadPoints } = require('../../utils/coord-transform.js')
 
 // 中继DTU指令转发云函数地址（与 中继DTU指令页 relay-dtu-cmd 一致）
@@ -23,7 +24,7 @@ Page({
     currentMarker: -1,
     activeCalloutId: -1,   // 当前唯一展开的气泡 marker id
     groundOverlays: [],
-    showGpstimBtn: false    // 右上角"全局中继GPS指令"按钮：用户 level<=2 才显示
+    showBatchGpsBtn: false    // 右上角"全体定位器批量定位"按钮：用户 level<=2 才显示
   },
 
   _deviceMarkers: [],
@@ -71,13 +72,13 @@ Page({
     if (typeof this.getTabBar === 'function' && this.getTabBar()) {
       this.getTabBar().setData({ selected: 3 })
     }
-    // 右上角"全局中继GPS指令"按钮：仅用户 level<=2 显示
-    let showGpstimBtn = false
+    // 右上角"全体定位器批量定位"按钮：仅用户 level<=2 显示
+    let showBatchGpsBtn = false
     try {
       const app = getApp()
-      showGpstimBtn = !!(app && typeof app.getUserLevel === 'function' && app.getUserLevel() <= 2)
+      showBatchGpsBtn = !!(app && typeof app.getUserLevel === 'function' && app.getUserLevel() <= 2)
     } catch (e) { /* ignore */ }
-    this.setData({ showGpstimBtn })
+    this.setData({ showBatchGpsBtn })
   },
 
   onHide() {
@@ -1201,11 +1202,8 @@ Page({
     this._roadPolylines = polylines
   },
 
-  // ==================== 全体工作期间中继：GPS定时指令(gpstim=30) ====================
-  // 中继 = 设备表中带 ProductKey 的设备（太阳能DTU）。中继只在其"开机时间窗口"（工作期间）内
-  // 处于工作状态，故只向当前处于工作期间的中继下发指令，发送方式与 中继DTU指令页(relay-dtu-cmd) 一致。
-  onGpstimAllTap() {
-    const that = this
+  // 只向当前工作时段内的中继提交。与设备 DTU 页的批量单次定位共用一个任务。
+  onBatchGpsTap() {
     wx.showLoading({ title: '查询中继...' })
     this._loadRelaysAndWorkPeriod((relays, workRelays) => {
       wx.hideLoading()
@@ -1217,14 +1215,16 @@ Page({
         wx.showToast({ title: '当前没有处于工作期间的中继', icon: 'none' })
         return
       }
-      const cmdText = JSON.stringify({ cmd: 'gwin', value: 30 })
+      const batch = buildLocatorBatch('gps', 0, 30)
       wx.showModal({
-        title: '全体中继 GPS 指令',
-        content: '将向 ' + workRelays.length + ' 台工作期间的中继发送：\n' + cmdText + '\n（共 ' + relays.length + ' 台中继）',
+        title: '全体定位器批量定位',
+        content: '共 ' + relays.length + ' 台中继，将向工作时段内的 ' + workRelays.length + ' 台发送。\n' +
+          '未来 ' + batch.time + ' 分钟内，定位器每次定时上报后都可能收到一次定位请求。\n' +
+          '这会替换这些中继当前的批量指令。单机指令优先。',
         confirmText: '发送',
         cancelText: '取消',
         success: (res) => {
-          if (res.confirm) that._broadcastCmdToRelays(workRelays, cmdText)
+          if (res.confirm) this._broadcastCmdToRelays(workRelays, batch)
         }
       })
     })
@@ -1246,7 +1246,7 @@ Page({
         if (!r.deviceId || r.deviceId === '-') return
         if (seen[r.deviceId]) return
         // 中继设备：带 ProductKey + DeviceName（云密钥），与 中继DTU指令页 过滤一致
-        if (!r.ProductKey || r.ProductKey === '-' || !r.DeviceName) return
+        if (!r.ProductKey || r.ProductKey === '-' || !r.DeviceName || r.DeviceName === '-') return
         seen[r.deviceId] = true
         relays.push(r)
       })
@@ -1282,7 +1282,7 @@ Page({
 
   // 并发向多台中继下发同一指令（消息注入该中继自身 deviceId，与 relay-dtu-cmd 一致），
   // 统一管理 loading 与成功/失败统计
-  _broadcastCmdToRelays(relayList, cmdText) {
+  _broadcastCmdToRelays(relayList, batch) {
     const total = relayList.length
     let done = 0
     let okCount = 0
@@ -1294,7 +1294,7 @@ Page({
       if (done < total) return
       wx.hideLoading()
       if (failed.length === 0) {
-        wx.showToast({ title: '已发送 ' + total + ' 台中继', icon: 'success' })
+        wx.showToast({ title: '已提交至 ' + total + ' 台中继', icon: 'success' })
       } else if (failed.length === total) {
         wx.showToast({ title: '全部发送失败', icon: 'error' })
       } else {
@@ -1303,19 +1303,11 @@ Page({
     }
 
     relayList.forEach(r => {
-      // 解析指令并注入目标设备ID（即该中继自身）
-      let msgObj
-      try {
-        msgObj = JSON.parse(cmdText)
-      } catch (e) {
-        msgObj = { text: cmdText }
-      }
-      msgObj.deviceId = r.deviceId
       const payload = {
         action: 'com',
         deviceName: r.DeviceName,
         productKey: r.ProductKey,
-        msg: JSON.stringify(msgObj),
+        msg: JSON.stringify({ ...batch, deviceId: r.deviceId }),
         timestamp: Date.now(),
         info: { wechatid: getApp().getWechatId() }
       }
@@ -1328,7 +1320,8 @@ Page({
         timeout: 10000,
         success: (res) => {
           done++
-          okCount++
+          if (res.statusCode >= 200 && res.statusCode < 300) okCount++
+          else failed.push(r.deviceId)
           console.log('[地图] 中继 ' + r.deviceId + ' 返回:', JSON.stringify(res.data))
           finish()
         },

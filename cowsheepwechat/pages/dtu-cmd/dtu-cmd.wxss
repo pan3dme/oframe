@@ -531,3 +531,48 @@ page {
   font-size: 30rpx;
   color: #1989fa;
 }
+
+/* 明确标识批量范围，普通指令仍使用缓存时间选择器。 */
+.batch-picker {
+  color: #146ec6;
+  font-weight: 600;
+  background: #edf6ff;
+  border-color: #1989fa;
+}
+.batch-note {
+  margin-top: 12rpx;
+  font-size: 24rpx;
+  line-height: 1.6;
+  color: #526580;
+}
+.batch-window {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  margin-bottom: 20rpx;
+}
+.batch-time, .batch-stop {
+  font-size: 27rpx;
+  line-height: 72rpx;
+  border-radius: 12rpx;
+  margin: 0;
+  padding: 0;
+  background: #fff;
+}
+.batch-time {
+  flex: 1;
+  border: 2rpx solid #dce3ec;
+  color: #46586b;
+}
+.batch-time.is-selected {
+  color: #146ec6;
+  border-color: #1989fa;
+  background: #edf6ff;
+  font-weight: 600;
+}
+.batch-stop {
+  width: 100%;
+  color: #b34332;
+  margin-top: 18rpx;
+}
+.batch-time::after, .batch-stop::after { border: 0; }

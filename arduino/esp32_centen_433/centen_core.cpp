@@ -1,5 +1,6 @@
 #include "centen_core.h"
 
+#include "centen_batch.h"
 #include <stdarg.h>
 #include <Preferences.h>
 #include <esp_system.h>
@@ -116,10 +117,11 @@ static uint32_t gRelayFwdSeq = 1;
 
 struct ReplyJob {
     char dev[32];
-    uint8_t kind;   /* 0=timesync, 1=pending cmd, 2=gpstm upgps */
+    uint16_t batchGeneration;
     uint32_t due;
     bool used;
 };
+static CentenBatch gBatch;
 static ReplyJob gJobs[CENTEN_REPLY_JOBS];
 
 /* 收到整帧 "callname" 后，延迟 5~10s 回发 "name|<device>"。
@@ -188,10 +190,6 @@ void centen_set_cache_time_sink(CentenCacheTimeSync sync) {
     gCacheTimeSync = sync;
 }
 bool centen_onebyone_tx_active(void) { return gOneByOneActive != 0; }
-
-static uint8_t gGpstmActive = 0;
-static uint32_t gGpstmTick = 0;
-static uint32_t gGpstmMin = 30;
 
 static char gBleQueue[8][176];
 static uint8_t gBleHead = 0, gBleTail = 0;
@@ -844,6 +842,7 @@ static PendingCmd *find_pending(const char *dev) {
 static void service_pending_cleanup(void) {
     uint32_t now = millis();
     if (now - gPendingCleanTick < 30000UL) return;
+    batch_active(&gBatch, now);
     gPendingCleanTick = now;
     for (int i = 0; i < CENTEN_PENDING_MAX; ++i) pending_valid(&gPending[i]);
 }
@@ -907,7 +906,7 @@ static void schedule_relay_cmd_forward(const char *dev, const char *cmd,
     f->used = true;
 }
 
-static void schedule_reply(const char *dev, uint8_t kind) {
+static void schedule_reply(const char *dev, bool hasCommand, uint16_t batchGeneration) {
     int slot = -1;
     for (int i = 0; i < CENTEN_REPLY_JOBS; ++i) {
         if (gJobs[i].used && strcmp(gJobs[i].dev, dev) == 0) { slot = i; break; }
@@ -916,8 +915,8 @@ static void schedule_reply(const char *dev, uint8_t kind) {
     if (slot < 0) return;
     strncpy(gJobs[slot].dev, dev, sizeof(gJobs[slot].dev) - 1);
     gJobs[slot].dev[sizeof(gJobs[slot].dev) - 1] = 0;
-    gJobs[slot].kind = kind;
-    gJobs[slot].due = millis() + (kind == 0 ? CENTEN_SYNCTIME_DELAY_MS : CENTEN_CMD_DELAY_MS);
+    gJobs[slot].batchGeneration = batchGeneration;
+    gJobs[slot].due = millis() + (hasCommand ? CENTEN_CMD_DELAY_MS : CENTEN_SYNCTIME_DELAY_MS);
     gJobs[slot].used = true;
 }
 
@@ -960,13 +959,14 @@ static void service_replies(void) {
         return;
     }
     char out[80];
+    int batchLen;
     int slot = find_pending_slot(j->dev);
     if (slot >= 0) {
         snprintf(out, sizeof(out), "%d|%s|%s|%s", CENTEN_MSG_COM,
                  gPending[slot].dev, gPending[slot].cmd, gPending[slot].val);
         send_lora_now(out, slot);
-    } else if (gGpstmActive && now - gGpstmTick < gGpstmMin * 60000UL) {
-        snprintf(out, sizeof(out), "%d|%s|gps|0", CENTEN_MSG_COM, j->dev);
+    } else if ((batchLen = batch_reply(&gBatch, j->batchGeneration, now, j->dev,
+                                        CENTEN_LORA_TX_MAX, out, sizeof(out))) > 0) {
         send_lora_now(out);
     } else if (gTimeValid) {
         uint32_t ts = centen_now_sec();
@@ -1315,7 +1315,7 @@ static void handle_relay_cmd_frame(const char *frame, int16_t rssi, int8_t snr) 
         centen_debug_printf("[RELAY CMD] bad %s\r\n", frame);
         return;
     }
-    if (!cache_pending(seg[1], seg[2], seg[3], timeMin)) {
+    if (!strcmp(seg[2], "batch") || !cache_pending(seg[1], seg[2], seg[3], timeMin)) {
         centen_debug_printf("[RELAY CMD] reject %s\r\n", frame);
         return;
     }
@@ -1451,12 +1451,12 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     }
     if (type == CENTEN_MSG_GPS || type == CENTEN_MSG_TIME) {
         uint32_t now = millis();
-        uint8_t kind = find_pending(seg[1]) ? 1u :
-                       ((gGpstmActive && now - gGpstmTick < gGpstmMin * 60000UL) ? 2u : 0u);
-        if (kind || gTimeValid) {
-            schedule_reply(seg[1], kind);
+        uint16_t batch = batch_for_uplink(&gBatch, now, seg[1], CENTEN_LORA_TX_MAX);
+        bool hasCommand = find_pending(seg[1]) || batch;
+        if (hasCommand || gTimeValid) {
+            schedule_reply(seg[1], hasCommand, batch);
         } else {
-            /* No pending command, no gpstm window and no valid relay clock:
+            /* No pending or batch command and no valid relay clock:
              * the STM32 relay stays silent here too, but say why instead of
              * looking like the uplink was ignored. */
             static uint32_t lastWarn = 0;
@@ -1513,7 +1513,7 @@ static void send_time_sync_to_dtu(void) {
 
 static void send_readinfo(void) {
     char s[96];
-    snprintf(s, sizeof(s), "%d|%s|INFO|0T|%luHZ|%udbm|V1.6|%lu|",
+    snprintf(s, sizeof(s), "%d|%s|INFO|0T|%luHZ|%udbm|V1.8|%lu|",
              CENTEN_MSG_READINFO, gName, (unsigned long)(gFreqHz / 1000000UL),
              (unsigned int)gPower, (unsigned long)gSendCount);
     send_frame_to_dtu(s);
@@ -1616,28 +1616,10 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
         } else {
             centen_debug_printf("[CMD] badwin %s\r\n", v);
         }
-    } else if (strcmp(c, "gwin") == 0) {
-        if (parse_uint(v, 0, 120, &gGpstmMin)) {
-            if (!gGpstmMin) gGpstmMin = 30;
-            gGpstmActive = 1; gGpstmTick = millis();
-        }
-    } else if (strcmp(c, "extm") == 0) {
-        /* 在当前搜星时间基础上延长 N 分钟（v=0-10，单位分钟）。
-         * 仍在搜星窗口内：总时长 += N（截止时刻后移 N 分钟）。
-         * 已过期/未激活：从现在起重新计 N 分钟。 */
-        uint32_t add = 0;
-        if (parse_uint(v, 0, 10, &add)) {
-            uint32_t nowMs = millis();
-            if (gGpstmActive && (nowMs - gGpstmTick) < gGpstmMin * 60000UL) {
-                gGpstmMin += add;
-            } else {
-                gGpstmMin = add;
-                gGpstmTick = nowMs;
-                gGpstmActive = 1;
-            }
-            centen_debug_printf("[CMD] extm +%lu -> %lu min\r\n",
-                                (unsigned long)add, (unsigned long)gGpstmMin);
-        }
+    } else if (strcmp(c, "batch") == 0) {
+        if (batch_set(&gBatch, v, cmd->timeMin, millis()))
+            centen_debug_printf("[BATCH] %s %lu min\r\n", v, (unsigned long)cmd->timeMin);
+        else centen_debug_printf("[BATCH] rejected\r\n");
     } else if (strcmp(c, "rfsw") == 0) {
         uint32_t on = 0;
         if (parse_uint(v, 0, 1, &on)) {
@@ -1790,6 +1772,7 @@ static void process_command_frame(char *buf, bool from_ble) {
     if (strcmp(cmd.deviceId, gName) != 0 &&
         !(gBleAlias[0] && strcmp(cmd.deviceId, gBleAlias) == 0) &&
         strcmp(cmd.cmd, "bind") != 0) {
+        if (!strcmp(cmd.cmd, "batch")) return; /* relay-local only */
         bool cached = cache_pending(cmd.deviceId, cmd.cmd, cmd.value, cmd.timeMin);
         if (cached && from_ble) {
             schedule_relay_cmd_forward(cmd.deviceId, cmd.cmd, cmd.value, cmd.timeMin);
