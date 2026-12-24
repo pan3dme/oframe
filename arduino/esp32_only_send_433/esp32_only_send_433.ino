@@ -625,8 +625,6 @@ static void applyTxConfig(void) {
 static void loraInit(void) {
   if (loraInitialized) return;
 
-  Mcu.begin(HELTEC_BOARD, SLOW_CLK_TPYE);
-
   radioEvents.TxDone    = OnTxDone;
   radioEvents.TxTimeout = OnTxTimeout;
   radioEvents.RxDone    = OnRxDone;
@@ -1128,12 +1126,21 @@ static void gpsPowerOn(void) {
   pinMode(GPS_ANT_EN, OUTPUT);
   digitalWrite(VGNSS_CTRL, LOW);
   digitalWrite(GPS_ANT_EN, HIGH);
-  Serial2.setRxBufferSize(1536);
+  /* 与参考项目 OnlySendLora_v4 / pan3dme.setGpsEnable(true) 一致：
+   * 上电后立即 end 旧 UART2 并重新 begin，尽早捕获模块冷启动吐出的首帧 NMEA，
+   * 避免上电后先死等 1s 再开串口把冷启动初期字节全部丢掉。
+   * 上电稳定期改为「边等边读」：首字节到达即返回，最长等 GPS_PWR_ON_DELAY_MS，
+   * 既不阻塞读导致默认 RX 缓冲溢出，也不用 setRxBufferSize()（core 3.x 驱动残留时会失败）。 */
+  Serial2.end();
+  delay(5);
   Serial2.begin(9600, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
   gpsResetSession();
   gpsPowerState = 1;
   gpsLineLen = 0;
-  delay(GPS_PWR_ON_DELAY_MS);
+  uint32_t t0 = millis();
+  while ((millis() - t0) < GPS_PWR_ON_DELAY_MS && Serial2.available() == 0) {
+    delay(1);
+  }
 }
 
 static void gpsPowerOff(void) {
@@ -2379,6 +2386,9 @@ void setup(void) {
   Serial.begin(115200);
   delay(300);
   disableLoopWDT();
+  /* 与参考项目 OnlySendLora_v4 一致：Mcu.begin 在任何 GPS 上电/串口初始化之前完成，
+   * 避免 gpsPreSearch() 里的 gpsPowerOn() 先于板级初始化执行。 */
+  Mcu.begin(HELTEC_BOARD, SLOW_CLK_TPYE);
 
   loadNvsAll();
 
