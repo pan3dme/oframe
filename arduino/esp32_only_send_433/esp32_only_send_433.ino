@@ -77,6 +77,8 @@
 #define GPS_CONT_MAX_MIN        60
 #define GPS_CONT_WAKE_LEAD_MS   3000u
 #define GPS_PWR_ON_DELAY_MS     1000u
+#define GPS_ZERO_RETRY_MS       30000u  /* 上电后连续0字节多久判定模块没起来（给足冷启动时间） */
+#define GPS_ZERO_RETRY_MAX      1       /* 单轮最多断电重上电次数 */
 #define GPS_MIN_BATTERY_PCT     30u
 
 /* 调度 */
@@ -90,6 +92,7 @@
 #define MY_RTC_MAGIC            0xA5B6C7DAu
 
 /* 硬件引脚 */
+#define VEXT_CTRL    36   /* Vext 板载外设总电源（低电平开），与参考项目 initOLED() 一致 */
 #define VGNSS_CTRL   34
 #define GPS_ANT_EN   42
 #if defined(WIFI_LORA_32_V4)
@@ -1402,6 +1405,8 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
   uint32_t emptyLimit = gpsEmptyLimitMs();
   uint32_t lastStatus = 0;
   uint32_t elapsed;
+  uint32_t zeroSince = startTick;
+  uint8_t  zeroRetries = 0;
 
   Serial.printf("[GPS] 搜星 最短%lus 最长%lus..\r\n",
                 (unsigned long)(minMs / 1000), (unsigned long)(timeoutMs / 1000));
@@ -1410,6 +1415,26 @@ static uint8_t gpsWaitForFix(uint32_t minMs, uint32_t timeoutMs) {
 
   while (1) {
     gpsTask();
+
+    /* 0 字节兜底：反复断电冷启动会让个别轮次 GPS 模块没起来，串口全程0字节。
+     * 若连续 GPS_ZERO_RETRY_MS 仍一个字节都未收到，断电重新上电把模块拉回来，
+     * 最多重试 GPS_ZERO_RETRY_MAX 次；gpsRxCount 保留累计值用于失败帧上报。
+     * 一旦收到任何字节就重置计时，不再干预正常搜星。 */
+    if (gpsRxCount == 0) {
+      if ((millis() - zeroSince) >= GPS_ZERO_RETRY_MS &&
+          zeroRetries < GPS_ZERO_RETRY_MAX) {
+        zeroRetries++;
+        Serial.printf("[GPS] 串口0字节，断电重上电(%u/%u)\r\n",
+                      (unsigned)zeroRetries, (unsigned)GPS_ZERO_RETRY_MAX);
+        gpsPowerOff();
+        gpsPowerOn();
+        zeroSince = millis();
+        continue;
+      }
+    } else {
+      zeroSince = millis();
+    }
+
     elapsed = millis() - startTick;
 
     if (gpsPrintEn && ((elapsed - lastStatus) >= 1000)) {
@@ -2389,6 +2414,10 @@ void setup(void) {
   /* 与参考项目 OnlySendLora_v4 一致：Mcu.begin 在任何 GPS 上电/串口初始化之前完成，
    * 避免 gpsPreSearch() 里的 gpsPowerOn() 先于板级初始化执行。 */
   Mcu.begin(HELTEC_BOARD, SLOW_CLK_TPYE);
+  /* 与参考项目 initOLED()/VextON() 一致：永久打开 Vext(36) 外设总电源。
+   * 消除外接到 GNSS 的供电/电平转换临界状态，避免概率性 0 字节（0B）。 */
+  pinMode(VEXT_CTRL, OUTPUT);
+  digitalWrite(VEXT_CTRL, LOW);
 
   loadNvsAll();
 
