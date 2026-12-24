@@ -461,8 +461,6 @@ Page({
           }
           // 也取直接的属性
           if (record.lorastr) attr.lorastr = record.lorastr
-          // 更新 deviceInfo 中的配置信息
-          that._applyConfigFromLorastr(attr.lorastr || '')
           // 将该设备的最新配置合并进 deviceConfigAll 缓存表，
           // 使首页/地图页/设备列表等依赖 getDeviceConfigAll 的页面立即读到最新值
           try {
@@ -470,9 +468,15 @@ Page({
           } catch (e) {
             console.error('[device-detail] 写入设备配置缓存失败:', e)
           }
+          // 更新 deviceInfo 中的配置信息：网络配置与蓝牙 6 号配置按时间取最新
+          const effectiveCfg = dataCache.getEffectiveDeviceConfig(deviceId, null)
+          that._applyConfigFromLorastr((effectiveCfg && effectiveCfg.lorastr) || attr.lorastr || '')
         } else {
-          // 无配置数据，清空显示
-          if (that.data.deviceInfo) {
+          // 网络无配置：若蓝牙 6 号有更新的真配置则兜底显示，否则清空
+          const bleCfg = dataCache.getCachedDeviceConfig(deviceId)
+          if (bleCfg && bleCfg._fromBle && bleCfg.lorastr) {
+            that._applyConfigFromLorastr(bleCfg.lorastr)
+          } else if (that.data.deviceInfo) {
             const updated = Object.assign({}, that.data.deviceInfo, { reportInterval: '-', mainPeriod: 0, powerOnTime: '-', gpsReportTime: '-', inPowerOn: true })
             that.setData({ deviceInfo: updated, deviceConfig: Object.assign({}, that.data.deviceConfig, { lorastr: '' }) })
           }

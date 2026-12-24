@@ -314,7 +314,7 @@ Page({
       }
 
       // 配置：上报间隔（分钟）来自配置表 lorastr 第3段第1项；配置表无此设备 → 不猜测，按未配置处理
-      const cfg = (configMapData && configMapData[item.deviceId]) || null
+      const cfg = dataCache.getEffectiveDeviceConfig(item.deviceId, (configMapData && configMapData[item.deviceId]) || null)
       const isDormant = !!(cfg && cfg.isDormant)
       const reportIntervalMin = (cfg && cfg.reportInterval && cfg.reportInterval > 0) ? cfg.reportInterval : 0
       // 主周期（分钟）：配置第3段第4个参数 1-10 = 10-100分钟；不在工作时段时设备按主周期上报

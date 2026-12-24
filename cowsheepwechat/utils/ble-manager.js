@@ -959,6 +959,30 @@ function getLoraRxBatteryByDevice() {
   return map
 }
 
+// 每台设备最新一条 [LORA RX] 6 号配置记录（6|deviceId|configStr|...）
+// 返回 { deviceId: { deviceId, lorastr, ts(毫秒), rawTime } }；只取第3段含逗号的真配置帧
+function getLoraRxLatestConfigByDevice() {
+  try { if (!state.loraRxList.length) loadLoraRxCache() } catch (e) { /* ignore */ }
+  const map = {}
+  const list = state.loraRxList || []
+  for (let i = 0; i < list.length; i++) {
+    const rec = _parseLoraRxLine(list[i])
+    if (!rec || rec.type !== '6') continue
+    const parts = String(rec.lorastr || '').split('|')
+    if (!(parts.length >= 3 && String(parts[2] || '').indexOf(',') >= 0)) continue
+    const prev = map[rec.deviceId]
+    if (!prev || rec.ts > prev.ts) {
+      map[rec.deviceId] = {
+        deviceId: rec.deviceId,
+        lorastr: rec.lorastr,
+        ts: rec.ts,
+        rawTime: rec.rawTime
+      }
+    }
+  }
+  return map
+}
+
 // 清空 [LORA RX] 专用缓存（不影响接收列表 receivedList）
 function clearLoraRx() {
   state.loraRxList = []
@@ -1120,6 +1144,7 @@ module.exports = {
   getLoraRxLatestByDevice,
   getLoraRxLatestValidGps,
   getLoraRxBatteryByDevice,
+  getLoraRxLatestConfigByDevice,
   getLoraRxEffectiveTs,
   getLoraRxEffectiveRawTime,
   clearLoraRx,

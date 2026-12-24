@@ -415,6 +415,13 @@ function getCachedDeviceSyncRecord(deviceId) {
  * @param {boolean} forceRefresh - 是否强制刷新
  */
 function getDeviceConfigAll(callback, forceRefresh) {
+  // 统一出口：网络配置表与蓝牙 6 号配置按时间取最新，所有调用方直接拿到合并后的 configMap
+  const deliver = (data) => {
+    if (typeof callback !== 'function') return
+    const baseMap = (data && data.configMap) ? data.configMap : {}
+    const configMap = _mergeBleLatestConfigs(baseMap)
+    callback(Object.assign({}, data || {}, { configMap }))
+  }
   _loadWithDedup('deviceConfig', 'deviceConfigCache', (done) => {
     wx.request({
       url: API_DEVICE_URL(),
@@ -439,7 +446,7 @@ function getDeviceConfigAll(callback, forceRefresh) {
         done(gd().deviceConfigCache || { configMap: {} })
       }
     })
-  }, callback, forceRefresh)
+  }, deliver, forceRefresh)
 }
 
 // 解析设备配置 lorastr 第3段(按|分)再按,分：上报周期,开机时间,GPS工作时间[,主周期]
@@ -494,6 +501,65 @@ function _parseDeviceConfigFull(configLorastr) {
   const endMinutes = win.end === 23 ? 23 * 60 + 59 : win.end * 60
   result.isDormant = currentMinutes < startMinutes || currentMinutes >= endMinutes
   return result
+}
+
+// 构造统一配置项（网络 device_config 与蓝牙 6 号配置共用同一结构）
+function _buildDeviceConfigEntry(lorastr, ts, fromBle) {
+  const cfgLorastr = lorastr || ''
+  const parts = String(cfgLorastr).split(/[｜|]/)
+  const cfgFormat = parts.length >= 3 && String(parts[2] || '').indexOf(',') >= 0
+  const parsed = _parseDeviceConfigFull(cfgLorastr)
+  return Object.assign({
+    lorastr: cfgLorastr,
+    _cfgFormat: cfgFormat,
+    _ts: ts || 0,
+    _fromBle: !!fromBle
+  }, parsed)
+}
+
+// 取蓝牙 [LORA RX] 缓存里每台设备最新的 6 号配置（惰性 require 避免循环依赖）
+function _getBleLatestConfigMap() {
+  try {
+    const bleManager = require('../utils/ble-manager.js')
+    if (bleManager && typeof bleManager.getLoraRxLatestConfigByDevice === 'function') {
+      return bleManager.getLoraRxLatestConfigByDevice() || {}
+    }
+  } catch (e) { /* ignore */ }
+  return {}
+}
+
+// 网络配置 vs 蓝牙 6 号配置：时间更新的胜出；蓝牙必须是真配置格式（第3段含逗号）
+function _pickLatestDeviceConfig(netCfg, bleCfg) {
+  if (!bleCfg || !bleCfg.lorastr) return netCfg || null
+  const bleEntry = _buildDeviceConfigEntry(bleCfg.lorastr, bleCfg.ts, true)
+  if (!bleEntry._cfgFormat) return netCfg || null
+  const netTs = (netCfg && netCfg._ts) ? netCfg._ts : 0
+  if (bleEntry._ts && (!netCfg || bleEntry._ts > netTs)) return bleEntry
+  return netCfg || null
+}
+
+// 把蓝牙最新 6 号配置合并进 configMap（按时间取最新）
+function _mergeBleLatestConfigs(configMap) {
+  const base = (configMap && typeof configMap === 'object') ? configMap : {}
+  const out = Object.assign({}, base)
+  const bleMap = _getBleLatestConfigMap()
+  Object.keys(bleMap).forEach(deviceId => {
+    const eff = _pickLatestDeviceConfig(base[deviceId] || null, bleMap[deviceId])
+    if (eff) out[deviceId] = eff
+  })
+  return out
+}
+
+// 单台设备最终生效配置：传入网络配置时也与蓝牙 6 号配置比较，时间新的胜出
+function getEffectiveDeviceConfig(deviceId, netConfig) {
+  if (!deviceId) return netConfig || null
+  let net = netConfig || null
+  if (!net) {
+    const cache = gd().deviceConfigCache
+    net = (cache && cache.configMap && cache.configMap[deviceId]) ? cache.configMap[deviceId] : null
+  }
+  const bleMap = _getBleLatestConfigMap()
+  return _pickLatestDeviceConfig(net, bleMap[deviceId] || null)
 }
 
 // 解析设备配置记录，返回 deviceId → { lorastr, reportInterval, mainPeriodMin, isDormant, powerOnTime, powerWin, gpsWin }
@@ -552,10 +618,8 @@ function refreshDeviceConfigAll(callback) {
  */
 function getCachedDeviceConfig(deviceId) {
   const cache = gd().deviceConfigCache
-  if (cache && cache.configMap && deviceId && cache.configMap[deviceId]) {
-    return cache.configMap[deviceId]
-  }
-  return null
+  const net = (cache && cache.configMap && deviceId) ? cache.configMap[deviceId] : null
+  return getEffectiveDeviceConfig(deviceId, net)
 }
 
 /**
@@ -1388,6 +1452,7 @@ module.exports = {
   getDeviceConfigAll,
   refreshDeviceConfigAll,
   getCachedDeviceConfig,
+  getEffectiveDeviceConfig,
   setDeviceConfigById,
   parseDeviceConfigLorastr,
   calcUpgpsValue,
