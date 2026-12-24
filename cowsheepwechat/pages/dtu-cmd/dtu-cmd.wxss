@@ -576,3 +576,5 @@ page {
   margin-top: 18rpx;
 }
 .batch-time::after, .batch-stop::after { border: 0; }
+
+.ble-scope { margin: 18rpx 0 0; }

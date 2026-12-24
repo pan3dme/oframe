@@ -1,4 +1,5 @@
 #include "centen_support.h"
+#include "centen_forward.h"
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -384,7 +385,7 @@ int centen_parse_relay_command(const char *frame, CentenCommand *command)
     if (n >= sizeof(command->value)) return 0;
     memcpy(command->value, p3 + 1, n);
     command->value[n] = 0;
-    if (!centen_parse_uint(p4 + 1, 0, 120, &timeMin)) return 0;
+    if (strlen(frame) > FWD_TEXT_MAX || !fwd_minutes(p4 + 1, &timeMin)) return 0;
     command->timeMin = timeMin;
     return frame_field_valid(command->deviceId, 1) &&
            frame_field_valid(command->cmd, 1) &&

@@ -43,7 +43,7 @@ static void apply_config(uint8_t power) {
     Radio.SetRxConfig(MODEM_LORA, CENTEN_BW_125_INDEX, LORA_SF11, LORA_CR_4_8,
                       0, 8, 0, 0, 0, false, 0, 0, false, false);
     Radio.SetTxConfig(MODEM_LORA, power, 0, CENTEN_BW_125_INDEX, LORA_SF11, LORA_CR_4_8,
-                      8, false, false, 0, 0, false, 1000);
+                      8, false, false, 0, 0, false, 2500);
 }
 
 void centen_radio_init(void) {

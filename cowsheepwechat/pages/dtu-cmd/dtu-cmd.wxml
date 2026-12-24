@@ -11,15 +11,20 @@
     <view wx:if="{{batchMode}}" class="batch-note">仅在收到类型 1 或 2 上报后下发。单机指令优先，有效期内可重复下发。</view>
   </view>
 
-  <!-- 中继转发设备选择（已连接蓝牙时固定为蓝牙设备，不可选） -->
+  <!-- 蓝牙入口固定，单跳转发范围独立于 DTU 选择。 -->
   <view class="section-card">
     <view class="section-title">🔄 中继转发设备</view>
     <block wx:if="{{bleConnected}}">
       <view class="cmd-picker relay-picker relay-locked">
         <text class="relay-locked-name">📡 {{bleDeviceName}}</text>
-        <text class="relay-locked-tag">固定</text>
+        <text class="relay-locked-tag">蓝牙入口</text>
       </view>
-      <view class="relay-hint">已连接蓝牙，指令将通过「{{bleDeviceName}}」蓝牙转发</view>
+      <view class="batch-window ble-scope">
+        <button class="batch-time {{!bleForward ? 'is-selected' : ''}}" data-fwd="0" bindtap="onBleScope">仅当前中继</button>
+        <button class="batch-time {{bleForward ? 'is-selected' : ''}}" data-fwd="1" bindtap="onBleScope">全量中继</button>
+      </view>
+      <view wx:if="{{bleForward}}" class="batch-note">当前中继保存并向同频中继单跳广播。仅覆盖能直接接收的中继，不逐台确认。{{batchMode ? '批量下发和停止均使用此范围。' : ''}}</view>
+      <view wx:else class="relay-hint">只由当前蓝牙中继处理。请使用支持范围选择的新版中继固件。</view>
     </block>
     <block wx:else>
       <picker mode="selector" range="{{relayDisplayList}}" value="{{relayIndex}}" bindchange="onRelayChange">
@@ -77,8 +82,8 @@
 
   <!-- 发送按钮 -->
   <view class="send-section">
-    <button class="send-btn" bindtap="onSend">{{batchMode ? '发送批量指令' : '发送指令'}}</button>
-    <button wx:if="{{batchMode}}" class="batch-stop" bindtap="onStopBatch">停止所选中继的批量下发</button>
+    <button class="send-btn" bindtap="onSend">{{batchMode ? '发送批量指令' : '发送指令'}}{{bleConnected && bleForward ? ' · 全量中继' : ''}}</button>
+    <button wx:if="{{batchMode}}" class="batch-stop" bindtap="onStopBatch">停止{{bleConnected ? (bleForward ? '全量中继' : '当前中继') : '所选中继'}}的批量下发</button>
   </view>
 
   <!-- 获取信息选择弹层（13项，wx.showActionSheet 上限6项故自定义） -->

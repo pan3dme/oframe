@@ -55,6 +55,7 @@ Page({
   data: {
     // 蓝牙状态（已连接时页面切换为"设备蓝牙指令"模式）
     bleConnected: false,
+    bleForward: false, // 连接或换中继后默认仅本机，独立于 DTU 的选择。
     bleDeviceName: '',
     navTitle: '设备DTU指令',
     // 只有用户明确选择的批量选项才有 isBatch 标记，空列表和无效 ID 均不能触发。
@@ -197,11 +198,20 @@ Page({
   // 蓝牙状态变化：更新标题、中继固定显示
   _onBleUpdate() {
     const s = bleManager.getState()
+    const id = s.writeDeviceInfo && s.writeDeviceInfo.deviceId
+    const changed = !s.connected || this._bleId !== id || this.data.bleDeviceName !== s.connectedDeviceName
+    this._bleId = id
     this.setData({
+      bleForward: changed ? false : this.data.bleForward,
       bleConnected: s.connected,
       bleDeviceName: s.connectedDeviceName,
       navTitle: s.connected ? '设备蓝牙指令' : '设备DTU指令'
     })
+  },
+
+  onBleScope(e) {
+    if (!this.data.bleConnected) return
+    this.setData({ bleForward: String(e.currentTarget.dataset.fwd) === '1' })
   },
 
   // ========== 设备选择 ==========
@@ -699,7 +709,7 @@ Page({
         wx.showToast({ title: '请重新连接蓝牙中继', icon: 'none' })
         return null
       }
-      return { ble: true, name: state.connectedDeviceName, id: state.writeDeviceInfo.deviceId }
+      return { ble: true, name: state.connectedDeviceName, id: state.writeDeviceInfo.deviceId, forward: this.data.bleForward }
     }
     const selected = this.data.relayDeviceList[this.data.relayIndex]
     const relays = selected === 'ALL' ? this.data.relayDeviceList.slice(1) : [selected]
@@ -714,11 +724,11 @@ Page({
     if (route.ble) {
       const state = bleManager.getState()
       if (!state.connected || !state.writeDeviceInfo || state.connectedDeviceName !== route.name ||
-          state.writeDeviceInfo.deviceId !== route.id) {
+          state.writeDeviceInfo.deviceId !== route.id || route.forward !== this.data.bleForward) {
         wx.showToast({ title: '蓝牙连接已变化，请重新确认', icon: 'none' })
         return
       }
-      this._sendViaBle(batch ? route.name : targetDeviceId, cmdText)
+      this._sendViaBle(batch ? route.name : targetDeviceId, cmdText, route.forward, batch)
     } else {
       this._sendToRelays(route.relays, targetDeviceId, cmdText, batch)
     }
@@ -737,7 +747,9 @@ Page({
       wx.showToast({ title: '无法识别蓝牙中继名称', icon: 'none' })
       return
     }
-    const scope = route.ble ? '蓝牙中继 ' + route.name :
+    const scope = route.ble ? (route.forward
+      ? '蓝牙中继 ' + route.name + ' 及能直接收到广播的同频中继'
+      : '当前蓝牙中继 ' + route.name) :
       (route.relays.length === 1 ? '中继 ' + route.relays[0].deviceId : '全部 ' + route.relays.length + ' 台中继')
     let batch = { cmd: 'batch', value: 'off', time: 0 }
     let risk = ''
@@ -780,16 +792,42 @@ Page({
   },
 
   // 蓝牙模式发送：目标设备ID注入消息，通过蓝牙特征值发给已连接的蓝牙网关
-  _sendViaBle(targetDeviceId, cmdText) {
-    // 尝试解析为 JSON，并注入目标设备 ID
+  _sendViaBle(targetDeviceId, cmdText, forward, batch) {
     let msgObj
-    try {
-      msgObj = JSON.parse(cmdText)
-    } catch (e) {
-      // 非 JSON，作为纯文本发送
-      msgObj = { text: cmdText }
+    try { msgObj = JSON.parse(cmdText) } catch (e) { msgObj = null }
+    if (!msgObj || typeof msgObj.cmd !== 'string' || !/^[A-Za-z0-9_-]+$/.test(msgObj.cmd) ||
+        !/^[A-Za-z0-9_-]+$/.test(targetDeviceId) ||
+        (msgObj.value !== undefined && !['number', 'string'].includes(typeof msgObj.value))) {
+      wx.showToast({ title: '请输入有效的定位器 JSON 指令', icon: 'none' })
+      return
     }
-    msgObj.deviceId = targetDeviceId
+    // 仅以界面选择的设备及范围为准。不把 fwd 或外层封装带到 DTU。
+    const { cmd } = msgObj
+    const value = msgObj.value === undefined ? '' : String(msgObj.value)
+    const minutes = Number(msgObj.time)
+    if (!/^[ -~]*$/.test(value) || value.includes('|') ||
+        !Number.isInteger(minutes) || minutes < 0 || minutes > 120 ||
+        !/^\d+$/.test(String(msgObj.time))) {
+      wx.showToast({ title: '请检查参数或有效时间', icon: 'none' })
+      return
+    }
+    if (!batch) {
+      // One NUL and two CRC bytes leave 33 ASCII bytes. Minutes 0–60
+      // can use a single-character code when the normal suffix cannot fit.
+      const down = '9|' + targetDeviceId + '|' + cmd + '|' + value
+      const suffix = minutes <= 60 ? 1 : String(minutes).length
+      const airSize = down.length + 3 + (forward ? 1 + suffix : 0)
+      if (airSize > 36 || cmd.length >= 24 || value.length >= 32) {
+        wx.showModal({
+          title: '指令过长',
+          content: (airSize > 36 ? '最短空口长度为 ' + airSize + ' 字节，上限 36 字节。' : '指令名或参数超出中继缓存长度。') +
+            (forward && down.length <= 33 && cmd.length < 24 ? '可改选“仅当前中继”。' : '请缩短指令。'),
+          showCancel: false
+        })
+        return
+      }
+    }
+    msgObj = { cmd, value: msgObj.value, time: minutes, deviceId: targetDeviceId, fwd: forward ? 1 : 0 }
     const finalMsg = JSON.stringify(msgObj)
 
     this.addLog('info', '蓝牙发送 → ' + targetDeviceId + ': ' + finalMsg)
@@ -803,8 +841,8 @@ Page({
 
     const that = this
     bleManager.send(finalMsg, () => {
-      that.addLog('success', '蓝牙发送成功 → ' + targetDeviceId)
-      wx.showToast({ title: '指令已发送 → ' + targetDeviceId, icon: 'success' })
+      that.addLog('success', '蓝牙已写入 → ' + targetDeviceId + (forward ? '，已请求单跳广播，未逐台确认' : '，仅当前中继'))
+      wx.showToast({ title: '已写入蓝牙中继', icon: 'success' })
     }, (err) => {
       console.error('[DTU指令] 蓝牙发送失败:', err)
       that.addLog('error', '蓝牙发送失败: ' + (err.errMsg || '写入失败'))

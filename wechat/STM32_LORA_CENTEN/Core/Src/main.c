@@ -14,7 +14,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "centen_batch.h"
+#include "centen_forward.h"
 #include "centen_info.h"
 #include "centen_support.h"
 #include "centen_uart.h"
@@ -80,7 +80,7 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER "V1.11"                // 演示版本�?
+#define DEMO_VER "V1.12"                // 演示版本�?
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节�?
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
@@ -178,6 +178,7 @@ typedef struct {
   uint32_t due;
 } LoraJob;
 static CentenBatch gBatch;
+static FwdHistory relayHistory;
 static LoraJob loraJobs[LORA_JOB_COUNT];
 extern int centen_radio_spi_failed(void);
 extern void centen_radio_spi_clear(void);
@@ -628,6 +629,15 @@ static void OnSlave(void) {
     }
     msgType = local_buf[0] - '0';
     if (msgType == CENTEN_MSG_RELAY_CMD) {
+      /* No type 7 frame is queued as DTU data, acknowledged or relayed again. */
+      if (RxDoneParams.Size > CENTEN_LORA_TX_MAX || local_size > FWD_TEXT_MAX) { radioRxRejected++; return; }
+      int batchResult = fwd_receive_batch(&gBatch, &relayHistory, report, HAL_GetTick());
+      if (batchResult) {
+        if (batchResult < 0) radioRxRejected++;
+        else loraLastRxTick = HAL_GetTick();
+        printf("[FWD RX] batch=%d\r\n", batchResult);
+        return;
+      }
       CentenCommand relayCmd;
       loraLastRxTick = HAL_GetTick();
       if (centen_parse_relay_command((const char *)local_buf, &relayCmd) && strcmp(relayCmd.cmd, "batch")) {
@@ -1945,6 +1955,7 @@ static void cleanupExpiredPendingCmds(void) {
   if (now - lastCleanTick < 30000)
     return;
   batch_active(&gBatch, now);
+  fwd_cleanup(&relayHistory, now);
   lastCleanTick = now;
 
   for (int i = 0; i < PENDING_CMD_MAX_SLOTS; i++) {
