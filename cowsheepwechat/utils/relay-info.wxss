@@ -1,0 +1,12 @@
+.ri-scroll { height: 60vh; }
+.ri-choice { flex: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8rpx 16rpx; }
+.ri-index { width: 50rpx; color: #70849a; font-size: 24rpx; }
+.ri-desc, .ri-stamp { font-size: 22rpx; color: #627287; }
+.ri-row { padding: 16rpx 0; border-top: 1rpx solid #edf1f5; }
+.ri-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6rpx; }
+.ri-name { font-size: 24rpx; color: #526581; }
+.ri-detail { display: block; font-size: 28rpx; line-height: 1.5; color: #172f4a; word-break: break-all; }
+.ri-tools { display: flex; align-items: center; gap: 18rpx; }
+.ri-tools .section-title { flex: 1; margin: 0; }
+.ri-refresh { font-size: 26rpx; color: #1267b6; padding: 10rpx 0 10rpx 12rpx; }
+.ri-note { font-size: 23rpx; line-height: 1.55; color: #607286; margin: 12rpx 0; }

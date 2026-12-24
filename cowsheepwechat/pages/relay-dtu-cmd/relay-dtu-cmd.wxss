@@ -1,3 +1,4 @@
+@import "../../utils/relay-info.wxss";
 /**relay-dtu-cmd.wxss**/
 page {
   height: 100vh;
@@ -476,9 +477,6 @@ page {
   font-size: 32rpx;
   color: #999;
   padding: 0 8rpx;
-}
-.sheet-list {
-  overflow-y: auto;
 }
 .sheet-item {
   display: flex;

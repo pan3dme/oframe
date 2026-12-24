@@ -4,6 +4,7 @@
 const bleManager = require('../../utils/ble-manager.js')
 const dataCache = require('../../config/data-cache')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
+const relayInfo = require('../../utils/relay-info.js')
 
 Page({
   data: {
@@ -35,16 +36,10 @@ Page({
     // 中继名选择弹层（getallinfo 发现多个中继时由中继经蓝牙发来列表）
     relaySheetShow: false,
     relayNames: [],
-    // 获取信息弹层选择（与中继固件统一：readinfo 只返回 INFO/ICCID/IMSI 三帧，且不解析 value）
     readInfoSheetShow: false,
     readinfoIndex: 0,
-    readinfoLabels: [
-      '0 全部信息(INFO+ICCID+IMSI)',
-      '1 设备概况 INFO',
-      '2 SIM卡号 ICCID',
-      '3 用户识别码 IMSI'
-    ],
-    readinfoValues: ['0', '1', '2', '3']
+    readinfoOptions: relayInfo.options,
+    readinfoValues: relayInfo.options.map(o => o.value),
   },
 
   _scanTimer: null,       // 扫描超时定时器
@@ -300,6 +295,14 @@ Page({
     // 再回退 lorainfo 第2段。括号内为云端设备表的 rename 别名。
     const connDevice = this._connDeviceName || this.data.connectedDeviceName || ''
     const showDevice = bleDev || upDateDevice || connDevice || deviceId || '-'
+    // 只解读中继自己的类型 8，避免与同名定位器字段混淆。
+    const own = upDateDevice ? upDateDevice === deviceId : connDevice === deviceId || connDevice.replace(/-(433|915)$/, '') === deviceId
+    const reply = typeId === '8' && !rxPrefix && own ? relayInfo.parseFrame(lorainfo) : null
+    if (reply) {
+      typeLabel = '信息'
+      typeCls = 'rt-set'
+      rssi = snr = ''
+    }
     const alias = (this._deviceRenameMap && this._deviceRenameMap[showDevice]) || ''
 
     return {
@@ -313,7 +316,7 @@ Page({
       deviceColor: this._deviceColor(showDevice),
       // 管道消息显示 lorainfo；非管道消息（日志/JSON/纯文本）显示完整原文
       // 开启"显示转换"时，对时/设置记录里的时间戳转明文（与设备记录页一致）
-      loraValue: isPipeType ? this._buildDisplayLoraValue((lorainfo || text), typeId) : text,
+      loraValue: reply && this.data.showConverted ? reply.label + ' · ' + reply.detail : isPipeType ? this._buildDisplayLoraValue((lorainfo || text), typeId) : text,
       // LORA 数值颜色：与云端记录 / 设备记录一致，统一蓝色
       valueColor: '#1565c0',
       rssi,
@@ -655,7 +658,8 @@ Page({
     this.setData({ showCmdModal: false })
   },
 
-  // 快捷填充：获取信息 — 弹出选择列表（与中继固件统一：INFO/ICCID/IMSI）
+  // 按编号查询中继，0 为全部。
+  noop() {},
   onQuickReadInfo() {
     this.setData({ readInfoSheetShow: true })
   },
@@ -664,7 +668,8 @@ Page({
   },
   // 选中获取信息项：填入 readinfo 指令并关闭弹层
   onSelectReadInfo(e) {
-    const idx = Number(e.currentTarget.dataset.index) || 0
+    const idx = Number(e.currentTarget.dataset.index)
+    if (!relayInfo.options[idx]) return
     this.setData({
       readInfoSheetShow: false,
       readinfoIndex: idx,
@@ -775,7 +780,13 @@ Page({
     bleManager.send(sendText, () => {
       wx.showToast({ title: '指令已发送 → ' + deviceId, icon: 'success' })
       console.log('BLE指令已发送:', sendText)
-      this.setData({ showCmdModal: false })
+      // 本机的命令回复不属于 LoRa 收包，切回全部消息以免被默认筛选隐藏。
+      let isInfo = false
+      try { isInfo = JSON.parse(sendText).cmd === 'info' } catch (e) { /* 原始文本 */ }
+      if (isInfo) {
+        this._seenKeys = null
+        this.setData({ showCmdModal: false, loraRxOnly: false, displayMode: 'list' }, () => this._syncFromManager())
+      } else this.setData({ showCmdModal: false })
     }, (err) => {
       console.error('BLE指令发送失败:', err)
       wx.showToast({ title: '发送失败', icon: 'error' })

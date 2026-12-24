@@ -5,6 +5,7 @@ const API_URL = getApp().globalData.api_device_Url
 const dataCache = require('../../config/data-cache.js')
 const batterySwap = require('../../config/battery-swap.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
+const relayInfo = require('../../utils/relay-info.js')
 const { compressImage } = require('../../utils/image-compress.js')
 const { uploadToOSS } = require('../../utils/oss-upload.js')
 
@@ -251,6 +252,7 @@ Page({
   loadDeviceInfo(deviceId, force, done) {
     // 切换设备时清空上次查询的面板，避免显示别的设备的数据
     if (this.data.visionInfo && this.data.visionInfo.deviceId !== deviceId) {
+      this._relayReq = (this._relayReq || 0) + 1
       this.setData({ visionInfo: null })
     }
     // 先用已缓存的版本号即时显示（无缓存则等预取/记录返回后更新）
@@ -1173,8 +1175,26 @@ Page({
     wx.switchTab({ url: '/pages/device/device' })
   },
 
-  // ========== 获取设备配置（getvisoininfo）==========
-  // 点击⚙️实时查询一条含dbm的type=8记录，解析后显示在卡片下方；不缓存、不预取
+  // 中继信息按回执项合并，定位器继续使用原有展示。
+  _getRelayInfo(deviceId) {
+    const req = this._relayReq = (this._relayReq || 0) + 1
+    this.setData({ visionInfo: { relay: true, deviceId, rows: [], note: '正在查询云端回执…' } })
+    relayInfo.load(deviceId, result => {
+      const current = this.data.deviceInfo || {}
+      if (req !== this._relayReq || deviceId !== (current.deviceId || current.deviceid || this.data.selectedDeviceId) ||
+          (this.data.selectedDeviceId && this.data.selectedDeviceId !== deviceId)) return
+      const rows = result ? result.rows : []
+      if (result && result.raw.length) {
+        dataCache.cacheType8FromRecords(result.raw)
+        this._refreshType8Info(deviceId)
+      }
+      const note = !result ? '无法读取云端记录，请重试' : rows.length
+        ? '各项按最近一次回执显示，状态以标注时间为准。'
+        : '暂无中继回执，请在中继 DTU 指令页发送“获取信息”。'
+      this.setData({ visionInfo: { relay: true, deviceId, rows, note } })
+    })
+  },
+
   onGetVisionInfo() {
     const info = this.data.deviceInfo
     const deviceId = (info && (info.deviceId || info.deviceid)) || this.data.selectedDeviceId || ''
@@ -1182,6 +1202,7 @@ Page({
       wx.showToast({ title: '未选中设备', icon: 'none' })
       return
     }
+    if (info && info.ProductKey && info.ProductKey !== '-') return this._getRelayInfo(deviceId)
     console.log('[getallinfo] 请求 deviceId=' + deviceId)
     wx.showLoading({ title: '获取中' })
     wx.request({
@@ -1194,8 +1215,8 @@ Page({
       },
       timeout: 10000,
       success: (res) => {
-        console.log('[getallinfo] statusCode=' + res.statusCode + ' 返回:', res.data)
-        console.log('[getallinfo] 返回JSON:', JSON.stringify(res.data))
+        const current = this.data.deviceInfo || {}
+        if (deviceId !== (current.deviceId || current.deviceid || this.data.selectedDeviceId)) return
         if (res.data && res.data.errorMessage) {
           wx.showToast({ title: '服务器异常', icon: 'none' })
           return
@@ -1309,6 +1330,7 @@ Page({
 
   // 关闭设备信息面板
   onCloseVisionInfo() {
+    this._relayReq = (this._relayReq || 0) + 1
     this.setData({ visionInfo: null })
   },
 

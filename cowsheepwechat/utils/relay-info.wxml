@@ -1,0 +1,32 @@
+<template name="relayRows">
+  <view class="ri-list">
+    <view class="ri-row" wx:for="{{rows}}" wx:key="key">
+      <view class="ri-top">
+        <text class="ri-name">{{item.label}}</text>
+        <text class="ri-stamp">{{item.when || '时间未知'}}</text>
+      </view>
+      <text class="ri-detail" selectable="true">{{item.detail}}</text>
+    </view>
+  </view>
+</template>
+<template name="relayMenu">
+  <view class="sheet-mask" bindtap="onCloseReadInfoSheet">
+    <view class="sheet-panel" catchtap="noop">
+      <view class="sheet-header">
+        <text class="sheet-title">获取中继信息</text>
+        <text class="sheet-close" bindtap="onCloseReadInfoSheet">✕</text>
+      </view>
+      <scroll-view scroll-y class="ri-scroll">
+        <view class="sheet-item {{selected === index ? 'sheet-item-active' : ''}}"
+            wx:for="{{options}}" wx:key="key" data-index="{{index}}" bindtap="onSelectReadInfo">
+          <text class="ri-index">{{item.value}}</text>
+          <view class="ri-choice">
+            <text class="sheet-item-text">{{item.label}}</text>
+            <text class="ri-desc">{{item.hint}}</text>
+          </view>
+          <text class="sheet-item-check" wx:if="{{selected === index}}">✓</text>
+        </view>
+      </scroll-view>
+    </view>
+  </view>
+</template>

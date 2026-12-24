@@ -1,3 +1,4 @@
+<import src="../../utils/relay-info.wxml" />
 <!--relay-dtu-cmd.wxml-->
 <navigation-bar title="中继DTU指令" back="{{true}}" color="black" background="#FFF"></navigation-bar>
 <scroll-view class="scrollarea" scroll-y type="list">
@@ -16,6 +17,8 @@
     <!-- 配置下发弹框打开期间禁用：iOS 上弹框内点 picker 会穿透聚焦到这里弹键盘 -->
     <textarea class="cmd-input" value="{{cmdText}}" placeholder="输入指令JSON或文本..." bindinput="onCmdInput" auto-height maxlength="-1" disabled="{{showConfigModal}}" />
 
+    <view wx:if="{{quickSelected === 21}}" class="ri-note">将查询{{readinfoOptions[readinfoIndex].label}}。{{readinfoIndex === 0 ? '全部查询约需 25 秒，忙时更久。' : '新固件只返回所选项目。'}}发送后可在下方刷新回执。</view>
+
     <!-- time 参数：发送时自动附加到指令JSON，默认0 -->
     <view class="cmd-time-row">
       <text class="cmd-time-label">⏱ 指令缓存时间</text>
@@ -26,7 +29,7 @@
     <view class="quick-label">快捷指令</view>
     <view class="quick-row">
       <button class="quick-btn {{quickSelected === 14 ? 'quick-active' : ''}}" bindtap="onQuickAction">🎬 action</button>
-      <button class="quick-btn {{quickSelected === 21 ? 'quick-active' : ''}}" bindtap="onQuickReadInfo">ℹ️ 获取信息</button>
+      <button class="quick-btn {{quickSelected === 21 ? 'quick-active' : ''}}" bindtap="onQuickReadInfo">ℹ️ 获取信息{{quickSelected === 21 ? '(' + readinfoIndex + ')' : ''}}</button>
       <button class="quick-btn {{quickSelected === 16 ? 'quick-active' : ''}}" bindtap="onQuickTxPower">📡 发射功率</button>
       <button class="quick-btn {{quickSelected === 28 ? 'quick-active' : ''}}" bindtap="onQuickLoraHz">📻 LORA HZ({{loraHzValue}})</button>
       <button class="quick-btn {{quickSelected === 29 ? 'quick-active' : ''}}" bindtap="onQuickCacheLimit">🗃 缓存条数</button>
@@ -125,6 +128,15 @@
     <button class="send-btn" bindtap="onSend">发送指令</button>
   </view>
 
+  <view class="section-card" wx:if="{{deviceList[deviceIndex]}}">
+    <view class="ri-tools">
+      <view class="section-title">中继信息 · {{deviceList[deviceIndex].deviceId}}</view>
+      <text class="ri-refresh" bindtap="onRefreshRelay">{{readingRelay ? '读取中…' : '刷新回执'}}</text>
+    </view>
+    <view class="ri-note">{{relayNote || '刷新只读取云端记录。需要新数据时，请发送“获取信息”。'}}</view>
+    <template is="relayRows" data="{{rows: relayRows}}" />
+  </view>
+
   <!-- 发送日志 -->
   <view class="log-card" wx:if="{{sendLog.length > 0}}">
     <view class="log-title">📋 发送日志</view>
@@ -140,20 +152,4 @@
   <view class="section-placeholder"></view>
 </scroll-view>
 
-<!-- 获取信息选择弹层（中继固件 readinfo 只返回 INFO/ICCID/IMSI） -->
-<view class="sheet-mask" wx:if="{{readInfoSheetShow}}" bindtap="onCloseReadInfoSheet">
-  <view class="sheet-panel" catchtap="">
-    <view class="sheet-header">
-      <text class="sheet-title">ℹ️ 获取信息 — 选择内容</text>
-      <text class="sheet-close" bindtap="onCloseReadInfoSheet">✕</text>
-    </view>
-    <view class="sheet-list">
-      <view class="sheet-item {{readinfoIndex === index ? 'sheet-item-active' : ''}}"
-            wx:for="{{readinfoLabels}}" wx:key="index"
-            data-index="{{index}}" bindtap="onSelectReadInfo">
-        <text class="sheet-item-text">{{item}}</text>
-        <text class="sheet-item-check" wx:if="{{readinfoIndex === index}}">✓</text>
-      </view>
-    </view>
-  </view>
-</view>
+<template is="relayMenu" wx:if="{{readInfoSheetShow}}" data="{{selected: readinfoIndex, options: readinfoOptions}}" />

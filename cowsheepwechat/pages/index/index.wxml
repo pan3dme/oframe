@@ -1,3 +1,4 @@
+<import src="../../utils/relay-info.wxml" />
 <!--index.wxml - 首页：显示最近选中设备的详情-->
 <navigation-bar title="{{navTitle}}" back="{{false}}" color="black" background="#FFF"></navigation-bar>
 
@@ -75,8 +76,19 @@
         </view>
       </view>
 
-      <!-- 点击 ⚙️ 后显示的设备信息（getvisoininfo 实时查询，不缓存，需要时点击） -->
-      <view class="vision-panel" wx:if="{{visionInfo}}">
+      <!-- 点击 ⚙️ 查询当前设备最近的云端回执 -->
+      <view class="vision-panel" wx:if="{{visionInfo && visionInfo.relay}}">
+        <view class="vision-header">
+          <text class="vision-title">中继信息 · {{visionInfo.deviceId}}</text>
+          <view class="ri-tools">
+            <text class="ri-refresh" bindtap="onGetVisionInfo">刷新</text>
+            <text class="vision-close" bindtap="onCloseVisionInfo">✕</text>
+          </view>
+        </view>
+        <view class="ri-note">{{visionInfo.note}}</view>
+        <template is="relayRows" data="{{rows: visionInfo.rows}}" />
+      </view>
+      <view class="vision-panel" wx:elif="{{visionInfo}}">
         <view class="vision-header">
           <text class="vision-title">⚙️ 设备信息（实时查询）</text>
           <text class="vision-close" bindtap="onCloseVisionInfo">✕</text>

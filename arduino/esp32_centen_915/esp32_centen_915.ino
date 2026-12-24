@@ -56,6 +56,7 @@ struct RxCacheRec {
 };
 static RxCacheRec gRxCache[RX_CACHE_MAX];
 static uint16_t gRxCacheCount = 0;
+uint16_t centen_cache_count(void) { return gRxCacheCount; }
 static uint16_t gRxCacheNext = 0;
 static uint8_t gReplayActive = 0;
 static uint32_t gReplayTick = 0;

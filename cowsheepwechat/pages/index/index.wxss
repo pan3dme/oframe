@@ -1,3 +1,4 @@
+@import "../../utils/relay-info.wxss";
 /**index.wxss**/
 /* 复用设备详情页样式（头部卡片 / 数据记录列表等），保证首页详情与详情页视觉一致 */
 @import "../device-detail/device-detail.wxss";

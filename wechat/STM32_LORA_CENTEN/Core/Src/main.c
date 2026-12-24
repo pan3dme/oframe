@@ -15,6 +15,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "centen_batch.h"
+#include "centen_info.h"
 #include "centen_support.h"
 #include "centen_uart.h"
 #include "centen_recovery.h"
@@ -79,7 +80,7 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER "V1.10"                // 演示版本�?
+#define DEMO_VER "V1.11"                // 演示版本�?
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节�?
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
@@ -152,6 +153,9 @@ static uint32_t radioTxGeneration;
 static uint32_t pendingGeneration;
 static uint8_t radioRecoverPending;
 static uint32_t radioRecoverTick;
+static RelayQuery relayInfo;
+static RelayStats relayStats;
+static uint32_t uptimeTick, uptimeSeconds;
 static uint32_t radioTxTimeouts;
 static uint32_t radioRxRejected;
 static uint32_t radioJobsDropped;
@@ -506,6 +510,7 @@ static void serviceRadio(void) {
   if (!loraSwOn) return;
   if (radioTxActive) {
     if (rf_get_transmit_flag() == RADIO_FLAG_TXDONE) {
+      ++relayStats.txDone;
       radioTxFailStreak = 0;
       if (radioTxPendingSlot >= 0 && pendingCmdCache[radioTxPendingSlot].used &&
           pendingCmdCache[radioTxPendingSlot].generation == radioTxGeneration) {
@@ -587,6 +592,7 @@ static void OnSlave(void) {
     /* SW CRC16: on air <text><NUL><crc_lo><crc_hi>. Verify then strip so a
      * corrupted frame is never relayed. */
     if (RxDoneParams.Size < 4u) {
+      ++relayStats.rejected;
       radioRxRejected++;
       radioEnterRx();
       return;
@@ -596,6 +602,7 @@ static void OnSlave(void) {
       uint16_t crcGot = (uint16_t)RxDoneParams.Payload[RxDoneParams.Size - 2u] |
                         ((uint16_t)RxDoneParams.Payload[RxDoneParams.Size - 1u] << 8);
       if (crcWant != crcGot) {
+        ++relayStats.rejected;
         radioRxRejected++;
         radioEnterRx();
         return;
@@ -654,6 +661,10 @@ static void OnSlave(void) {
       else if ((msgType == MSG_TYPE_GPS || msgType == MSG_TYPE_UP_GPS) &&
                restoreRelCoord(report, reportBuf, sizeof(reportBuf)))
         report = reportBuf;
+      ++relayStats.uplinks;
+      relayStats.lastRx = HAL_GetTick();
+      relayStats.rssi = (int16_t)(local_rssi - 256);
+      relayStats.snr = (int16_t)local_snr;
       centen_relay_cache(report, cacheTime, timePending);
       sendToDtu(report, local_rssi - 256, (int)local_snr);
     }
@@ -2015,10 +2026,49 @@ static void dtuHardwareReset(void) {
   dtuRecoveryStart = dtuCsqTick = HAL_GetTick();
   dtuPingGraceStart = dtuRecoveryStart;
   dtuPingGot = 0;
+  relayStats.csqKnown = 0u;
   dtuCsqAnswerTick = 0;
   dtuLocalReplySeen = 0;
   centenDtuRxRecover = 1;
   dtuResetCount++;
+}
+
+/* Send at most one requested item per DTU slot. Never evict uplinks to make
+ * room for diagnostics. A fresh request supersedes the outstanding list. */
+static void serviceRelayInfo(void) {
+  uint32_t now = HAL_GetTick();
+  if (now - uptimeTick >= 1000u) {
+    uint32_t elapsed = (now - uptimeTick) / 1000u;
+    uptimeSeconds += elapsed;
+    uptimeTick += elapsed * 1000u;
+  }
+  if (!relayInfo.item) return;
+  unsigned item = relay_query_next(&relayInfo, now,
+      DTU_LINK_ON() && dtuQueueCount < DTU_QUEUE_SIZE - 1u, 2000u);
+  if (!item) return;
+  RelayView v = {0};
+  v.name = deviceName; v.version = DEMO_VER; v.board = "STM32";
+  v.iccid = dtuIccidStr; v.imsi = dtuImsiStr;
+  v.cfg = configStr; v.center = centerStr;
+  v.freqHz = currentFreqHz; v.power = localTxPower; v.count = rtcSendCount;
+  v.rfOn = loraSwOn; v.synced = dtuTimeValid; v.now = now;
+  v.uptimeSec = uptimeSeconds; v.csq = dtuCsqRssi; v.queued = dtuQueueCount;
+  relayStats.timeouts = radioTxTimeouts;
+  relayStats.dropped = dtuQueueDropped;
+  if (item == 10u) {
+    v.cached = centen_relay_count(); v.limit = cacheLimit;
+    for (unsigned i = 0; i < PENDING_CMD_MAX_SLOTS; ++i) {
+      PendingCmd_t *entry = &pendingCmdCache[i];
+      if (entry->used && (!entry->hasExpiry || (int32_t)(now - entry->expireTick) < 0))
+        ++v.pending;
+    }
+  }
+  if (item == 11u && batch_active(&gBatch, now)) {
+    v.batch = gBatch.tail;
+    v.remainingSec = (gBatch.duration - (now - gBatch.start) + 999u) / 1000u;
+  }
+  char text[96];
+  if (relay_info_frame(text,sizeof(text),item,&v,&relayStats)) sendToDtu(text,dtuCsqRssi,0);
 }
 
 /**
@@ -2235,14 +2285,10 @@ static void parseDtuCommand(char *buf) {
 
 
   } else if (strcmp(cmd, "info") == 0) {
-    /* readinfo: split into three frames (server single-frame length limit).
-     * Frame1 main:  8|name|INFO|countT|freqHZ|powerdbm|version|txCount|
-     *               relay does not track node count; count field fixed 0
-     * Frame2 ICCID: 8|name|ICCID|<20-digit SIM id>|
-     * Frame3 IMSI:  8|name|IMSI|<15-digit IMSI>|
-     * If ICCID/IMSI not yet queried after boot the field is empty;
-     * re-issue readinfo to refresh. */
-    char infoStr[48];
+    if (!relay_query_start(&relayInfo, val, HAL_GetTick())) {
+      printf("[INFO] expected 0..12\r\n");
+      return;
+    }
     printf("[REC] boot=%u streak=%lu rf_fail=%u uart_rebuild=%u dtu_auto=%u\r\n",
       recoveryBootReason, (unsigned long)wdgStreak, rfRecovery.failures,
       uartRebuildCount, dtuAutoResets);
@@ -2250,17 +2296,7 @@ static void parseDtuCommand(char *buf) {
       (unsigned long)centenDtuRing.dropped, (unsigned long)(dtuParseRejected + dtuFrame.rejected),
       (unsigned long)dtuTxFailures, (unsigned long)dtuQueueDropped, (unsigned long)dtuResetCount,
       (unsigned long)radioTxTimeouts, (unsigned long)(radioRxRejected + radioJobsDropped));
-    snprintf(infoStr, sizeof(infoStr), "%d|%s|INFO|%dT|%luHZ|%ddbm|%s|%lu|",
-             MSG_TYPE_READINFO, deviceName, 0,
-             (unsigned long)(currentFreqHz / 1000000u),
-             (int)localTxPower, DEMO_VER, (unsigned long)rtcSendCount);
-    sendToDtu(infoStr, dtuCsqRssi, 0);
-    snprintf(infoStr, sizeof(infoStr), "%d|%s|ICCID|%s|", MSG_TYPE_READINFO,
-             deviceName, dtuIccidStr);
-    sendToDtu(infoStr, dtuCsqRssi, 0);
-    snprintf(infoStr, sizeof(infoStr), "%d|%s|IMSI|%s|", MSG_TYPE_READINFO,
-             deviceName, dtuImsiStr);
-    sendToDtu(infoStr, dtuCsqRssi, 0);
+    serviceRelayInfo();
   } else {
     printf("[DTU] ? %s\r\n", cmd);
   }
@@ -2356,6 +2392,7 @@ static void processDtuFrame(char *pBuf) {
         int csqVal = 0;
         if (sscanf(pCsq, "config,csq,ok,%d", &csqVal) == 1 && ((csqVal >= 0 && csqVal <= 31) || csqVal == 99)) {
           noteDtuReply();
+          relayStats.csqKnown = 1u;
           dtuCsqRssi = csqVal; // 保存 CSQ 值供对时上报使用
           dtuCsqAnswerTick = HAL_GetTick(); // CSQ 有应�?= DTU 活着
         }
@@ -2835,6 +2872,7 @@ int main(void) {
 
     /* DTU 发送队列处理：�?2 秒从队列取出一条消息发�?*/
     processDtuQueue();
+    serviceRelayInfo();
 
     /* 工作区间自动开关射频（每秒检测一次，只在进出区间的那一刻动作）
      * 边沿触发而非全程强制：区间内手动 lorasw|0 关掉后会一直保持关闭，

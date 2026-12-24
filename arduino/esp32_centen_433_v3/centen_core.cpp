@@ -1,4 +1,7 @@
 #include "centen_core.h"
+#include "centen_info.h"
+#include <esp_timer.h>
+#define RELAY_VERSION "V1.9"
 
 #include "centen_batch.h"
 #include <stdarg.h>
@@ -75,6 +78,8 @@ static uint32_t gLastPingTick = 0;
 static uint8_t gPingGot = 0;
 static uint8_t gDtuRstByPing = 0;
 static int gCsq = 0;
+static RelayStats relayStats;
+static RelayQuery relayInfo;
 static char gIccid[24] = "";
 static char gImsi[24] = "";
 static uint8_t gRebootReason = 0;
@@ -719,7 +724,10 @@ static void queue_dtu(const char *text) {
     size_t len = strlen(text);
     if (!len || len >= CENTEN_DTU_MSG_MAX) return;
     uint8_t next = (uint8_t)((gDtuQueueTail + 1) % CENTEN_DTU_QUEUE);
-    if (next == gDtuQueueHead) gDtuQueueHead = (uint8_t)((gDtuQueueHead + 1) % CENTEN_DTU_QUEUE);
+    if (next == gDtuQueueHead) {
+        ++relayStats.dropped;
+        gDtuQueueHead = (uint8_t)((gDtuQueueHead + 1) % CENTEN_DTU_QUEUE);
+    }
     memcpy(gDtuQueue[gDtuQueueTail], text, len);
     gDtuQueue[gDtuQueueTail][len] = 0;
     gDtuQueueLen[gDtuQueueTail] = (uint8_t)len;
@@ -1325,11 +1333,12 @@ static void handle_relay_cmd_frame(const char *frame, int16_t rssi, int8_t snr) 
 void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr) {
     if (!size || size >= CENTEN_LORA_RX_MAX) return;
     /* Software CRC16 (trailing 2 bytes, low first). Drop frame on mismatch. */
-    if (size < 4u) return;
+    if (size < 4u) { ++relayStats.rejected; return; }
     {
         uint16_t want = centen_crc16(payload, (uint16_t)(size - 2u));
         uint16_t got = (uint16_t)payload[size - 2u] | ((uint16_t)payload[size - 1u] << 8);
         if (want != got) {
+            ++relayStats.rejected;
             centen_debug_printf("[RF] crc drop n=%u want=%04X got=%04X\r\n",
                                 (unsigned)size, (unsigned)want, (unsigned)got);
             return;
@@ -1447,6 +1456,10 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     if (type == CENTEN_MSG_GPS || type == CENTEN_MSG_TIME ||
         type == CENTEN_MSG_UP_GPS || type == CENTEN_MSG_CONFIG ||
         type == CENTEN_MSG_READINFO) {
+        ++relayStats.uplinks;
+        relayStats.lastRx = millis();
+        relayStats.rssi = rssi;
+        relayStats.snr = snr;
         send_to_dtu(rebuilt, (int)rssi, (int)snr);
     }
     if (type == CENTEN_MSG_GPS || type == CENTEN_MSG_TIME) {
@@ -1469,6 +1482,7 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
 }
 
 void centen_on_lora_tx_done(void) {
+    if (gRadioTxActive) ++relayStats.txDone;
     if (gRadioTxPendingSlot >= 0 && gPending[gRadioTxPendingSlot].used &&
         gPending[gRadioTxPendingSlot].gen == gRadioTxGeneration) {
         centen_debug_printf("[PND] tx\r\n");
@@ -1479,6 +1493,7 @@ void centen_on_lora_tx_done(void) {
     gRadioTxActive = 0;
 }
 void centen_on_lora_tx_timeout(void) {
+    if (gRadioTxActive) ++relayStats.timeouts;
     gRadioTxPendingSlot = -1;
     gRadioTxGeneration = 0;
     gRadioTxActive = 0;
@@ -1511,16 +1526,45 @@ static void send_time_sync_to_dtu(void) {
     send_frame_to_dtu(s);
 }
 
-static void send_readinfo(void) {
-    char s[96];
-    snprintf(s, sizeof(s), "%d|%s|INFO|0T|%luHZ|%udbm|V1.8|%lu|",
-             CENTEN_MSG_READINFO, gName, (unsigned long)(gFreqHz / 1000000UL),
-             (unsigned int)gPower, (unsigned long)gSendCount);
-    send_frame_to_dtu(s);
-    snprintf(s, sizeof(s), "%d|%s|ICCID|%s|", CENTEN_MSG_READINFO, gName, gIccid);
-    send_frame_to_dtu(s);
-    snprintf(s, sizeof(s), "%d|%s|IMSI|%s|", CENTEN_MSG_READINFO, gName, gImsi);
-    send_frame_to_dtu(s);
+static void service_relay_info(void) {
+    if (!relayInfo.item) return;
+    uint32_t now = millis();
+    unsigned queued = (gDtuQueueTail + CENTEN_DTU_QUEUE - gDtuQueueHead) % CENTEN_DTU_QUEUE;
+    bool dtu = CENTEN_DTU_ENABLE && gDtu && in_dtu_window();
+    // Keep space for uplinks. BLE-only operation must not wait on a missing modem.
+    bool ready = !dtu || queued < CENTEN_DTU_QUEUE - 2u;
+    if (gBleLinked && (gBleReplyHead + 1u) % 8u == gBleReplyTail) ready = false;
+    unsigned item = relay_query_next(&relayInfo,now,ready,dtu ? DTU_SEND_GAP_MS : 120u);
+    if (!item) return;
+    RelayView v = {};
+    v.name = gName; v.version = RELAY_VERSION;
+#if defined(WIFI_LORA_32_V4)
+    v.board = "ESP32-V4";
+#elif defined(WIFI_LORA_32_V3)
+    v.board = "ESP32-V3";
+#else
+    v.board = "ESP32";
+#endif
+    v.iccid = gIccid; v.imsi = gImsi; v.cfg = gConfig; v.center = gCenter;
+    v.freqHz = gFreqHz; v.power = gPower; v.count = gSendCount;
+    v.rfOn = gLoraSw; v.synced = gTimeValid; v.now = now;
+    v.uptimeSec = (uint32_t)(esp_timer_get_time()/1000000ULL);
+    v.csq = gCsq; v.queued = queued;
+    if (item == 10) {
+        v.cached = centen_cache_count(); v.limit = gCacheLimit;
+        for (unsigned i = 0; i < CENTEN_PENDING_MAX; ++i)
+            if (pending_valid(&gPending[i])) ++v.pending;
+    }
+    if (item == 11 && batch_active(&gBatch, now)) {
+        v.batch = gBatch.tail;
+        v.remainingSec = (gBatch.duration - (now - gBatch.start) + 999u) / 1000u;
+    }
+    char text[96];
+    if (!relay_info_frame(text,sizeof(text),item,&v,&relayStats)) return;
+    // Delayed replies must use the ungated command path even if syncing is off.
+    ++gCommandReplyDepth;
+    send_frame_to_dtu(text);
+    --gCommandReplyDepth;
 }
 
 static void report_boot_reason(void) {
@@ -1663,7 +1707,8 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble) {
             centen_debug_printf("[CMD] cache bad %s (10-100)\r\n", v);
         }
     } else if (strcmp(c, "info") == 0) {
-        send_readinfo();
+        if (relay_query_start(&relayInfo, v, millis())) service_relay_info();
+        else centen_debug_printf("[INFO] expected 0..12\r\n");
     } else if (strcmp(c, "scan") == 0) {
         /* 发 callname 点名，开 7s 窗口收集其它中继回发的 name|<dev>。
          * 回包延迟 2~5s，窗口 7s 留出 LoRa 空中时间+抖动余量，确保收齐。
@@ -1806,6 +1851,7 @@ static void process_dtu_frame(char *buf) {
         if (sscanf(p, "config,csq,ok,%d", &csq) == 1 &&
             ((csq >= 0 && csq <= 31) || csq == 99)) {
             gCsq = csq;
+            relayStats.csqKnown = 1;
             gQueryPending = 0;
             gQueryTick = millis();
             gQueryAnswered = 1;
@@ -1942,7 +1988,7 @@ void centen_init(HardwareSerial *dtu) {
     wdtCfg.trigger_panic = true;
     esp_task_wdt_init(&wdtCfg);
     esp_task_wdt_add(NULL);
-    centen_debug_printf("[BOOT] %s cfg=%s p=%u f=%luMHz\r\n",
+    centen_debug_printf("[BOOT] " RELAY_VERSION " %s cfg=%s p=%u f=%luMHz\r\n",
                         gName, gConfig, gPower, (unsigned long)(gFreqHz / 1000000UL));
 }
 
@@ -1965,6 +2011,7 @@ void centen_loop(void) {
     service_sync_report();
     service_pending_cleanup();
     service_dtu_queue();
+    service_relay_info();
     if (gPowerDirty && !gRadioTxActive) {
         centenRadioSetPower(gPower);
         gPowerDirty = 0;

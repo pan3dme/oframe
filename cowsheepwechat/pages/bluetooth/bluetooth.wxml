@@ -1,3 +1,4 @@
+<import src="../../utils/relay-info.wxml" />
 <!--bluetooth.wxml-->
 <navigation-bar title="蓝牙 {{bluetoothConnected ? '📡 ' + connectedDeviceName : '连接'}}" back="{{true}}" color="black" background="#FFF"></navigation-bar>
 <view class="page-body">
@@ -38,10 +39,11 @@
         <block wx:if="{{cmdMode !== 'sync'}}">
           <view class="cmd-label">指令内容</view>
           <textarea class="cmd-input" value="{{cmdText}}" placeholder="输入指令..." bindinput="onCmdInput" auto-height maxlength="-1" />
+          <view wx:if="{{cmdQuickSelected === 21}}" class="ri-note">将查询{{readinfoOptions[readinfoIndex].label}}，发送后切换到全部消息列表。</view>
           <!-- 快捷指令 -->
           <view class="cmd-quick-label">快捷指令</view>
           <view class="cmd-quick-row">
-            <button class="cmd-quick-btn {{cmdQuickSelected === 21 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickReadInfo">ℹ️ 获取信息</button>
+            <button class="cmd-quick-btn {{cmdQuickSelected === 21 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickReadInfo">ℹ️ 获取信息{{cmdQuickSelected === 21 ? '(' + readinfoIndex + ')' : ''}}</button>
             <button class="cmd-quick-btn {{cmdQuickSelected === 32 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickGetAllInfo">📡 获取数据</button>
             <button class="cmd-quick-btn {{cmdQuickSelected === 18 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickRelayReboot">🔄 重启中继</button>
             <button class="cmd-quick-btn {{cmdQuickSelected === 25 ? 'cmd-quick-btn-active' : ''}}" bindtap="onQuickRelayName">📝 修改设备名</button>
@@ -143,21 +145,5 @@
     </view>
   </view>
 
-  <!-- 获取信息选择弹层（与中继固件统一：readinfo 只返回 INFO/ICCID/IMSI） -->
-  <view class="sheet-mask" wx:if="{{readInfoSheetShow}}" bindtap="onCloseReadInfoSheet">
-    <view class="sheet-panel" catchtap="">
-      <view class="sheet-header">
-        <text class="sheet-title">ℹ️ 获取信息 — 选择内容</text>
-        <text class="sheet-close" bindtap="onCloseReadInfoSheet">✕</text>
-      </view>
-      <view class="sheet-list">
-        <view class="sheet-item {{readinfoIndex === index ? 'sheet-item-active' : ''}}"
-              wx:for="{{readinfoLabels}}" wx:key="index"
-              data-index="{{index}}" bindtap="onSelectReadInfo">
-          <text class="sheet-item-text">{{item}}</text>
-          <text class="sheet-item-check" wx:if="{{readinfoIndex === index}}">✓</text>
-        </view>
-      </view>
-    </view>
-  </view>
+  <template is="relayMenu" wx:if="{{readInfoSheetShow}}" data="{{selected: readinfoIndex, options: readinfoOptions}}" />
 </view>

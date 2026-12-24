@@ -16,6 +16,7 @@ static uint16_t cacheLimit = 100u;
 static uint8_t cache[CACHE_BYTES];
 static uint16_t head, used;
 static uint8_t count;
+uint16_t centen_relay_count(void) { return count; }
 static uint32_t nameDue, nextTx;
 static uint8_t namePending, remaining, sid, rec, offset, length;
 static char record[RECORD_SIZE];

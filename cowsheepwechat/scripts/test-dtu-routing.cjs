@@ -6,6 +6,7 @@ const vm = require('node:vm')
 const project = path.resolve(__dirname, '..')
 const codec = require(path.join(project, 'utils/time-window-codec.js'))
 const locatorBatch = require(path.join(project, 'utils/locator-batch.js'))
+const relayInfo = require(path.join(project, 'utils/relay-info.js'))
 const rows = [
   { deviceId: 'v3-108', ProductKey: 'mock1', DeviceName: 'one' },
   { deviceId: 'v3-10', rename: '牛一' },
@@ -46,7 +47,7 @@ function load(name = 'dtu-cmd', selected = 'v3-11', records = rows) {
   vm.runInNewContext(fs.readFileSync(file + '.js', 'utf8'), {
     Page: options => { p = options }, wx, console: { log() {}, error() {} },
     getApp: () => ({ getWechatId: () => 'mock', globalData: { serverData: { data: { mapcenter: '30.12345,109.39087' } } } }),
-    require: name => name.includes('locator-batch') ? locatorBatch : name.includes('ble-manager') ? manager : name.includes('codec') ? codec : cache
+    require: name => name.includes('relay-info') ? relayInfo : name.includes('locator-batch') ? locatorBatch : name.includes('ble-manager') ? manager : name.includes('codec') ? codec : cache
   })
   for (const [, handler] of fs.readFileSync(file + '.wxml', 'utf8').matchAll(/(?:bind|catch)(?:tap|input|change)="(\w+)"/g)) {
     assert.equal(typeof p[handler], 'function', handler)
@@ -202,7 +203,7 @@ vm.runInNewContext(fs.readFileSync(mapFile + '.js', 'utf8'), {
   Page: opts => { map = opts }, wx, console: { log() {}, error() {} },
   Date: class extends Date { constructor() { super(2026, 11, 24, 12, 30) } },
   getApp: () => ({ getWechatId: () => 'mock' }),
-  require: name => name.includes('locator-batch') ? locatorBatch : name.includes('codec') ? codec : mapCache
+  require: name => name.includes('relay-info') ? relayInfo : name.includes('locator-batch') ? locatorBatch : name.includes('codec') ? codec : mapCache
 })
 assert.match(fs.readFileSync(mapFile + '.wxml', 'utf8'), /bindtap="onBatchGpsTap"/)
 const gpsWindow = { cmd: 'batch', value: 'gps,0', time: 30 }

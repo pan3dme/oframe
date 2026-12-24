@@ -9,6 +9,7 @@
 void centen_relay_cache(const char *text, uint32_t epoch, uint8_t timePending);
 /* Set LoRa replay cache limit (10~100, default 100). */
 void centen_relay_set_limit(uint16_t limit);
+uint16_t centen_relay_count(void);
 /* Convert cached records still holding boot-relative receive times to Unix. */
 void centen_relay_time_sync(uint32_t epochNow, uint32_t localNowSec);
 int centen_relay_control(const char *text, const char *name, uint32_t now);

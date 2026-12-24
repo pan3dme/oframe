@@ -2,6 +2,7 @@
 // 中继DTU指令页面：选择设备 → 输入/快捷指令 → HTTP发送到云函数
 const dataCache = require('../../config/data-cache.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
+const relayInfo = require('../../utils/relay-info.js')
 
 // DTU 指令转发云函数地址
 const FC_URL = 'https://gpsmoveinfo.cn/fc/sendtodtucmd'
@@ -19,16 +20,10 @@ Page({
     cmdText: '',
     cmdTime: '0',      // 随指令发送的 time 参数（默认0，发送时自动注入到JSON）
     quickSelected: 0,  // 当前选中快捷按钮
-    // 获取信息弹层选择（中继固件 readinfo 只返回 INFO/ICCID/IMSI 三帧，且不解析 value）
-    readinfoIndex: 0,
     readInfoSheetShow: false,
-    readinfoLabels: [
-      '0 全部信息(INFO+ICCID+IMSI)',
-      '1 设备概况 INFO',
-      '2 SIM卡号 ICCID',
-      '3 用户识别码 IMSI'
-    ],
-    readinfoValues: ['0', '1', '2', '3'],
+    readinfoIndex: 0,
+    readinfoOptions: relayInfo.options,
+    readinfoValues: relayInfo.options.map(o => o.value),
 
     // action 快捷指令弹框（value 由用户输入，指令体 {"cmd":"action","value":...,"time":...}）
     showActionModal: false,
@@ -54,7 +49,10 @@ Page({
     configRecvEnd: 24,           // 接收时间结束（24=23:59）
 
     // 发送日志
-    sendLog: []
+    sendLog: [],
+    relayRows: [],
+    relayNote: '',
+    readingRelay: false
   },
 
   onLoad(options) {
@@ -123,7 +121,8 @@ Page({
     const idx = parseInt(e.detail.value)
     const oldDevice = this.data.deviceList[this.data.deviceIndex]
     const newDevice = this.data.deviceList[idx]
-    const patch = { deviceIndex: idx }
+    this._relayReq = (this._relayReq || 0) + 1
+    const patch = { deviceIndex: idx, relayRows: [], relayNote: '', readingRelay: false }
     // 已生成「绑定IMU卡」模板且 value 仍是旧设备名（未被手动改过）时，
     // 同步成新设备名：发送时 deviceId 会自动注入当前设备，value 需与之保持一致
     if (oldDevice && newDevice && oldDevice.deviceId !== newDevice.deviceId) {
@@ -138,12 +137,29 @@ Page({
     this.setData(patch)
   },
 
+  onRefreshRelay() {
+    const target = this.data.deviceList[this.data.deviceIndex]
+    if (!target || this.data.readingRelay) return
+    const req = this._relayReq = (this._relayReq || 0) + 1
+    this.setData({ readingRelay: true })
+    relayInfo.load(target.deviceId, result => {
+      if (req !== this._relayReq) return
+      if (result && result.raw.length) dataCache.cacheType8FromRecords(result.raw)
+      const rows = result ? result.rows : []
+      this.setData({
+        readingRelay: false, relayRows: rows,
+        relayNote: !result ? '读取失败，请重试' : rows.length
+          ? '显示各项最近的云端回执。请核对回执时间。' : '暂无回执，中继上报后可再次刷新。'
+      })
+    })
+  },
+
   // ========== 指令输入 ==========
   onCmdInput(e) {
     this.setData({ cmdText: e.detail.value, quickSelected: 0 })
   },
 
-  // 获取信息：弹出选择列表（中继固件只返回 INFO/ICCID/IMSI）
+  // 按编号查询中继，0 为全部。
   onQuickReadInfo() {
     this.setData({ readInfoSheetShow: true })
   },
@@ -152,7 +168,8 @@ Page({
   },
   // 选中获取信息项：填入 readinfo 指令并关闭弹层
   onSelectReadInfo(e) {
-    const idx = Number(e.currentTarget.dataset.index) || 0
+    const idx = Number(e.currentTarget.dataset.index)
+    if (!relayInfo.options[idx]) return
     this.setData({
       readInfoSheetShow: false,
       readinfoIndex: idx,
@@ -433,6 +450,11 @@ Page({
     // 校验 tm 字段不能超过 60
     try {
       const cmdObj = JSON.parse(cmdText)
+      if (cmdObj && cmdObj.cmd === 'info' && cmdObj.value !== undefined &&
+          !this.data.readinfoValues.includes(String(cmdObj.value))) {
+        wx.showToast({ title: '获取信息编号为 0～12', icon: 'none' })
+        return
+      }
       if (cmdObj && cmdObj.cmd === 'batch') {
         wx.showToast({ title: '请在设备DTU指令页选择全部定位器', icon: 'none' })
         return
@@ -454,6 +476,10 @@ Page({
     }
 
     // 直接用选定设备的密钥发送
+    if (!device.DeviceName || device.DeviceName === '-') {
+      wx.showToast({ title: '请先补全中继的 DTU 配置', icon: 'none' })
+      return
+    }
     this._doSend(device, device.deviceId, cmdText)
   },
 
@@ -482,7 +508,7 @@ Page({
     }
 
     this.addLog('info', '发送 → ' + targetDeviceId + ': ' + finalMsg)
-    console.log('[中继DTU] 发送:', JSON.stringify(payload))
+    console.log('[中继DTU] 请求设备', targetDeviceId)
 
     wx.showLoading({ title: '发送中...' })
 
@@ -495,9 +521,19 @@ Page({
       success: (res) => {
         wx.hideLoading()
         const data = res.data
-        console.log('[中继DTU] 返回:', JSON.stringify(data))
+        if ((res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) || (data && data.errorMessage)) {
+          that.addLog('error', '提交失败，请检查中继连接')
+          wx.showToast({ title: '指令提交失败', icon: 'none' })
+          return
+        }
+        const current = that.data.deviceList[that.data.deviceIndex]
+        if (msgObj.cmd === 'info' && current && current.deviceId === targetDeviceId) {
+          that.setData({ relayNote: Number(msgObj.value || 0) === 0
+            ? '已提交全部查询。各项分时回传，约 25 秒后刷新查看，繁忙时更久。'
+            : '查询已提交，请稍后刷新并核对回执时间。' })
+        }
         that.addLog('success', '返回: ' + JSON.stringify(data))
-        wx.showToast({ title: '指令已发送 → ' + targetDeviceId, icon: 'success' })
+        wx.showToast({ title: '指令已提交', icon: 'success' })
       },
       fail: (err) => {
         wx.hideLoading()
