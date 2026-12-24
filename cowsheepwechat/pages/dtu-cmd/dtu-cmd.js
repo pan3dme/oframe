@@ -32,7 +32,7 @@ Page({
     quickSelected: 0,  // 当前选中快捷按钮
     sendmodeValue: 0,  // 上报模式当前值（0/1 循环切换）
     upgpsIndex: 0,     // 上报GPS：已改为弹出列表选择（0/10/15/30/45/59）
-    readinfoIndex: 0,  // 获取信息下拉选中索引（0=全部连报，1~11=各类）
+    readinfoIndex: 0,  // 获取信息下拉选中索引（0=连报1~11，12=单独查询预搜早报）
     // 获取内容下拉：标签与 value 一一对应
     readinfoLabels: [
       '0 全部信息(连报1-11)',
@@ -46,10 +46,11 @@ Page({
       '8 收发统计 txrx',
       '9 错误统计 err',
       '10 续搜时长 extm',
-      '11 当天搜星总长 daytm'
+      '11 当天搜星总长 daytm',
+      '12 预搜早报开关 pre5'
     ],
-    readinfoValues: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'],
-    readInfoSheetShow: false, // 获取信息选择弹层（12项，actionSheet 上限6项故自定义）
+    readinfoValues: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'],
+    readInfoSheetShow: false, // 获取信息选择弹层（13项，actionSheet 上限6项故自定义）
     gpsReportSheetShow: false, // 上报GPS选择弹层（7项，超过 actionSheet 上限6项故自定义）
     gpsReportLabels: [
       '0 分钟（一个搜星周期）',
@@ -64,6 +65,7 @@ Page({
     gpsReportIndex: 0,
   searchtimeValue: 2, // 搜星时间：当前选中值（2/3/5/8/10 分钟，最小2最大10）
     extendtimeValue: 0, // 延长搜星时间：弹出选择（0/2/3/5/8/10 分钟），按钮显示当前值
+    pre5Action: '', // 仅标识待发送的操作，设备状态以查询回执为准
     relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
     debugValue: 0,     // debug：下一次点击将发送的 value（0↔1 切换）
     loraHzValue: 433,  // LoRa 频段：433↔915 切换（点击发当前值，再翻转）
@@ -249,7 +251,7 @@ Page({
     })
   },
 
-  // 获取信息：点击弹出选择列表（0~11 共12项），选中后填入指令
+  // 获取信息：点击弹出选择列表（0~12 共13项），选中后填入指令
   onQuickReadInfo() {
     this.setData({ readInfoSheetShow: true })
   },
@@ -339,6 +341,26 @@ Page({
           cmdText: JSON.stringify({ cmd: 'extm', value: val, time: Number(this.data.cmdTime) || 0 }),
           quickSelected: 29,
           extendtimeValue: val
+        })
+      }
+    })
+  },
+
+  // V2.30 起支持。与其他快捷指令一样，选择后由用户确认发送。
+  onQuickPre5() {
+    wx.showActionSheet({
+      itemList: ['开启预搜早报', '关闭预搜早报', '查询早报开关'],
+      success: ({ tapIndex }) => {
+        const action = ['开', '关', '查'][tapIndex]
+        if (!action) return
+        const query = tapIndex === 2
+        const cmd = query ? 'info' : 'pre5'
+        const value = query ? '12' : (tapIndex === 0 ? 1 : 0)
+        this.setData({
+          cmdText: JSON.stringify({ cmd, value, time: Number(this.data.cmdTime) || 0 }),
+          quickSelected: 31,
+          pre5Action: action,
+          readinfoIndex: query ? this.data.readinfoValues.indexOf(value) : this.data.readinfoIndex
         })
       }
     })

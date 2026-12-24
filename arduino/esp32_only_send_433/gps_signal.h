@@ -207,10 +207,19 @@ static uint32_t gpsBudget(unsigned battery, uint32_t minutes) {
     return battery < 60 ? GPS_STEP_MS : minutes * GPS_STEP_MS;
 }
 
+/* Transmission policy is separate from the wire type. Both auxiliary
+ * and early GPS fixes use type 5. Only a periodic report opens RX. */
+enum { TX_AUXILIARY = 0, TX_PERIODIC = 1, TX_PRE_FIX = 2 };
+#define GPS_EARLY_MIN_GAP_SEC 60u
+
+static int gpsEarlyAllowed(uint32_t slot, uint32_t now) {
+    return slot > now && slot - now > GPS_EARLY_MIN_GAP_SEC;
+}
+
 /* V2.21 on-air status. Snapshot at decision time, before sleep expires GSV.
  * Failure status is a single reason letter; success keeps letter+2-digit sats. */
 #define GPS_STATUS_SIZE 8u
-#define GPS_VER_TAG     "V2.29"    /* five-byte tag shared by both locators */
+#define GPS_VER_TAG     "V2.30"    /* five-byte tag shared by both locators */
 
 static unsigned gpsTwoDigits(unsigned n) {
     return n > 99u ? 99u : n;

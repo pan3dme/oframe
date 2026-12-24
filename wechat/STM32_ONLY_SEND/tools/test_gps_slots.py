@@ -56,9 +56,11 @@ class Locator:
         c.emu_start(symbols['__main']|1,symbols['main'] & ~1,count=100000)
         assert c.reg_read(UC_ARM_REG_PC) == symbols['main'] & ~1
         for name in ['MX_USART3_UART_Init','gpsUartOff','LowPower_GpsPinsOn','HAL_GPIO_WritePin',
-                     'rf_set_mode','rf_set_ldo_pa_off','rf_clr_irq','rf_deepsleep',
+                     'rf_set_mode','rf_set_ldo_pa_off','rf_clr_irq',
                      'HAL_GetUIDw0','HAL_GetUIDw2','__2printf','gpsPrintSearchStatus','fputc']:
             self.hook(name,lambda: 0)
+        self.radio_sleeps=0
+        self.hook('rf_deepsleep',self.radio_sleep)
         self.hook('HAL_GetTick',lambda:self.ms)
         self.hook('rtc_read_counter',lambda:self.ms//1000)
         self.hook('GetBatteryPercent',lambda:self.battery)
@@ -82,6 +84,9 @@ class Locator:
         self.w('nextTxTimestamp',slot)
         c.mem_write(symbols['configStr'], ('%d,0M,0M,6\0'%interval).encode())
         c.mem_write(symbols['deviceName'], b'v0-0\0')
+    def radio_sleep(self):
+        self.radio_sleeps+=1
+        return 0
     def hook(self,name,fn):
         def cb(cpu,addr,size,user):
             cpu.reg_write(UC_ARM_REG_R0,fn() or 0)
@@ -192,19 +197,19 @@ if __name__ == '__main__':
     a.w('nextTxTimestamp',slot-244)
     a.call('OnMaster')
     assert a.rx==1 and a.sent[0].startswith('1|v0-0|0.0,0.0|') and not a.powerups
-    assert a.sent[0].endswith('|0B|0|S|V2.29|')
+    assert a.sent[0].endswith('|0B|0|S|V2.30|')
     a=Locator()
     a.c.mem_write(symbols['configStr'],b'30,0M,00,6\0')
     a.call('OnMaster')
     assert a.rx==1 and a.sent[0].startswith('2|v0-0|') and not a.powerups
     a=Locator(empty).run()
     assert a.pre in range(120000,124001)
-    assert a.sent[0].endswith('|121|N|V2.29|'), a.sent
+    assert a.sent[0].endswith('|121|N|V2.30|'), a.sent
     for data in (b'',weak,multi,bad,good[:-4]+b'00\r\n'):
         a=Locator(data).run()
         assert a.pre==241000 and '0.0,0.0' in a.sent[0]
         expected='X' if not data else 'W' if data==weak else 'D'
-        assert a.sent[0].endswith('|240|'+expected+'|V2.29|'), a.sent
+        assert a.sent[0].endswith('|240|'+expected+'|V2.30|'), a.sent
         assert a.powerups==(1 if data else 2), (data, a.powerups)
         if data==bad:
             assert a.r('gpsNmeaCount')>0
@@ -221,11 +226,11 @@ if __name__ == '__main__':
     print('PASS: zero UART restarts once, no-fix data does not restart, deadline retained')
     assert Locator(empty+nmea('GNGSA,A,3,10,13,15,20,,,,,,,,,2.5,2.0,1.5,1')).run().pre==241000
     assert Locator(lambda t: empty if t < 90000 else b'').run().pre==241000
-    assert Locator(battery=29).run().sent[0].endswith('|0B|0|B|V2.29|')
-    assert Locator(battery=39).run().sent[0].endswith('|240|B|V2.29|')
+    assert Locator(battery=29).run().sent[0].endswith('|0B|0|B|V2.30|')
+    assert Locator(battery=39).run().sent[0].endswith('|240|B|V2.30|')
     assert Locator(battery=40).run().ms==301000
     a=Locator(battery=60).run()
-    assert a.ms==481000 and a.sent[0].endswith('|243|E|V2.29|'),a.sent
+    assert a.ms==481000 and a.sent[0].endswith('|243|E|V2.30|'),a.sent
     assert Locator(fix=450000).run(1).ms<453000
     assert Locator(lambda t: strong if t<332000 else weak).run().ms==361000
     assert Locator(cmd=b'9|v0-0|extm|2').run().ms==361000
@@ -242,7 +247,7 @@ if __name__ == '__main__':
     a=Locator(fix=245000)
     a.w('debugEnabled',1,1)
     a.run(1)
-    assert a.sent[0].endswith('|E|V2.29|1|') and a.sent[1].endswith('|R08|2|')
+    assert a.sent[0].endswith('|E|V2.30|1|') and a.sent[1].endswith('|R08|2|')
     a=Locator(fix=12500)
     a.w('debugEnabled',1,1)
     assert a.run().sent[0].endswith('|12|A08|1|')
@@ -258,7 +263,7 @@ if __name__ == '__main__':
     a=Locator(sky=weak)
     a.c.mem_write(symbols['configStr'],b'30,0M,00,6\0')
     frames=a.command('gps|0')
-    assert frames[-1].startswith('5|v0-0|0.0,0.0|') and frames[-1].endswith('|240|W|V2.29|'),frames
+    assert frames[-1].startswith('5|v0-0|0.0,0.0|') and frames[-1].endswith('|240|W|V2.30|'),frames
     # Boundary frames with both count and status. Use the actual TX/CRC path.
     a=Locator(battery=99)
     a.w('debugEnabled',1,1)
@@ -275,7 +280,7 @@ if __name__ == '__main__':
         assert len(a.sent[-1])==45,a.sent
         return a.sent[-1]
     assert emit(1,b'R99')=='5|v3-99|-90.00000,-180.00000|99|1200|R99|999|'
-    assert emit(0,b'W')=='5|v3-99|0.0,0.0|99|1023.99K|1200|W|V2.29|999|'
+    assert emit(0,b'W')=='5|v3-99|0.0,0.0|99|1023.99K|1200|W|V2.30|999|'
     print('PASS: status A/R/U/T, N/W/E/B/X/D/S and firmware tag, worst-case lengths, count and CRC')
     print('All GPS slot tests passed.')
     # Commands enter through the real RX window, with NUL and CRC16.

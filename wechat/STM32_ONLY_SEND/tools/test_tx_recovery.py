@@ -1,4 +1,4 @@
-"""V2.29 tests using the actual Thumb image. Run node tools/build_watchdog.cjs --gps-test
+"""V2.30 tests using the actual Thumb image. Run node tools/build_watchdog.cjs --gps-test
 then python tools/test_tx_recovery.py. The MCU peripherals and time are simulated.
 """
 from unicorn import UC_HOOK_CODE
@@ -190,7 +190,7 @@ b.command('extm|3')
 c=reboot(b)
 c.call('loadSearchTimeFromFlash')
 assert c.r('sendModeVal',1)==7 and c.r('debugEnabled',1)==1 and c.r('gpsExtendMin')==3
-assert 'V2.29' in c.command('info|4')[-1]
+assert 'V2.30' in c.command('info|4')[-1]
 print('PASS: journaled debug/sendmode, repeat saves, V2.24 upgrade, info, independent GPS settings')
 
 # Run the real STOP scheduler near the deadline. Hardware alarm stand-in advances
@@ -247,7 +247,7 @@ a=Board()
 a.call('checkVersionReportFlag')
 a.call('OnMaster')
 assert len(a.sent)==12 and a.rx==1,a.sent
-assert any('|info|' in f and 'V2.29' in f for f in a.sent)
+assert any('|info|' in f and 'V2.30' in f for f in a.sent)
 assert any('|daytm|' in f for f in a.sent)
 assert any('|extm|' in f for f in a.sent)
 assert not a.r('readInfoNeedReport',1)
@@ -279,3 +279,85 @@ a.command('dbg|1')
 a=reboot(a)
 assert a.r('currentFreqHz')==915000000 and a.r('debugEnabled',1)==1
 print('PASS: freq bounds, targeting, flash migration, reset, radio rebuild and info')
+
+
+# V2.29 settings upgrade. The old channel must survive an upgrade with pre5 off.
+a=Board()
+a.c.mem_write(0x20003f00,struct.pack('<IBBHI',38,73,0,0x5246,915000000))
+assert a.invoke('NvStore_Save',VER,0xa5a55a60,0x20003f00,12)==1
+a.call('checkVersionReportFlag')
+assert a.r('readInfoNeedReport',1)==1
+a=reboot(a)
+assert a.r('currentFreqHz')==915000000 and a.r('sendModeVal',1)==73
+assert not a.r('gpsPre5Enabled',1) and not a.r('debugEnabled',1)
+assert a.command('info|12')[-1]=='8|v0-0|pre5|0|'
+n=a.erases
+for bad in ('','00','01','-1','2','1x','1|x','0','1||'):
+    a.command('pre5|'+bad)
+a.command('pre5|1','v0-8')
+assert not a.r('gpsPre5Enabled',1) and a.erases==n
+assert len(a.command('pre5|1|'))==1 and a.erases>n
+a=reboot(a)
+assert a.r('gpsPre5Enabled',1) and a.command('info|12')[-1]=='8|v0-0|pre5|1|'
+a.command('dbg|1')
+a=reboot(a)
+n=a.erases
+assert a.command('pre5|1')[-1].startswith('8|v0-0|pre5|1|') and a.erases==n
+assert a.command('pre5|0')[-1].startswith('8|v0-0|pre5|0|')
+a=reboot(a)
+assert not a.r('gpsPre5Enabled',1) and a.r('currentFreqHz')==915000000
+print('PASS: pre5/echo/quiet/query/invalid commands, persisted changes only, V2.29 migration')
+
+# Finish presearch at 12 s with a 59/60/61 s gap. Never warm the radio
+# before GPS powers down. Simulate fresh initialization for the normal slot.
+class EarlyBoard(Board):
+    def init_radio(self):
+        assert not self.r('gpsPowerState',1)
+        super().init_radio()
+for enabled,gap in [(0,150),(1,59),(1,60),(1,61),(1,150)]:
+    for fail in ([0,1,2] if gap==61 else [0]):
+        a=EarlyBoard(failures=int(fail!=0),start_error=fail==2,fix=12000)
+        a.w('gpsPre5Enabled',enabled,1)
+        a.w('debugEnabled',1,1)
+        slot=36000-244+12+gap
+        a.w('nextTxTimestamp',slot)
+        a.call('gpsPreSearch')
+        early=int(enabled and gap>60)
+        assert a.r('gpsPreFixOk',1) and a.r('nextTxTimestamp')==slot
+        assert not a.r('gpsPowerState',1) and not a.r('loraInitialized',1)
+        assert len(a.sent)==a.radio_sleeps==a.inits==early and a.rx==0,(gap,a.ms,a.sent)
+        assert not a.r('periodicSeen',1) and not a.r('txTimeoutNeedReport',1)
+        assert bool(a.r('lastTxDoneRtc'))==bool(early and not fail)
+        if early:
+            assert a.sent[0]=='5|v0-0|30.50000,109.25000|85|11|P08|1|',a.sent
+        a.ms=(12+gap-3)*1000
+        a.call('loraInitFirstTime')
+        a.advance(3000)
+        a.call('OnMaster')
+        assert a.sent[-1]=='1|v0-0|30.50000,109.25000|85|11|A08|%d|'%(1+early),a.sent
+        assert len(a.sent)==early+1 and a.rx==1 and a.r('periodicSeen',1)
+        assert not a.erases
+a=EarlyBoard(sky=b'')
+a.w('gpsPre5Enabled',1,1)
+a.w('gpsSearchMaxMs',120000)
+a.call('gpsPreSearch')
+assert not a.sent and not a.inits and not a.rx
+print('PASS: pre5 59/60/61, no fix, failed TX, immediate sleep, same type 1 fix and single RX')
+
+
+# If the optional radio startup fails, leave the selected slot and fix in RAM.
+class InitFailure(EarlyBoard):
+    def init_radio(self):
+        super().init_radio()
+        return int(self.inits <= 3)
+a=InitFailure(fix=12000)
+a.w('gpsPre5Enabled',1,1)
+a.call('gpsPreSearch')
+assert not a.sent and not a.rx and not a.r('loraInitialized',1)
+assert a.r('nextTxTimestamp')==36000 and a.r('gpsPreFixOk',1)
+a.ms=241000
+a.call('loraInitFirstTime')
+a.advance(3000)
+a.call('OnMaster')
+assert a.sent==['1|v0-0|30.50000,109.25000|85|11|A08|'] and a.rx==1
+print('PASS: failed early radio initialization preserves periodic type 1 and RX')

@@ -42,7 +42,7 @@
     
     <!-- 快捷按钮 -->
     <view class="quick-label">快捷指令</view>
-    <!-- 获取信息：内容下拉，免去记忆 0~11 数字 -->
+    <!-- 获取信息：内容下拉，免去记忆 0~12 数字 -->
     <picker mode="selector" range="{{readinfoLabels}}" value="{{readinfoIndex}}" bindchange="onReadInfoChange">
       <view class="readinfo-picker">
         <text class="readinfo-picker-label">ℹ️ 获取内容</text>
@@ -60,6 +60,7 @@
       <button class="quick-btn {{quickSelected === 28 ? 'quick-active' : ''}}" bindtap="onQuickLoraHz">📻 LORA HZ({{loraHzValue}})</button>
       <button class="quick-btn {{quickSelected === 23 ? 'quick-active' : ''}}" bindtap="onQuickSearchTime">🔍 搜星时间({{searchtimeValue}})</button>
       <button class="quick-btn {{quickSelected === 29 ? 'quick-active' : ''}}" bindtap="onQuickExtendTime">⏱️ 延长搜星({{extendtimeValue}}分)</button>
+      <button class="quick-btn {{quickSelected === 31 ? 'quick-active' : ''}}" bindtap="onQuickPre5">⏩ 预搜早报{{quickSelected === 31 ? '(' + pre5Action + ')' : ''}}</button>
       <button class="quick-btn {{quickSelected === 18 ? 'quick-active' : ''}}" bindtap="onQuickConfig">⚙️ 配置下发</button>
 
       <button class="quick-btn {{quickSelected === 20 ? 'quick-active' : ''}}" bindtap="onQuickFarmCenter">🏠 农场中心</button>
@@ -74,7 +75,7 @@
     <button class="send-btn" bindtap="onSend">发送指令</button>
   </view>
 
-  <!-- 获取信息选择弹层（12项，wx.showActionSheet 上限6项故自定义） -->
+  <!-- 获取信息选择弹层（13项，wx.showActionSheet 上限6项故自定义） -->
   <view class="sheet-mask" wx:if="{{readInfoSheetShow}}" bindtap="onCloseReadInfoSheet">
     <view class="sheet-panel" catchtap="">
       <view class="sheet-header">

@@ -47,7 +47,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER     "V2.29"
+#define DEMO_VER     "V2.30"
 #define GPS_MIN_BATTERY_PCT 30u /* below this: GPS off; LoRa remains available */
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
@@ -108,7 +108,7 @@ static uint8_t debugEnabled = 1;   /* debug 指令值（0/1，Flash 持久化，
 #define SRCHTM_MAGIC        0xA5A55A5F  /* change to invalidate flash data */
 #define VER_FLASH_ADDR      0x0800E000  /* firmware version marker (8th page from end) */
 #define VER_MAGIC           0xA5A55A60  /* change to invalidate version marker */
-#define APP_VERSION         38u          /* bump on EVERY new program: if it differs
+#define APP_VERSION         39u          /* bump on EVERY new program: if it differs
                                        * from the Flash marker, the first cycle
                                        * reports all readinfo items once, then
                                        * the new version is stored */
@@ -214,6 +214,7 @@ static uint8_t  gpsPreSearched = 0;    /* 1=本轮已提前搜过星，OnMaster 
 static uint32_t gpsDaySearchMs = 0;    /* 当天累计搜星毫秒数（所有搜星路径求和，跨天清零） */
 static uint32_t gpsDaySearchDay = 0;   /* 累计所对应的天序号 (Unix秒/86400)，变化时清零 */
 static uint32_t gpsExtendMin = GPS_EXT_DEFAULT_MIN;
+static uint8_t gpsPre5Enabled = 0u; /* persisted opt-in, never written by a fix */
 static uint32_t gpsSearchMaxMs = GPS_SEARCH_DEFAULT_MIN * 60000UL; /* GPS search max ms; searchtime cmd 2~10 min, flash-saved */
 static uint8_t  gpsPreFixOk    = 0;    /* 预搜结果??=拿到有效坐标 */
 static uint32_t gpsPreSec = 0;
@@ -409,7 +410,7 @@ static char    bootRstCause[8] = "POR";
 static uint8_t bootRstPending  = 0;       /* 1 = send the reset report frame */
 static void sendCenterMessage(void);
 static void sendReadInfoMessage(void);  /* 设备信息上报 8|设备|设备数量|发射功率|保留| */
-static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
+static void sendGpsPositionMessage(uint8_t hasFix, uint8_t txMode,
                                    uint32_t searchSec, uint32_t rxBytes,
                                    const char *status);
 static uint8_t gpsSearchAndReport(uint8_t useGpsType);
@@ -612,6 +613,7 @@ typedef struct {
   uint8_t debug;
   uint16_t format;
   uint32_t freqHz; /* V2.28: append, do not move any V2.25-27 fields. */
+  uint32_t pre5; /* V2.30: appended after the V2.28/29 channel */
 } RuntimeSettings;
 #define RUNTIME_FORMAT 0x5246u
 
@@ -623,7 +625,7 @@ static uint8_t supportedMHz(uint32_t mhz)
 
 static void saveRuntimeSettings(void)
 {
-  RuntimeSettings cfg = {APP_VERSION, sendModeVal, debugEnabled, RUNTIME_FORMAT, currentFreqHz};
+  RuntimeSettings cfg = {APP_VERSION, sendModeVal, debugEnabled, RUNTIME_FORMAT, currentFreqHz, gpsPre5Enabled};
   nvSaveOrReset(VER_FLASH_ADDR, VER_MAGIC, &cfg, sizeof(cfg));
 }
 
@@ -631,14 +633,20 @@ static void checkVersionReportFlag(void)
 {
   RuntimeSettings cfg = {0};
   uint8_t full = NvStore_Load(VER_FLASH_ADDR, VER_MAGIC, &cfg, sizeof(cfg), 0u);
-  if ((full || NvStore_Load(VER_FLASH_ADDR, VER_MAGIC, &cfg,
+  uint8_t hasFreq = full || NvStore_Load(VER_FLASH_ADDR, VER_MAGIC, &cfg,
+                                         offsetof(RuntimeSettings, pre5), 0u);
+  gpsPre5Enabled = 0u;
+  if ((hasFreq || NvStore_Load(VER_FLASH_ADDR, VER_MAGIC, &cfg,
                             offsetof(RuntimeSettings, freqHz), 0u)) &&
       cfg.format == RUNTIME_FORMAT && cfg.debug <= 1u) {
     sendModeVal = cfg.mode;
     debugEnabled = cfg.debug;
-    if (full && cfg.freqHz % 1000000u == 0u && supportedMHz(cfg.freqHz / 1000000u)) {
+    if (hasFreq && cfg.freqHz % 1000000u == 0u && supportedMHz(cfg.freqHz / 1000000u)) {
       currentFreqHz = cfg.freqHz;
-      if (cfg.version == APP_VERSION) return;
+      if (full && cfg.pre5 <= 1u) {
+        gpsPre5Enabled = (uint8_t)cfg.pre5;
+        if (cfg.version == APP_VERSION) return;
+      }
     }
   }
   /* Unknown or version-only records keep the compiled defaults. */
@@ -812,8 +820,34 @@ static uint8_t tryTx(uint8_t *frame, uint8_t size)
   return 1u;
 }
 
-static uint8_t loraTx(const char *msg, uint8_t withRx)
+/* Best effort only. Keep the scheduled fix even on a failed optional
+ * transmission. PAN3029 needs its usual warm-up before the single attempt. */
+static uint8_t sendPreFixOnce(uint8_t *frame, uint8_t size)
 {
+  uint8_t done = 0u;
+  if (loraTryInit()) {
+    wdg_feed();
+    gpsRadioDelay(RADIO_WAKE_LEAD_SEC * 1000u);
+    if (!txGuardDue(rtc_read_counter())) done = tryTx(frame, size);
+  }
+  Safety_Begin(STAGE_RADIO, 10000u);
+  HAL_NVIC_DisableIRQ(EXTI2_IRQn);
+  /* Quiesce a late TX interrupt before putting the radio back to sleep.
+   * Hold reset on a bus fault. Normal slot startup always re-arms EXTI2. */
+  /* TXDONE normally shuts the PA down in the ISR. Do it here on timeout. */
+  uint8_t paOff = done || (loraInitialized && rf_set_ldo_pa_off() == RF_OK);
+  if (!loraInitialized || rf_deepsleep() != RF_OK || !paOff)
+    HAL_GPIO_WritePin(LORA_RST_GPIO_Port, LORA_RST_Pin, GPIO_PIN_RESET);
+  rf_set_transmit_flag(RADIO_FLAG_IDLE);
+  loraInitialized = 0u;
+  Safety_Begin(STAGE_MAIN, 15000u);
+  printf("[PRE5] TX=%u, radio off\r\n", (unsigned)done);
+  return done;
+}
+
+static uint8_t loraTx(const char *msg, uint8_t txMode)
+{
+  const uint8_t withRx = (txMode == TX_PERIODIC);
   char frame[TX_LEN];
   const char *out = msg;
 
@@ -849,6 +883,7 @@ static uint8_t loraTx(const char *msg, uint8_t withRx)
   crc = loraCrc16(txbuf, (uint16_t)(len + 1u));
   txbuf[len + 1u] = (uint8_t)(crc & 0xFFu);
   txbuf[len + 2u] = (uint8_t)(crc >> 8);
+  if (txMode == TX_PRE_FIX) return sendPreFixOnce(txbuf, (uint8_t)(len + 3u));
   /* Routine reports are never duplicated. On failure rebuild before the
    * existing TXTO diagnostic. The four-hour recovery gets bounded retries. */
   uint8_t recovery = txGuardDue(rtc_read_counter());
@@ -952,7 +987,11 @@ static void sendReadInfoMessage(void)
 {
   char tx_msg[TX_LEN];
 
-  /* out-of-range value (12+): clamp to 0 = report all kinds, in order */
+  /* Keep the automatic list at 11 frames. Query pre5 explicitly. */
+  if (readInfoValue == 12u) {
+    sendComAckMessage("pre5", gpsPre5Enabled ? "1" : "0");
+    return;
+  }
   if (readInfoValue == 10u) {
     char minutes[12];
     snprintf(minutes, sizeof(minutes), "%lu", (unsigned long)gpsExtendMin);
@@ -1178,7 +1217,7 @@ static void fmtRxBytes(uint32_t bytes, char *buf, size_t len)
   }
 }
 
-static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
+static void sendGpsPositionMessage(uint8_t hasFix, uint8_t txMode,
                                    uint32_t searchSec, uint32_t rxBytes,
                                    const char *status)
 {
@@ -1189,7 +1228,7 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
   char bytes[12] = "";
   char counter[12] = "";
   const char *verField = hasFix ? "" : "|" GPS_VER_TAG;  /* 失败帧末尾追加固件标签 */
-  int msgType = useGpsType ? MSG_TYPE_GPS : MSG_TYPE_UP_GPS;
+  int msgType = txMode == TX_PERIODIC ? MSG_TYPE_GPS : MSG_TYPE_UP_GPS;
   txCountNext();
 #if TX_COUNT_ENABLE
   snprintf(counter, sizeof(counter), "%lu|", (unsigned long)tx_count);
@@ -1216,7 +1255,7 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t useGpsType,
     printf("[GPS] invalid frame length %d\r\n", n);
     return;
   }
-  if (loraTx(tx_msg, useGpsType) && useGpsType) markPeriodicReport();
+  if (loraTx(tx_msg, txMode) && txMode == TX_PERIODIC) markPeriodicReport();
 }
 
 
@@ -1383,6 +1422,14 @@ static void gpsPreSearch(void)
     gpsFailureStatus(gpsPreStatus, &gpsSignal, HAL_GetTick(), gpsPreBytes, reason);
   }
   if (!gpsExtLimit) gpsPowerOff();
+  /* Only here, once per scheduled presearch. Keep Axx and the actual
+   * coordinates intact for the regular type 1 after STOP/deep sleep. */
+  if (gpsPre5Enabled && gpsPreFixOk && !txGuardDue(rtc_read_counter()) &&
+      gpsEarlyAllowed(nextTxTimestamp, getCurrentTimestamp())) {
+    char earlyStatus[GPS_STATUS_SIZE];
+    gpsSuccessStatus(earlyStatus, 'P', gpsFix.sats);
+    sendGpsPositionMessage(1u, TX_PRE_FIX, gpsPreSec, gpsPreBytes, earlyStatus);
+  }
   printf("[GPS] pre fix=%u sec=%lu extend_max=%lus\r\n", gpsPreFixOk,
       (unsigned long)gpsPreSec, (unsigned long)(gpsExtLimit / 1000u));
 }
@@ -3153,6 +3200,23 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
             Safety_Reset(RESET_REMOTE);
           }
         }
+        /* 9|device|pre5|0 or 1, optional trailing delimiter. */
+        else if (strcmp(fields[2], "pre5") == 0 && field_count >= 4) {
+          if (cmdIsForMe(fields)) {
+            if ((field_count != 4 && !(field_count == 5 && !fields[4][0])) ||
+                (strcmp(fields[3], "0") && strcmp(fields[3], "1"))) break;
+            uint8_t enabled = (uint8_t)(fields[3][0] == '1');
+            if (enabled != gpsPre5Enabled) {
+              gpsPre5Enabled = enabled;
+              saveRuntimeSettings();
+            }
+            if (debugEnabled) {
+              snprintf(comAckCmd, sizeof(comAckCmd), "pre5");
+              snprintf(comAckVal, sizeof(comAckVal), "%u", (unsigned)gpsPre5Enabled);
+              comAckNeedReport = 1u;
+            }
+          }
+        }
         /* 9|device|extendtime|minutes, optional trailing delimiter. */
         else if (strcmp(fields[2], "extm") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
@@ -3476,7 +3540,7 @@ static void OnMaster(void)
       uint32_t allowed = gpsBudget(cachedBatteryPercent, gpsExtendMin);
       if (allowed < gpsExtLimit) gpsExtLimit = allowed;
     }
-    sendGpsPositionMessage(gpsPreSearched && gpsPreFixOk, 1u, gpsPreSec, gpsPreBytes, gpsPreStatus);
+    sendGpsPositionMessage(gpsPreSearched && gpsPreFixOk, TX_PERIODIC, gpsPreSec, gpsPreBytes, gpsPreStatus);
   } else {
     if (gpsPowerState) gpsPowerOff();
     gpsExtLimit = 0;
@@ -3531,7 +3595,7 @@ static void OnMaster(void)
       HAL_Delay(200u + (HAL_GetUIDw0() ^ HAL_GetTick() ^ HAL_GetUIDw2()) % 801u);
       char status[GPS_STATUS_SIZE];
       gpsSuccessStatus(status, 'R', gpsFix.sats);
-      sendGpsPositionMessage(1u, 0u, gpsLatchedSec, gpsRxCount, status);
+      sendGpsPositionMessage(1u, TX_AUXILIARY, gpsLatchedSec, gpsRxCount, status);
     }
   }
   gpsLatched = 0;

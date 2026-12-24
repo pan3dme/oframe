@@ -100,9 +100,10 @@ for(let key=0;key<magics.length;key++) save(key,Buffer.from([key,0,0,0]));
 for(let key=0;key<magics.length;key++) check(load(key).equals(Buffer.from([key,0,0,0])),'all seven keys '+key);
 // Migrate the old version marker to the journaled version/mode/debug record.
 cut=Infinity;tearMode=false;flash=Buffer.alloc(PAGE*8,255);
-const oldVersion=Buffer.from([36,0,0,0,255,1,0x46,0x52]);
-const newVersion=Buffer.concat([Buffer.from([38,0,0,0,255,1,0x46,0x52]),Buffer.alloc(4)]);
-newVersion.writeUInt32LE(915000000,8);
+const oldVersion=Buffer.concat([Buffer.from([38,0,0,0,255,1,0x46,0x52]),Buffer.alloc(4)]);
+oldVersion.writeUInt32LE(915000000,8);
+const newVersion=Buffer.concat([oldVersion,Buffer.from([1,0,0,0])]);
+newVersion.writeUInt32LE(39,0);
 save(0,oldVersion);const versionBaseline=Buffer.from(flash);
 steps=0;save(0,newVersion);const versionSteps=steps;
 for(const torn of [false,true])for(let c=0;c<=versionSteps;c++){
