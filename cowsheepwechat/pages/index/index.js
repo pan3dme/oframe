@@ -1110,7 +1110,8 @@ Page({
   },
 
   // ========== 实时定位：取该设备上报坐标 → 打开单设备定位地图（类似地图中心） ==========
-  // 优先级：① device_gps 缓存表（getDeviceGpsAll，地图中心打开过就有）→ ② 首页 deviceInfo.lorastr → ③ 首页已加载记录
+  // 数据源与设备列表页对齐：① device_sync 最新上报(列表绿点依据) ② device_gps 有效GPS表
+  //                          ③ 首页 deviceInfo.lorastr ④ 首页已加载记录；均排除 0,0 失败帧
   onRealtimeLocateTap() {
     const deviceId = this.data.selectedDeviceId
     if (!deviceId) return
@@ -1132,19 +1133,32 @@ Page({
       })
     }
 
-    // ① 优先读 getDeviceGpsAll 缓存表中该设备的定位坐标（之前打开过地图中心时已缓存）
+    // ① 优先读 device_sync 表最新上报（正是设备列表显示绿点/坐标有效的那条数据）
+    const syncRec = dataCache.getCachedDeviceSyncRecord(deviceId)
+    const syncCoord = syncRec ? that._parseCoordFromLora(syncRec.lorastr) : null
+    console.log('[实时定位] device_sync 最新上报:', syncRec
+      ? ('time=' + (syncRec.rawTime || '-') + ' lorastr=' + (syncRec.lorastr || '-') +
+         ' → 坐标=' + (syncCoord ? ('lat=' + syncCoord.lat + ' lng=' + syncCoord.lng) : '无'))
+      : '无')
+    if (syncCoord) {
+      open(syncCoord, syncRec.rawTime || '', syncRec.lorastr || '', syncRec.upDateDevice || '')
+      return
+    }
+
+    // ② device_gps 有效GPS表（getDeviceGpsAll，地图中心打开过或蓝牙定位后写入）
     const gpsRec = dataCache.getCachedDeviceGps(deviceId)
     console.log('[实时定位] device_gps 缓存:', gpsRec
       ? ('deviceId=' + gpsRec.deviceId + ' lat=' + gpsRec.lat + ' lng=' + gpsRec.lng +
          ' time=' + (gpsRec.rawTime || '-') + ' ts=' + (gpsRec.ts || '-') +
          ' lorastr=' + (gpsRec.lorastr || '-'))
       : ('缓存中无设备 ' + deviceId + ' 的定位记录'))
-    if (gpsRec && gpsRec.lat && gpsRec.lng) {
+    if (gpsRec && gpsRec.lat != null && gpsRec.lng != null &&
+        !(gpsRec.lat === 0 && gpsRec.lng === 0)) {
       open({ lat: gpsRec.lat, lng: gpsRec.lng }, gpsRec.rawTime || '', gpsRec.lorastr || '', gpsRec.upDateDevice || '')
       return
     }
 
-    // ② 首页已加载的最新记录坐标
+    // ③ 首页已加载的最新记录坐标
     const info = that.data.deviceInfo || {}
     const lorastr = info.lorastr || ''
     const rawTime = info.rawTime || ''
@@ -1154,21 +1168,19 @@ Page({
       open(coord, rawTime, lorastr, '')
       return
     }
-    // ③ 兜底：从首页已加载的定位/跟踪记录中取最新一条
+    // ④ 兜底：从首页已加载的定位/跟踪记录中取最新一条
     const list = that.data.recordList || []
     console.log('[实时定位] recordList 共', list.length, '条，逐条解析坐标...')
     for (let i = 0; i < list.length; i++) {
       const r = list[i]
       const c = (r.msgType === '1' || r.msgType === '5') ? that._parseCoordFromLora(r.lorastr) : null
-      console.log('[实时定位] record[' + i + '] msgType=' + (r.msgType || '-') +
-        ' time=' + (r.rawTime || '-') + ' lorastr=' + (r.lorastr || '-') +
-        ' → 坐标:', c ? ('lat=' + c.lat + ' lng=' + c.lng) : '无')
       if (c) {
         open(c, r.rawTime || '', r.lorastr || '', r.upDateDevice || '')
         return
       }
     }
     console.warn('[实时定位] 所有来源均无有效坐标:', deviceId,
+      '| device_sync:', syncRec ? (syncRec.lorastr || '-') : '无',
       '| device_gps缓存:', !!gpsRec,
       '| deviceInfo.lorastr:', lorastr || '-',
       '| recordList:', list.length, '条')
@@ -1176,16 +1188,20 @@ Page({
   },
 
   // 从 lorastr 第3段解析经纬度，如 "1|v4-22|26.52968,109.39078|1.0|5.1"
+  // 与设备列表 _isInvalidGpsLorastr 口径一致：定位帧(1/5)坐标 0,0 视为定位失败，返回 null
   _parseCoordFromLora(lorastr) {
     if (!lorastr || lorastr === '-') return null
     const segs = String(lorastr).split(/[｜|]/)
     if (segs.length < 3 || !segs[2]) return null
+    const type = (segs[0] || '').trim()
+    if (type !== '1' && type !== '5') return null
     const parts = segs[2].split(/[,，]\s*/)
     if (parts.length < 2) return null
     const lat = parseFloat(parts[0])
     const lng = parseFloat(parts[1])
     if (isNaN(lat) || isNaN(lng)) return null
     if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null
+    if (lat === 0 && lng === 0) return null
     return { lat: lat, lng: lng }
   },
 
