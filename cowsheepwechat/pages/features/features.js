@@ -62,6 +62,11 @@ Page({
         label: '电量走势',
         minLevel: 1
       },
+      {
+        id: 11,
+        label: '数据分析',
+        minLevel: 1
+      },
     ],
     // 按用户 level 过滤后的可见按钮列表（wxml 渲染用）
     visibleFeatureBtns: []
@@ -152,6 +157,9 @@ Page({
           wx.showToast({ title: '跳转失败: ' + (err && err.errMsg ? err.errMsg : '未知'), icon: 'none', duration: 3000 })
         }
       })
+    } else if (id === 11) {
+      // 数据分析
+      wx.navigateTo({ url: '/pages/data-analysis/data-analysis' })
     }
   },
 

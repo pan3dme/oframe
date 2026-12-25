@@ -1,0 +1,89 @@
+<!--pages/range-map/range-map.wxml — 从缓存收敛设备大致位置并画范围圆圈-->
+<navigation-bar title="设备范围估计" back="{{true}}" color="black" background="#FFF"></navigation-bar>
+<canvas type="2d" id="dotGreenCanvas" style="width:28px;height:28px;position:fixed;left:-9999px"></canvas>
+<canvas type="2d" id="dotGrayCanvas" style="width:28px;height:28px;position:fixed;left:-9999px"></canvas>
+
+<view class="page-body">
+  <map id="rangeMap" class="map"
+    latitude="{{centerLat}}" longitude="{{centerLng}}" scale="{{scale}}"
+    circles="{{circles}}" markers="{{markers}}" enable-satellite="{{true}}" show-location="{{false}}"
+    bindregionchange="onRegionChange" />
+
+  <!-- 底部悬浮面板（默认收起，点击抓手/摘要展开） -->
+  <view class="panel {{panelExpanded ? 'panel-expanded' : ''}}">
+    <view class="panel-handle" bindtap="onTogglePanel">
+      <view class="handle-bar"></view>
+    </view>
+
+    <!-- 天数 + 设备选择（始终可见） -->
+    <view class="panel-row">
+      <view class="day-tabs">
+        <view class="day-tab {{selectedDays === item ? 'day-tab-active' : ''}}"
+          wx:for="{{dayOptions}}" wx:key="*this" data-days="{{item}}" bindtap="onDayTap">最近{{item}}天</view>
+      </view>
+      <picker mode="selector" range="{{deviceLabels}}" value="{{selectedIndex}}" bindchange="onDeviceChange" wx:if="{{deviceOptions.length}}">
+        <view class="picker-btn">切换设备 ▾</view>
+      </picker>
+    </view>
+
+    <!-- 收起态：一行精简摘要 -->
+    <view class="summary" bindtap="onTogglePanel" wx:if="{{!panelExpanded}}">
+      <block wx:if="{{result}}">
+        <text class="summary-name">{{result.label}}</text>
+        <text class="summary-radius">{{result.radiusText}}</text>
+        <view class="src-tag src-{{result.sourceLevel}}">{{result.sourceText}}</view>
+      </block>
+      <text class="summary-name" wx:if="{{!result && loading}}">⏳ 正在收敛缓存数据…</text>
+      <text class="summary-name" wx:if="{{!result && !loading && noCache}}">暂无缓存，点此查看</text>
+      <text class="summary-name" wx:if="{{!result && !loading && !noCache && !deviceOptions.length}}">未找到可用设备记录</text>
+      <text class="summary-arrow">展开 ▴</text>
+    </view>
+
+    <!-- 展开态：完整详情 -->
+    <block wx:if="{{panelExpanded}}">
+      <view class="model-info" wx:if="{{modelInfo}}">{{modelInfo}}</view>
+      <view class="cache-info" wx:if="{{cacheInfo}}">{{cacheInfo}}</view>
+
+      <!-- 无缓存 -->
+      <view class="empty" wx:if="{{noCache}}">
+        <view class="empty-title">暂无「最近 {{selectedDays}} 天」缓存</view>
+        <view class="empty-desc">请返回「数据分析」页下载对应天数，再回来查看。</view>
+        <button class="go-btn" bindtap="onGoDownload">← 返回下载数据</button>
+      </view>
+      <view class="empty" wx:elif="{{loading}}">⏳ 正在收敛缓存数据…</view>
+      <view class="empty" wx:elif="{{!deviceOptions.length}}">缓存中未找到可用的设备上报记录</view>
+
+      <!-- 结果卡片 -->
+      <block wx:elif="{{result}}">
+        <view class="res-head">
+          <view class="res-name">{{result.label}}</view>
+          <view class="src-tag src-{{result.sourceLevel}}">{{result.sourceText}}</view>
+        </view>
+        <view class="res-grid">
+          <view class="res-cell">
+            <text class="res-k">范围圆心</text>
+            <text class="res-v">{{result.coordText}}</text>
+          </view>
+          <view class="res-cell">
+            <text class="res-k">大致半径</text>
+            <text class="res-v res-green">{{result.radiusText}}</text>
+          </view>
+          <view class="res-cell">
+            <text class="res-k">最后记录</text>
+            <text class="res-v">{{result.lastTypeText}}</text>
+            <text class="res-sub">{{result.lastTime}}</text>
+          </view>
+          <view class="res-cell">
+            <text class="res-k">GPS 收敛</text>
+            <text class="res-v">{{result.innerCount}} 内点 / {{result.outlierCount}} 剔除</text>
+            <text class="res-sub" wx:if="{{result.sampleCount}}">指纹样本 {{result.sampleCount}} 条</text>
+          </view>
+        </view>
+        <view class="tips">
+          <view class="tip" wx:for="{{result.tips}}" wx:key="*this">· {{item}}</view>
+        </view>
+        <view class="res-foot">绿点/绿圈=当前设备收敛范围，灰点=其它已收敛设备；圆圈为大致估计，非精确定位</view>
+      </block>
+    </block>
+  </view>
+</view>

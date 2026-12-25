@@ -1247,6 +1247,28 @@ function setMapSelectedDevice(deviceId) {
   } catch (e) { /* ignore */ }
 }
 
+// ==================== 设备范围估计页上次所选设备（与首页/地图选中独立） ====================
+const RANGE_SELECTED_KEY = 'range_selected_device_id'
+
+function getRangeSelectedDevice() {
+  try {
+    const v = wx.getStorageSync(RANGE_SELECTED_KEY)
+    return v ? String(v) : ''
+  } catch (e) {
+    return ''
+  }
+}
+
+function setRangeSelectedDevice(deviceId) {
+  try {
+    if (deviceId) {
+      wx.setStorageSync(RANGE_SELECTED_KEY, String(deviceId))
+    } else {
+      wx.removeStorageSync(RANGE_SELECTED_KEY)
+    }
+  } catch (e) { /* ignore */ }
+}
+
 // ==================== 地图图层状态缓存（持久化，跨次进入地图页恢复显示状态） ====================
 // 用途：用户在地图页点击左下角"图层"按钮开启/切换等级后，状态写入本地；
 // 下次进入地图页 onLoad 时恢复相同的"是否显示道路+地名"以及"显示等级"。
@@ -1468,6 +1490,8 @@ module.exports = {
   setHomeSelectedDevice,
   getMapSelectedDevice,
   setMapSelectedDevice,
+  getRangeSelectedDevice,
+  setRangeSelectedDevice,
   getMapLayerState,
   setMapLayerState,
   restoreFromStorage,

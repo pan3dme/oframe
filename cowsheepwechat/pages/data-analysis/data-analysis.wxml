@@ -1,0 +1,41 @@
+<!--pages/data-analysis/data-analysis.wxml — 缓存云端数据与分析入口-->
+<navigation-bar title="数据分析" back="{{true}}" color="black" background="#FFF"></navigation-bar>
+
+<scroll-view class="page-body" scroll-y>
+  <!-- 下载并缓存云端数据 -->
+  <view class="card">
+    <view class="card-title">📥 下载并缓存云端数据</view>
+    <view class="card-desc">下过即缓存，重复点击不再下载；缓存超过 7 天自动删除。分析页直接读缓存，不重复下载。</view>
+    <view class="dl-row">
+      <view class="dl-btn {{days === 1 ? 'dl-btn-active' : ''}} {{downloading ? 'dl-btn-disabled' : ''}}" data-days="1" bindtap="onDownloadTap">
+        <text class="dl-btn-text">最近 1 天</text>
+        <text class="cached-tag" wx:if="{{cachedMap[1]}}">✓已缓存</text>
+      </view>
+      <view class="dl-btn {{days === 2 ? 'dl-btn-active' : ''}} {{downloading ? 'dl-btn-disabled' : ''}}" data-days="2" bindtap="onDownloadTap">
+        <text class="dl-btn-text">最近 2 天</text>
+        <text class="cached-tag" wx:if="{{cachedMap[2]}}">✓已缓存</text>
+      </view>
+      <view class="dl-btn {{days === 7 ? 'dl-btn-active' : ''}} {{downloading ? 'dl-btn-disabled' : ''}}" data-days="7" bindtap="onDownloadTap">
+        <text class="dl-btn-text">最近 7 天</text>
+        <text class="cached-tag" wx:if="{{cachedMap[7]}}">✓已缓存</text>
+      </view>
+    </view>
+    <view class="dl-status" wx:if="{{downloading}}">⏳ 正在拉取并缓存…{{progress}}</view>
+    <view class="dl-status dl-err" wx:elif="{{errorMsg}}">{{errorMsg}}</view>
+    <view class="dl-result" wx:elif="{{result}}">
+      <view class="result-info">{{result.summary}}</view>
+    </view>
+  </view>
+
+  <!-- 分析入口 -->
+  <view class="card">
+    <view class="card-title">📊 数据分析</view>
+    <view class="card-desc">读取本地缓存数据进行分析；若尚未缓存，请先点上方按钮下载对应天数。</view>
+    <view class="extra-grid">
+      <view class="extra-btn {{item.id > 3 ? 'extra-btn-placeholder' : ''}}" wx:for="{{extraBtns}}" wx:key="id" data-id="{{item.id}}" bindtap="onExtraTap">
+        <text class="extra-icon">{{item.icon}}</text>
+        <text class="extra-label">{{item.label}}</text>
+      </view>
+    </view>
+  </view>
+</scroll-view>

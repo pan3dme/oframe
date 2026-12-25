@@ -1,0 +1,347 @@
+// utils/analysis-cache.js — 数据分析本地缓存
+// 下载页按 1/2/7 天把云端原始日志拉取并缓存到本地文件；
+// 分析页直接读缓存做统计，避免重复下载。
+
+const PAGE_LIMIT = 100
+const MAX_PAGES = 300
+const CACHE_TTL_DAYS = 7     // 缓存有效期：超过 7 天视为过期并删除
+const CACHE_FILE_RE = /^analysis_cache_(\d+)d\.json$/
+
+function _app() {
+  try { return (typeof getApp === 'function') ? getApp() : null } catch (e) { return null }
+}
+function _apiUrl() {
+  const a = _app()
+  return (a && a.globalData && a.globalData.api_device_Url) || ''
+}
+function _wechatId() {
+  const a = _app()
+  return (a && typeof a.getWechatId === 'function') ? a.getWechatId() : ''
+}
+function _now() {
+  const a = _app()
+  return (a && typeof a.formatTime === 'function') ? a.formatTime() : ''
+}
+
+// 墙面时间 → Date.UTC 毫秒（与 battery-chart.js 一致，显示时用 getUTC* 还原）
+function parseWallTime(s) {
+  const m = String(s || '').match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?/)
+  if (!m) return 0
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0))
+}
+
+function cachePath(days) {
+  return wx.env.USER_DATA_PATH + '/analysis_cache_' + days + 'd.json'
+}
+
+function saveCache(days, rows, cb) {
+  const payload = {
+    days: days,
+    fetchedAt: _now(),
+    fetchedAtMs: Date.now(),
+    count: rows.length,
+    rows: rows
+  }
+  try {
+    wx.getFileSystemManager().writeFile({
+      filePath: cachePath(days),
+      data: JSON.stringify(payload),
+      encoding: 'utf8',
+      success: () => cb && cb(null, payload),
+      fail: (err) => cb && cb(err)
+    })
+  } catch (e) {
+    cb && cb(e)
+  }
+}
+
+// 缓存是否超过 7 天（无时间戳也按过期处理）
+function isExpired(payload) {
+  if (!payload || !payload.fetchedAtMs) return true
+  return (Date.now() - payload.fetchedAtMs) > CACHE_TTL_DAYS * 86400000
+}
+
+function deleteCache(days, cb) {
+  try {
+    wx.getFileSystemManager().unlink({
+      filePath: cachePath(days),
+      success: () => cb && cb(null),
+      fail: () => cb && cb(null)   // 文件不存在也算删除成功
+    })
+  } catch (e) {
+    cb && cb(null)
+  }
+}
+
+// 读取缓存；若超过 7 天则删除并当作无缓存
+function loadCache(days, cb) {
+  try {
+    wx.getFileSystemManager().readFile({
+      filePath: cachePath(days),
+      encoding: 'utf8',
+      success: (res) => {
+        let payload
+        try { payload = JSON.parse(res.data) } catch (e) { payload = null }
+        if (!payload || !Array.isArray(payload.rows) || isExpired(payload)) {
+          deleteCache(days, () => cb && cb(null))
+          return
+        }
+        cb && cb(null, payload)
+      },
+      fail: (err) => cb && cb(err)
+    })
+  } catch (e) {
+    cb && cb(e)
+  }
+}
+
+// 启动时清理所有超过 7 天的缓存文件
+function cleanExpiredCaches(cb) {
+  let fs
+  try { fs = wx.getFileSystemManager() } catch (e) { cb && cb(); return }
+  let files
+  try { files = fs.readdirSync(wx.env.USER_DATA_PATH) } catch (e) { cb && cb(); return }
+  const targets = (files || []).filter(f => CACHE_FILE_RE.test(f))
+  let done = 0
+  const finish = () => { if (++done >= targets.length) cb && cb() }
+  if (!targets.length) { cb && cb(); return }
+  targets.forEach(f => {
+    const full = wx.env.USER_DATA_PATH + '/' + f
+    fs.readFile({
+      filePath: full,
+      encoding: 'utf8',
+      success: (res) => {
+        let payload
+        try { payload = JSON.parse(res.data) } catch (e) { payload = null }
+        if (!payload || isExpired(payload)) {
+          fs.unlink({ filePath: full, success: finish, fail: finish })
+        } else {
+          finish()
+        }
+      },
+      fail: finish
+    })
+  })
+}
+
+// 展平单条云端记录（与 cloud-records.js parseRecordList 一致）
+function flattenRow(record) {
+  const attr = {}
+  if (record.attributes && Array.isArray(record.attributes)) {
+    record.attributes.forEach(i => { attr[i.columnName] = i.columnValue })
+  }
+  if (record.primaryKey && Array.isArray(record.primaryKey)) {
+    record.primaryKey.forEach(i => { attr[i.name] = i.value })
+  }
+  const deviceId = attr.deviceId || attr.deviceid || record.deviceId || record.deviceid || '-'
+  const upDateDevice = attr.upDateDevice || attr.updatedevice || record.upDateDevice || record.updatedevice || '-'
+  const lorastr = attr.lorastr || record.lorastr || '-'
+  const time = attr.time || record.time || '-'
+  const rssi = attr.rssi != null ? attr.rssi : (record.rssi != null ? record.rssi : '')
+  const snr = attr.snr != null ? attr.snr : (record.snr != null ? record.snr : '')
+  const msgType = lorastr && lorastr !== '-' ? (lorastr.split('|')[0] || '-') : '-'
+  return {
+    time: time, deviceId: deviceId, upDateDevice: upDateDevice,
+    lorastr: lorastr, rssi: rssi, snr: snr, msgType: msgType,
+    _ts: parseWallTime(time)
+  }
+}
+
+// 拉取最近 days 天全部云端数据并写入本地缓存；分页按最新在前，遇到整页早于截止时间即停
+function fetchAndCache(days, onProgress, cb) {
+  const cutoff = parseWallTime(_now()) - days * 86400000
+  const acc = []
+  _fetchPage(0, cutoff, acc, onProgress, (err) => {
+    if (err) { cb && cb(err); return }
+    saveCache(days, acc, (err2, payload) => {
+      if (err2) { cb && cb(err2); return }
+      cb && cb(null, payload)
+    })
+  })
+}
+
+function _fetchPage(page, cutoff, acc, onProgress, cb) {
+  wx.request({
+    url: _apiUrl(),
+    method: 'POST',
+    data: {
+      action: 'getlastlog',
+      info: { page: page, limit: PAGE_LIMIT, wechatid: _wechatId() },
+      time: _now()
+    },
+    timeout: 15000,
+    success(res) {
+      const rawList = (res.data && res.data.data) || (Array.isArray(res.data) ? res.data : [])
+      let pageMaxMs = -Infinity
+      for (let i = 0; i < rawList.length; i++) {
+        const row = flattenRow(rawList[i])
+        if (!isNaN(row._ts)) pageMaxMs = Math.max(pageMaxMs, row._ts)
+        if (!isNaN(row._ts) && row._ts >= cutoff) acc.push(row)
+      }
+      const done = rawList.length < PAGE_LIMIT ||
+        (pageMaxMs > -Infinity && pageMaxMs < cutoff) ||
+        (page + 1 >= MAX_PAGES)
+      if (done) {
+        cb && cb(null)
+      } else {
+        onProgress && onProgress(acc.length)
+        _fetchPage(page + 1, cutoff, acc, onProgress, cb)
+      }
+    },
+    fail(err) {
+      console.error('[分析缓存] 拉取失败:', err)
+      cb && cb(err)
+    }
+  })
+}
+
+// 判断已有更长天数缓存能否派生出目标天数：
+//   数据按时间倒序存放，长缓存已完整覆盖短天数区间 → 按 cutoff 切出即可，无需重复下载
+//   要求：① 源缓存天数 > 目标天数；② 源缓存本身新鲜（下载时刻距今 ≤ DERIVE_FRESH_MS）；
+//         ③ 源缓存实际最早数据 ≤ 目标 cutoff（确保时间跨度真的覆盖到）
+const DERIVE_FRESH_MS = 2 * 3600000   // 源缓存下载时刻超过 2 小时视为不够新，改走正常下载
+
+function deriveCache(targetDays, cb) {
+  const cutoff = parseWallTime(_now()) - targetDays * 86400000
+  const now = Date.now()
+  let fs
+  try { fs = wx.getFileSystemManager() } catch (e) { cb && cb(null, null); return }
+  let files
+  try { files = fs.readdirSync(wx.env.USER_DATA_PATH) } catch (e) { cb && cb(null, null); return }
+  const cands = (files || []).map(f => {
+    const m = String(f).match(CACHE_FILE_RE)
+    return m ? { days: Number(m[1]), file: f } : null
+  }).filter(x => x && x.days > targetDays).sort((a, b) => b.days - a.days)
+
+  let idx = 0
+  function tryNext() {
+    if (idx >= cands.length) { cb && cb(null, null); return }
+    const c = cands[idx++]
+    loadCache(c.days, (err, payload) => {
+      if (err || !payload || !Array.isArray(payload.rows)) { tryNext(); return }
+      // 新鲜度：缓存是多久前下载的（而非设备最后上报时间，设备离线不影响覆盖判断）
+      if (!payload.fetchedAtMs || (now - payload.fetchedAtMs) > DERIVE_FRESH_MS) { tryNext(); return }
+      let minTs = Infinity
+      for (let i = 0; i < payload.rows.length; i++) {
+        const t = payload.rows[i]._ts
+        if (!isNaN(t) && t < minTs) minTs = t
+      }
+      // 覆盖度：源缓存最早记录要早于目标截止时间
+      if (!(minTs <= cutoff)) { tryNext(); return }
+      const sliced = payload.rows.filter(r => !isNaN(r._ts) && r._ts >= cutoff)
+      saveCache(targetDays, sliced, (err2, saved) => {
+        cb && cb(err2 || null, err2 ? null : saved)
+      })
+    })
+  }
+  tryNext()
+}
+
+// 电量归一：0~1 小数或 0~100 百分比 → 0~1，无效返回 null
+function parseBatteryValue(v) {
+  if (v === null || v === undefined || v === '') return null
+  const n = parseFloat(v)
+  if (isNaN(n) || n <= 0) return null
+  return n > 1 ? n / 100 : n
+}
+
+// 从展平后的缓存行提取电量点：{ deviceId, t(ms), pct }
+// 口径与 battery-chart.js 一致：对时2/定位1/跟踪5，电量在 parts[3]；
+// 实际设备ID在 parts[1]（中继转发时 deviceId 是中继）
+function extractBatteryPoints(rows) {
+  const out = []
+  ;(rows || []).forEach((row) => {
+    const lorastr = row.lorastr || ''
+    if (!lorastr || lorastr === '-') return
+    const parts = String(lorastr).split('|')
+    const type = parts[0]
+    if (type !== '1' && type !== '2' && type !== '5') return
+
+    const deviceId = parts[1] || (row.deviceId && row.deviceId !== '-' ? row.deviceId : '')
+    if (!deviceId) return
+
+    let t = 0
+    if (type === '2' && parts.length >= 3) {
+      const n = parseInt(parts[2], 10)
+      if (!isNaN(n) && n > 0) t = n < 1e10 ? n * 1000 : n
+    }
+    const timeMs = parseWallTime(row.time)
+    if (!t && timeMs > 0) t = timeMs
+    if (!t || isNaN(t)) return
+
+    const b = parts.length >= 4 ? parseBatteryValue(parts[3]) : null
+    if (b === null) return
+    out.push({ deviceId: deviceId, t: t, pct: Math.round(b * 1000) / 10 })
+  })
+  return out
+}
+
+// 从展平后的缓存行提取「上报事件」，供上报状态分析使用。
+// 只统计 1=定位 / 2=对时 两种帧（与 config/report-interval.js 口径一致），其余全部忽略
+// 只有对时帧(2)能算对时偏差：|设备时间(parts[2]) - 服务器接收时间(time)|
+// 实际设备ID在 parts[1]（中继转发时 row.deviceId 是中继）
+function extractReportPoints(rows) {
+  const out = []
+  const MIN_T = Date.UTC(2020, 0, 1)
+  const MAX_T = Date.now() + 2 * 86400000
+  ;(rows || []).forEach((row) => {
+    const lorastr = row.lorastr || ''
+    if (!lorastr || lorastr === '-') return
+    const parts = String(lorastr).split('|')
+    const type = parts[0]
+    // 只保留定位(1) / 对时(2)，其余类型（3/5/6/8...）一律忽略
+    if (type !== '1' && type !== '2') return
+
+    const deviceId = parts[1] || (row.deviceId && row.deviceId !== '-' ? row.deviceId : '')
+    if (!deviceId) return
+
+    const ts = parseWallTime(row.time)
+    if (!ts || isNaN(ts) || ts < MIN_T || ts > MAX_T) return
+
+    let delta = null
+    let deviceTs = 0
+    if (type === '2' && parts.length >= 3) {
+      const n = parseInt(parts[2], 10)
+      if (!isNaN(n) && n > 0) {
+        deviceTs = n < 1e10 ? n * 1000 : n
+        delta = Math.abs(deviceTs - ts)
+      }
+    }
+
+    let hasValidGps = null
+    if (type === '1') {
+      const coord = parts[2] || ''
+      const c = coord.split(',')
+      const lat = parseFloat(c[0])
+      const lng = parseFloat(c[1])
+      hasValidGps = !(isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180 || (lat === 0 && lng === 0))
+    }
+
+    out.push({
+      deviceId: deviceId,
+      ts: ts,
+      type: type,
+      delta: delta,
+      deviceTs: deviceTs,
+      hasValidGps: hasValidGps,
+      rssi: row.rssi,
+      snr: row.snr
+    })
+  })
+  return out
+}
+
+module.exports = {
+  cachePath: cachePath,
+  saveCache: saveCache,
+  loadCache: loadCache,
+  deleteCache: deleteCache,
+  cleanExpiredCaches: cleanExpiredCaches,
+  flattenRow: flattenRow,
+  fetchAndCache: fetchAndCache,
+  deriveCache: deriveCache,
+  parseWallTime: parseWallTime,
+  parseBatteryValue: parseBatteryValue,
+  extractBatteryPoints: extractBatteryPoints,
+  extractReportPoints: extractReportPoints
+}

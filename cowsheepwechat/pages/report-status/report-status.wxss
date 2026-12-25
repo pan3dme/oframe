@@ -1,0 +1,248 @@
+/* pages/report-status/report-status.wxss — 设备上报状态分析 */
+page {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #f5f5f5;
+  overflow: hidden;
+}
+
+.page-body {
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 40rpx;
+  box-sizing: border-box;
+}
+
+.card, .dev-card {
+  margin: 24rpx 24rpx 0;
+  padding: 24rpx;
+  background: #fff;
+  border-radius: 16rpx;
+  box-shadow: 0 2rpx 16rpx rgba(0, 0, 0, 0.05);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12rpx;
+}
+
+.card-title {
+  font-size: 32rpx;
+  font-weight: bold;
+  color: #333;
+  padding-left: 10rpx;
+  border-left: 6rpx solid #07c160;
+}
+
+.sort-btn {
+  font-size: 24rpx;
+  color: #07a050;
+  padding: 8rpx 18rpx;
+  border-radius: 999rpx;
+  background: #f0faf5;
+  border: 1rpx solid #d4edda;
+  flex-shrink: 0;
+}
+
+.sort-btn:active { background: #dcf3e5; }
+
+.card-desc {
+  font-size: 24rpx;
+  color: #888;
+  line-height: 1.6;
+  margin-bottom: 20rpx;
+}
+
+.dl-row {
+  display: flex;
+  gap: 16rpx;
+}
+
+.dl-btn {
+  flex: 1;
+  text-align: center;
+  height: 68rpx;
+  line-height: 68rpx;
+  font-size: 26rpx;
+  font-weight: 500;
+  border-radius: 12rpx;
+  background: #f0faf5;
+  color: #07a050;
+  border: 2rpx solid #c8ecd8;
+}
+
+.dl-btn-active {
+  background: #07c160;
+  color: #fff;
+  border-color: #07c160;
+}
+
+.cache-info {
+  margin-top: 16rpx;
+  font-size: 22rpx;
+  color: #999;
+}
+
+/* 概览 */
+.overview-card { padding: 20rpx 10rpx; }
+
+.ov-grid { display: flex; }
+
+.ov-item {
+  flex: 1;
+  text-align: center;
+}
+
+.ov-val {
+  font-size: 38rpx;
+  font-weight: 700;
+  color: #333;
+  line-height: 1.2;
+}
+
+.ov-label {
+  font-size: 22rpx;
+  color: #888;
+  margin-top: 6rpx;
+}
+
+.ov-danger { color: #e53935; }
+.ov-warn { color: #fb8c00; }
+.ov-blue { color: #8E24AA; }
+
+/* 设备卡片 */
+.dev-card { padding: 22rpx 24rpx; }
+
+.dev-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14rpx;
+}
+
+.dev-name {
+  font-size: 28rpx;
+  font-weight: 600;
+  color: #333;
+  flex: 1;
+  margin-right: 16rpx;
+}
+
+.status-tag {
+  font-size: 22rpx;
+  font-weight: 600;
+  padding: 6rpx 16rpx;
+  border-radius: 999rpx;
+  flex-shrink: 0;
+}
+
+.status-ok { color: #07a050; background: #eaf8ef; }
+.status-warn { color: #e67e00; background: #fff3e0; }
+.status-danger { color: #d93626; background: #fdeceb; }
+
+/* 异常原因标签 */
+.issue-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8rpx;
+  margin-bottom: 16rpx;
+}
+
+.type-tag {
+  font-size: 20rpx;
+  color: #555;
+  background: #eef1f4;
+  padding: 4rpx 12rpx;
+  border-radius: 8rpx;
+}
+
+.issue-tag {
+  font-size: 20rpx;
+  padding: 4rpx 12rpx;
+  border-radius: 8rpx;
+}
+
+.issue-ok { color: #07a050; background: #eaf8ef; }
+.issue-warn { color: #e67e00; background: #fff3e0; }
+.issue-danger { color: #d93626; background: #fdeceb; }
+
+/* 指标网格 */
+.dev-metrics {
+  display: flex;
+  gap: 10rpx;
+  margin-bottom: 16rpx;
+}
+
+.dm {
+  flex: 1;
+  background: #f8faf9;
+  border-radius: 10rpx;
+  padding: 12rpx 6rpx;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+}
+
+.dm-k {
+  font-size: 20rpx;
+  color: #999;
+  margin-bottom: 4rpx;
+}
+
+.dm-v {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #333;
+}
+
+.dm-purple { color: #8E24AA; }
+.dm-red { color: #e53935; }
+
+.dev-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 4rpx;
+  font-size: 21rpx;
+  color: #999;
+  padding-top: 12rpx;
+  border-top: 1rpx solid #f0f0f0;
+  line-height: 1.4;
+}
+
+/* 空状态 */
+.empty-card {
+  padding: 60rpx 30rpx;
+  text-align: center;
+}
+
+.empty-icon { font-size: 64rpx; margin-bottom: 16rpx; }
+
+.empty-title {
+  font-size: 30rpx;
+  font-weight: 600;
+  color: #444;
+  margin-bottom: 10rpx;
+}
+
+.empty-desc {
+  font-size: 24rpx;
+  color: #888;
+  line-height: 1.6;
+  margin-bottom: 24rpx;
+}
+
+.go-btn {
+  width: 100%;
+  height: 76rpx;
+  line-height: 76rpx;
+  font-size: 28rpx;
+  color: #fff;
+  background: #07c160;
+  border-radius: 12rpx;
+  margin: 0;
+}
+
+.go-btn::after { border: 0; }

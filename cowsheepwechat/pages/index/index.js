@@ -56,7 +56,7 @@ Page({
       { id: 'track',    label: '轨迹地图', color: '#F0A020', icon: '🗺' },
       { id: 'setting',  label: '设备设置', color: '#26A69A', icon: '⚙' },
       { id: 'battery',  label: '电量走势', color: '#1E88E5', icon: '🔋' },
-      { id: 'password', label: '修改密码', color: '#5C6BC0', icon: '🔑' },
+      { id: 'range',    label: '预估位置', color: '#5C6BC0', icon: '📍' },
       { id: 'logout',   label: '注销登入', color: '#EF5350', icon: '🚪' }
     ],
     // 中继设备功能按钮（有ProductKey，太阳能供电、无GPS定位）：数据列表/设置坐标/设备设置/修改密码/注销登入，与普通设备不同
@@ -951,6 +951,10 @@ Page({
       this.onBatteryChartTap()
       return
     }
+    if (id === 'range') {
+      this.onEstimateRangeTap()
+      return
+    }
     if (id === 'setcoord') {
       // 中继设置坐标：打开地图选点页，选点确定返回后在 onShow 确认并 insertlog 提交
       this.onSetCoordTap()
@@ -976,6 +980,22 @@ Page({
       url: '/pages/battery-chart/battery-chart?deviceId=' + encodeURIComponent(deviceId),
       fail: (err) => {
         console.error('[电量走势] 跳转失败:', JSON.stringify(err))
+        wx.showToast({ title: '跳转失败', icon: 'none' })
+      }
+    })
+  },
+
+  // 预估位置 → 跳转设备范围估计页（带当前设备ID，页面自动选中）
+  onEstimateRangeTap() {
+    const deviceId = this.data.selectedDeviceId || ''
+    if (!deviceId) {
+      wx.showToast({ title: '请先选择设备', icon: 'none' })
+      return
+    }
+    wx.navigateTo({
+      url: '/pages/range-map/range-map?deviceId=' + encodeURIComponent(deviceId),
+      fail: (err) => {
+        console.error('[预估位置] 跳转失败:', JSON.stringify(err))
         wx.showToast({ title: '跳转失败', icon: 'none' })
       }
     })

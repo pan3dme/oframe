@@ -22,7 +22,11 @@
     "pages/dtu-cmd/dtu-cmd",
     "pages/relay-dtu-cmd/relay-dtu-cmd",
     "pages/location-map/location-map",
-    "pages/battery-chart/battery-chart"
+    "pages/battery-chart/battery-chart",
+    "pages/data-analysis/data-analysis",
+    "pages/battery-health/battery-health",
+    "pages/report-status/report-status",
+    "pages/range-map/range-map"
   ],
   "tabBar": {
     "custom": true,

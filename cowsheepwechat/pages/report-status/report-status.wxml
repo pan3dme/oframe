@@ -1,0 +1,96 @@
+<!--pages/report-status/report-status.wxml — 设备上报状态分析（读缓存）-->
+<navigation-bar title="上报状态分析" back="{{true}}" color="black" background="#FFF"></navigation-bar>
+
+<scroll-view class="page-body" scroll-y>
+  <!-- 天数选择 + 排序 -->
+  <view class="card">
+    <view class="card-head">
+      <view class="card-title">📡 设备上报状态</view>
+      <view class="sort-btn" bindtap="onResort">⇅ {{sortLabel}}</view>
+    </view>
+    <view class="card-desc">只统计定位(1)/对时(2)两种上报帧，分析对时偏差、漏报丢包与定位情况。数据来自本地缓存，不重复下载。</view>
+    <view class="dl-row">
+      <view class="dl-btn {{selectedDays === item ? 'dl-btn-active' : ''}}"
+        wx:for="{{dayOptions}}" wx:key="*this"
+        data-days="{{item}}" bindtap="onDayTap">最近 {{item}} 天</view>
+    </view>
+    <view class="cache-info" wx:if="{{cacheInfo}}">{{cacheInfo}}</view>
+  </view>
+
+  <!-- 无缓存 -->
+  <view class="card empty-card" wx:if="{{noCache}}">
+    <view class="empty-icon">📭</view>
+    <view class="empty-title">暂无「最近 {{selectedDays}} 天」的缓存数据</view>
+    <view class="empty-desc">请返回「数据分析」页下载对应天数，再回来查看。</view>
+    <button class="go-btn" bindtap="onGoDownload">← 返回下载数据</button>
+  </view>
+
+  <view class="card empty-card" wx:elif="{{loading}}">
+    <view class="empty-desc">⏳ 正在分析缓存…</view>
+  </view>
+
+  <block wx:elif="{{overview}}">
+    <!-- 概览 -->
+    <view class="card overview-card">
+      <view class="ov-grid">
+        <view class="ov-item">
+          <view class="ov-val">{{overview.total}}</view>
+          <view class="ov-label">设备总数</view>
+        </view>
+        <view class="ov-item">
+          <view class="ov-val ov-danger">{{overview.danger}}</view>
+          <view class="ov-label">异常</view>
+        </view>
+        <view class="ov-item">
+          <view class="ov-val ov-warn">{{overview.warn}}</view>
+          <view class="ov-label">关注</view>
+        </view>
+        <view class="ov-item">
+          <view class="ov-val ov-blue">{{overview.avgDeltaText}}</view>
+          <view class="ov-label">平均偏差</view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 设备上报状态卡片 -->
+    <view class="dev-card" wx:for="{{devices}}" wx:key="deviceId">
+      <view class="dev-head">
+        <view class="dev-name">{{item.label}}</view>
+        <view class="status-tag status-{{item.statusLevel}}">{{item.statusText}}</view>
+      </view>
+
+      <!-- 设备类型 + 异常原因标签 -->
+      <view class="issue-row">
+        <text class="type-tag">{{item.deviceType}}</text>
+        <text class="issue-tag issue-{{x.level}}" wx:for="{{item.issues}}" wx:for-item="x" wx:key="text">{{x.text}}</text>
+      </view>
+
+      <!-- 关键指标：对时偏差 / 漏报 / 定位 -->
+      <view class="dev-metrics">
+        <view class="dm">
+          <text class="dm-k">平均偏差</text>
+          <text class="dm-v {{item.avgDeltaMinNum > 0 ? 'dm-purple' : ''}}">{{item.deltaAvgText}}</text>
+        </view>
+        <view class="dm">
+          <text class="dm-k">最大偏差</text>
+          <text class="dm-v">{{item.deltaMaxText}}</text>
+        </view>
+        <view class="dm">
+          <text class="dm-k">疑似丢包</text>
+          <text class="dm-v {{item.lossPct >= 10 ? 'dm-red' : ''}}">{{item.lossPct}}%</text>
+        </view>
+        <view class="dm">
+          <text class="dm-k">定位有效</text>
+          <text class="dm-v">{{item.gpsTotal ? (item.gpsRate + '%') : '—'}}</text>
+        </view>
+      </view>
+
+      <view class="dev-foot">
+        <text>上报 {{item.reportCount}} 次 · 周期 {{item.intervalMin}}分（实际节奏 {{item.rhythmText}}）</text>
+        <text>对时 {{item.syncCount}} 次 · 定位 {{item.posCount}} 次</text>
+        <text>漏报 {{item.missed}} 次 · 长静默 {{item.longSilences}} 次 · 最长间隔 {{item.maxGapText}}</text>
+        <text>最近上报 {{item.lastTime}}（距今 {{item.offlineText}}）</text>
+      </view>
+    </view>
+  </block>
+</scroll-view>

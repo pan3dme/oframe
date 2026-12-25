@@ -1,0 +1,121 @@
+// pages/data-analysis/data-analysis.js — 缓存云端数据 + 分析入口
+const analysisCache = require('../../utils/analysis-cache.js')
+
+Page({
+  data: {
+    days: 0,
+    downloading: false,
+    progress: '',
+    errorMsg: '',
+    result: null,          // { summary }
+    cachedMap: {},         // { 1: true, 2: false, 7: true } 已有有效缓存的天数
+    extraBtns: [
+      { id: 1, icon: '🔋', label: '电池健康分析' },
+      { id: 2, icon: '📡', label: '上报状态分析' },
+      { id: 3, icon: '🗺️', label: '设备范围估计' },
+      { id: 4, icon: '📶', label: '预留分析 4' },
+      { id: 5, icon: '⏱️', label: '预留分析 5' },
+      { id: 6, icon: '📋', label: '预留分析 6' }
+    ]
+  },
+
+  onLoad() {
+    // 清理超过 7 天的缓存，再刷新各天缓存状态
+    analysisCache.cleanExpiredCaches(() => this._refreshCachedDays())
+  },
+
+  onShow() {
+    this._refreshCachedDays()
+  },
+
+  _refreshCachedDays() {
+    const daysList = [1, 2, 7]
+    const map = {}
+    let done = 0
+    daysList.forEach(d => {
+      analysisCache.loadCache(d, (err, payload) => {
+        map[d] = !!(payload && !err)
+        if (++done === daysList.length) this.setData({ cachedMap: map })
+      })
+    })
+  },
+
+  // 命中有效缓存则直接跳过下载；否则拉取并缓存
+  onDownloadTap(e) {
+    if (this.data.downloading) return
+    const days = Number(e.currentTarget.dataset.days)
+    this.setData({ days, downloading: true, progress: '', errorMsg: '', result: null })
+    const that = this
+    analysisCache.loadCache(days, (err, payload) => {
+      if (!err && payload) {
+        that.setData({
+          downloading: false,
+          result: { summary: that._summaryOf(days, payload, true) }
+        })
+        return
+      }
+      // 精确缓存没有 → 尝试从已覆盖的更长天数缓存派生（零网络请求）
+      analysisCache.deriveCache(days, (errD, derived) => {
+        if (!errD && derived) {
+          that.setData({
+            downloading: false,
+            result: { summary: that._summaryOf(days, derived, true, '由已下载的长缓存切出') }
+          })
+          that._refreshCachedDays()
+          return
+        }
+        // 无长缓存可派生 → 下载
+        analysisCache.fetchAndCache(days, (count) => {
+          that.setData({ progress: '（已读取 ' + count + ' 条）' })
+        }, (err2, payload2) => {
+          if (err2) {
+            that.setData({ downloading: false, errorMsg: '下载失败，请重试' })
+            return
+          }
+          that.setData({ downloading: false, progress: '', result: { summary: that._summaryOf(days, payload2, false) } })
+          that._refreshCachedDays()
+        })
+      })
+    })
+  },
+
+  _summaryOf(days, payload, reused, note) {
+    const rows = payload.rows || []
+    let first = '', last = ''
+    if (rows.length) {
+      const ts = rows.map(r => r._ts).filter(t => !isNaN(t)).sort((a, b) => a - b)
+      if (ts.length) {
+        first = this._fmtWall(ts[0])
+        last = this._fmtWall(ts[ts.length - 1])
+      }
+    }
+    const prefix = reused ? '已有缓存，无需重复下载' : '已缓存'
+    return prefix + (note ? '（' + note + '）' : '') + '：最近 ' + days + ' 天 ' + rows.length + ' 条记录' +
+      (rows.length ? ('（' + first + ' ~ ' + last + '）') : '（无数据）') +
+      ' · 缓存于 ' + (payload.fetchedAt || '—')
+  },
+
+  _fmtWall(t) {
+    const d = new Date(t)
+    const pad2 = n => String(n).padStart(2, '0')
+    return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + ' ' + pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes())
+  },
+
+  onExtraTap(e) {
+    const id = Number(e.currentTarget.dataset.id)
+    if (id === 1) {
+      wx.navigateTo({ url: '/pages/battery-health/battery-health' })
+      return
+    }
+    if (id === 2) {
+      wx.navigateTo({ url: '/pages/report-status/report-status' })
+      return
+    }
+    if (id === 3) {
+      wx.navigateTo({ url: '/pages/range-map/range-map' })
+      return
+    }
+    const btn = this.data.extraBtns.find(b => b.id === id)
+    wx.showToast({ title: (btn ? btn.label : '该分析') + ' 暂未开放', icon: 'none' })
+  }
+})

@@ -1,0 +1,6 @@
+{
+  "navigationBarTitleText": "上报状态分析",
+  "usingComponents": {
+    "navigation-bar": "/components/navigation-bar/navigation-bar"
+  }
+}
