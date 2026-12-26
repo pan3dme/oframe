@@ -339,6 +339,106 @@ async function main(){
     assert.equal((await sync.history()).length,1)
     assert.equal(writes,2)
   })
+  await check('云状态区分试用、未备份、已备份、待同步和失败，核验不写入',async()=>{
+    reset()
+    assert.equal(sync.status().label,'测试中，未上传')
+    store.setStart(start)
+    add(1)
+    assert.ok(!sync.status().last)
+    await sync.sync()
+    assert.equal(sync.status().label,'已备份')
+    assert.equal(sync.status().count,1)
+    const v=await sync.verify()
+    assert.equal(v.matches,true)
+    assert.equal(v.count,1)
+    assert.equal(v.time,now)
+    add(2)
+    const r=await sync.sync()
+    assert.ok(r.pending)
+    assert.equal(sync.status().label,'有更新待备份')
+    assert.equal(sync.status().next,now+day)
+    assert.equal((await sync.verify()).matches,false)
+    assert.equal(writes,1)
+    offline=true
+    await sync.sync(true)
+    assert.equal(sync.status().label,'同步失败')
+    assert.equal(sync.status().last,now)
+    await assert.rejects(sync.verify())
+    offline=false
+    assert.equal(writes,1)
+    const k=Object.keys(objects)[0]
+    objects[k]=objects[k].replace('26.10001','27.10001')
+    await assert.rejects(sync.verify())
+  })
+  await check('共址测试读失败不误报上传失败，提示可定位且无签名泄露',async()=>{
+    reset()
+    const get=wx.downloadFile
+    wx.downloadFile=o=>o.fail({errMsg:'downloadFile:fail url not in domain list '+o.url})
+    const r=await sync.sync()
+    assert.equal(writes,0)
+    assert.ok(r.error)
+    assert.equal(sync.status().label,'测试中，未上传')
+    assert.match(r.message,/downloadFile.*mock\.oss-test\.aliyuncs\.com/)
+    assert.doesNotMatch(r.message,/Signature|Expires|mock-secret|OSSAccessKeyId/)
+    wx.downloadFile=get
+  })
+  await check('手动读写只发测试标记，私有上传失败和读回失败分别显示',async()=>{
+    reset()
+    const snapshot=remote.pack(sync.current(),start,[sample(1)],now-day)
+    await remote.upload(sync.current(),0,snapshot)
+    const formal=Object.keys(objects)[0]
+    const before=objects[formal]
+    const method=await sync.probe()
+    assert.equal(method,'downloadFile')
+    assert.equal((await sync.history()).length,1)
+    const probe=Object.keys(objects).find(k=>k!==formal)
+    assert.equal(Object.keys(objects).length,2)
+    assert.deepEqual(Object.keys(JSON.parse(objects[probe])).sort(),['check','time'])
+    failed=true
+    await assert.rejects(sync.probe(),/私有上传失败.*403/)
+    failed=false;denied=true
+    await assert.rejects(sync.probe(),/私有上传成功，读回失败.*403/)
+    denied=false
+    assert.equal(objects[formal],before)
+    assert.equal(store.startTime(),0)
+    assert.equal(Object.keys(files).length,0)
+  })
+  await check('404 未确认对象不存在、403 签名错误和超时均不覆盖原备份',async()=>{
+    reset()
+    store.setStart(start);add(1)
+    const get=wx.downloadFile
+    wx.downloadFile=o=>o.success({statusCode:404,data:'<Code>NoSuchBucket</Code>'})
+    assert.match((await sync.sync(true)).message,/存储空间不存在/)
+    wx.downloadFile=o=>o.success({statusCode:403,data:'<Code>SignatureDoesNotMatch</Code>'})
+    assert.match((await sync.sync(true)).message,/签名校验失败/)
+    wx.downloadFile=o=>o.fail({errMsg:'downloadFile:fail timeout'})
+    assert.match((await sync.sync(true)).message,/超时/)
+    assert.equal(writes,0)
+    wx.downloadFile=get
+  })
+  await check('downloadFile 域名未配置但 request 允许时，备份并读回成功',async()=>{
+    reset()
+    const get=wx.downloadFile
+    let req=0
+    wx.downloadFile=o=>o.fail({errMsg:'downloadFile:fail url not in domain list'})
+    wx.request=o=>{
+      req++
+      const path=new URL(o.url).pathname.slice(1)
+      const s=objects[path]
+      if(!s) return o.success({statusCode:404,data:'<Code>NoSuchKey</Code>'})
+      o.success({statusCode:o.header.Range?206:200,data:o.header.Range?s.slice(0,256):s})
+    }
+    store.setStart(start);add(5)
+    assert.equal((await sync.sync()).last,now)
+    assert.ok((await sync.verify()).matches)
+    assert.equal(writes,1)
+    assert.ok(req>0)
+    wx.request=o=>o.fail({errMsg:'request:fail url not in domain list'})
+    await assert.rejects(sync.verify(),/downloadFile 和 request/)
+    wx.downloadFile=get
+    assert.ok((await sync.verify()).matches)
+    delete wx.request
+  })
   await check('无下载缓存也可恢复；页面同步与版本选择不触发额外写入',async()=>{
     reset()
     store.setStart(start);add(2);await sync.sync()
@@ -361,6 +461,13 @@ async function main(){
     assert.equal(page.data.noCache,true)
     assert.ok(page.data.cloudText.includes('恢复'))
     assert.equal(page.data.cloudBusy,false)
+    assert.equal(writes,1)
+    assert.equal(page.data.cloudCount,1)
+    wx.showModal=o=>o.success({confirm:false})
+    page.onCloudTest()
+    assert.equal(writes,1)
+    await page.onVerifyCloud()
+    assert.ok(page.data.verifyText.includes('与本机一致'))
     assert.equal(writes,1)
     let choices
     wx.showActionSheet=o=>{choices=o.itemList}

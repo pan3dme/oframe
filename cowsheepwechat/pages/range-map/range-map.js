@@ -7,11 +7,13 @@ const store = require('../../utils/range-store.js')
 const cloud = require('../../utils/range-cloud.js')
 
 const farm = require('../../utils/farm-scope.js')
+const preview = require('../../utils/range-preview.js')
 const DAY_OPTIONS = [1, 2, 7]
 
 Page({
   data: {
     farmLabel: '', moveNames: [], moveIndex: 0, moving: false, suspect: '', lastCut: '',
+    timing: '', cloudBadge: '待检查', cloudCount: 0, cloudNext: '', verifyText: '', cloudOp: '', hdTiles: false,
     loading: false,
     cloudText: '登录后可同步指纹', cloudLast: '', cloudBusy: false, cloudWarn: false, conflict: false,
     noCache: false,
@@ -70,16 +72,16 @@ Page({
   },
 
   onLoad(options) {
+    this._opened = Date.now()
     this._paramDeviceId = options && options.deviceId ? decodeURIComponent(options.deviceId) : ''
     const days = Number(options && options.days)
     // 优先使用数据分析页传入的天数缓存；否则自动在已下载缓存中按 7→2→1 兜底
     this._preferredDays = DAY_OPTIONS.includes(days) ? days : 0
     this._openingOwner = store.owner()
-    this._makeIcons(() => {
-      if (this._unloaded) return
-      this._iconsReady = true
-      this._enterFarm()
-    })
+    this._iconGray = '/images/range-dot-gray.png'
+    this._iconGreen = '/images/range-dot-green.png'
+    this._iconsReady = true
+    this._enterFarm()
   },
 
   _enterFarm() {
@@ -95,7 +97,8 @@ Page({
     this._relaySet = Object.create(null)
     if (this._tileCache) this._clearAllOverlays()
     this._lastOverlayKey = ''
-    this.setData({ farmLabel: ctx ? ctx.username : '', selectedId: '', selectedIndex: 0,
+    this.setData({ cloudBadge: ctx ? '待检查' : '未登录', cloudOp: '', hdTiles: false, cloudNext: '',
+      cloudCount: 0, verifyText: '', timing: '', farmLabel: ctx ? ctx.username : '', selectedId: '', selectedIndex: 0,
       deviceOptions: [], deviceLabels: [], markers: [], circles: [], result: null,
       centerLat: 26.529950, centerLng: 109.390224, scale: 14,
       moveNames: [], moving: false, moveIndex: 0, suspect: '', lastCut: '',
@@ -104,6 +107,7 @@ Page({
       loading: false, noCache: false, error: ctx ? '' : '无法确认当前农场账号，请重新登录。' })
     if (!ctx) return
     this._updateDeployment()
+    this._updateCloudBadge()
     const cached = dataCache.getFarmDeviceCache()
     for (const r of (cached && cached.recordList) || []) {
       if (!r.deviceId) continue
@@ -120,32 +124,110 @@ Page({
   onShow() {
     if (!this._iconsReady) return
     if (this._farm !== store.owner()) { this._enterFarm(); return }
-    if (this._readyForSync && !this.data.loading) this._syncCloud(false)
+    if (this._reloadOnShow) {
+      this._reloadOnShow = false
+      this._loadCache()
+      return
+    }
+    if (this._readyForSync && !this.data.loading && !this.data.verifyText) this._syncCloud(false)
   },
 
   _cloudDate(ms) {
     return ms ? getApp().formatTime(new Date(ms)) : ''
   },
 
+  _updateCloudBadge() {
+    if (!this._activeFarm()) return
+    const s = cloud.status()
+    const t = this._cloudDate(s.last)
+    const count = s.count ? ' · ' + s.count + ' 条' : ''
+    this.setData({
+      cloudBadge: s.label + count, cloudLast: t, cloudCount: s.count || 0,
+      cloudWarn: s.warn, cloudNext: s.label === '有更新待备份' && s.next > Date.now() ? this._cloudDate(s.next) : ''
+    })
+  },
+
+  onCloudTest() {
+    const account = cloud.current()
+    if (!account || !this._activeFarm() || this.data.cloudBusy || this.data.loading) return
+    wx.showModal({
+      title: '测试 OSS 私有读写',
+      content: '上传并读回一个仅含测试标记和时间的小文件。重复测试覆盖同一测试文件，不会上传坐标或更改正式备份。',
+      confirmText: '开始测试',
+      success: async res => {
+        if (!res.confirm || this._unloaded || account !== cloud.current() || this.data.cloudBusy) return
+        this.setData({ cloudBusy: true, cloudOp: '测试私有上传与读回', verifyText: '' })
+        try {
+          const via = await cloud.probe()
+          if (!this._unloaded && account === cloud.current()) this.setData({
+            verifyText: '私有上传和读回成功（' + via + '）。这次只测试连接，没有备份指纹。'
+          })
+        } catch (err) {
+          if (!this._unloaded && account === cloud.current()) this.setData({
+            cloudWarn: true, verifyText: err.safe ? err.message : '测试未完成，请检查本机空间和网络。'
+          })
+        } finally {
+          if (!this._unloaded && account === cloud.current()) this.setData({ cloudBusy: false, cloudOp: '' })
+        }
+      }
+    })
+  },
+
+  async onVerifyCloud() {
+    const account = cloud.current()
+    if (!account || !this._activeFarm() || this.data.cloudBusy || this.data.loading) return
+    const start = this._start
+    this.setData({ cloudBusy: true, verifyText: '', cloudOp: '正在核验云端文件' })
+    try {
+      const v = await cloud.verify()
+      if (!this._activeFarm() || this._farm !== account || this._start !== start) return
+      const text = !v.time ? (v.other ? '只有其他部署的备份，当前部署未备份' : '云端没有本农场的备份') :
+        ('已读回并校验 ' + v.count + ' 条 · ' + this._cloudDate(v.time) +
+          (v.matches ? ' · 与本机一致' : ' · 与本机不同'))
+      this.setData({ verifyText: text, cloudWarn: !v.matches || !v.count,
+        cloudBadge: !v.time ? '未找到当前备份' : !v.count ? '仅已存中继变更' :
+          (v.matches ? '核验一致 · ' : '云端与本机不同 · ') + v.count + ' 条' })
+    } catch (err) {
+      if (this._activeFarm() && this._farm === account) this.setData({
+        cloudWarn: true, cloudBadge: start ? '核验失败' : '测试中，未上传',
+        verifyText: err.safe ? err.message : '未能核验备份，请检查网络、权限或其他备份版本。'
+      })
+    } finally {
+      if (this._activeFarm() && this._farm === account) this.setData({ cloudBusy: false, cloudOp: '' })
+    }
+  },
+
+  _afterResult(skipSync, warning) {
+    this._readyForSync = !warning
+    this._updateCloudBadge()
+    if (warning) {
+      this.setData({ cloudBadge: '本地保存异常', cloudWarn: true })
+      return
+    }
+    if (!skipSync) this._syncCloud(false)
+  },
+
   async _syncCloud(manual) {
     const account = cloud.current()
     if (!account || !this._activeFarm() || this.data.cloudBusy) return
-    this.setData({ cloudBusy: true })
+    this.setData({ cloudBusy: true, cloudOp: '检查云备份', verifyText: '' })
     try {
       const r = await cloud.sync(manual)
       if (this._unloaded || account !== cloud.current()) return
       this._otherDeployment = r.conflict ? r.head : null
-      this.setData({ cloudText: r.message, cloudLast: this._cloudDate(r.last),
-        conflict: !!r.conflict, cloudWarn: !!(r.error || r.pending || r.conflict) })
+      this._updateCloudBadge()
+      this.setData({ cloudText: r.error && !this._start ? '云端检查失败，未发起指纹上传。' + r.message : r.message,
+        conflict: !!r.conflict, cloudWarn: !!(r.error || r.pending || r.conflict || this.data.cloudWarn) })
       if (r.changed || this._start !== store.startTime()) {
+        this._paramDeviceId = this.data.selectedId || this._paramDeviceId
         this._start = store.startTime()
         this._updateDeployment()
         this._loadCache(true)
       }
     } catch (_) {
-      if (this._activeFarm() && account === this._farm) this.setData({ cloudText: '同步未完成，请检查本地空间与网络', cloudWarn: true })
+      if (this._activeFarm() && account === this._farm) this.setData({ cloudBadge: '同步未完成', cloudText: '同步未完成，请检查本地空间与网络', cloudWarn: true })
     } finally {
-      if (this._activeFarm() && this._farm === account) this.setData({ cloudBusy: false })
+      if (this._activeFarm() && this._farm === account) this.setData({ cloudBusy: false, cloudOp: '' })
     }
   },
 
@@ -208,8 +290,10 @@ Page({
           })
         }
       })
-    } catch (_) {
-      wx.showToast({ title: '无法读取云备份，请检查网络与权限', icon: 'none' })
+    } catch (err) {
+      if (this._activeFarm() && id === this._farm) this.setData({
+        verifyText: err.safe ? err.message : '无法读取云备份，请检查网络与权限', cloudWarn: true
+      })
     } finally {
       if (this._activeFarm() && this._farm === id) this.setData({ cloudBusy: false })
     }
@@ -328,46 +412,16 @@ Page({
     })
   },
 
-  // 用隐藏 canvas 生成绿/灰圆点图标（微信 map marker 必须带 iconPath）
-  _makeIcons(done) {
-    const that = this
-    const dir = wx.env.USER_DATA_PATH || ''
-    const specs = [
-      { sel: '#dotGreenCanvas', color: '#07C160', ring: '#ffffff', path: dir + '/range_dot_green.png', key: '_iconGreen' },
-      { sel: '#dotGrayCanvas', color: '#9E9E9E', ring: '#ffffff', path: dir + '/range_dot_gray.png', key: '_iconGray' }
-    ]
-    let left = specs.length
-    const finish = () => { if (--left <= 0) done && done() }
-    const query = wx.createSelectorQuery()
-    specs.forEach(s => query.select(s.sel).fields({ node: true, size: true }))
-    query.exec((res) => {
-      specs.forEach((s, i) => {
-        const item = res && res[i]
-        if (!item || !item.node) { finish(); return }
-        const canvas = item.node
-        const ctx = canvas.getContext('2d')
-        const dpr = (wx.getSystemInfoSync().pixelRatio) || 2
-        const W = 28, H = 28
-        canvas.width = W * dpr
-        canvas.height = H * dpr
-        ctx.scale(dpr, dpr)
-        ctx.clearRect(0, 0, W, H)
-        ctx.beginPath()
-        ctx.arc(14, 14, 11, 0, Math.PI * 2)
-        ctx.fillStyle = s.color
-        ctx.fill()
-        ctx.lineWidth = 2.5
-        ctx.strokeStyle = s.ring
-        ctx.stroke()
-        wx.canvasToTempFilePath({
-          canvas: canvas,
-          fileType: 'png',
-          filePath: s.path,
-          success: (r) => { that[s.key] = r.tempFilePath; finish() },
-          fail: () => finish()
-        })
-      })
-    })
+  onToggleHD() {
+    const enabled = !this.data.hdTiles
+    this.setData({ hdTiles: enabled })
+    if (enabled) this.onRegionChange({ type: 'end' })
+    else {
+      this._tileSeq = (this._tileSeq || 0) + 1
+      this._refreshingTiles = false
+      this._lastOverlayKey = ''
+      this._clearAllOverlays()
+    }
   },
 
   onDeviceChange(e) {
@@ -376,11 +430,18 @@ Page({
     if (isNaN(idx) || !this.data.deviceOptions[idx]) return
     const id = this.data.deviceOptions[idx].id
     dataCache.setRangeSelectedDevice(id)
+    this._perf = { begin: Date.now(), read: 0, train: 0, mode: '切换设备' }
     this.setData({ selectedIndex: idx, selectedId: id }, () => this._applySelection())
   },
 
   onGoDownload() {
-    wx.navigateBack()
+    const stack = typeof getCurrentPages === 'function' ? getCurrentPages() : []
+    const prev = stack[stack.length - 2]
+    if (prev && prev.route === 'pages/data-analysis/data-analysis') wx.navigateBack()
+    else {
+      this._reloadOnShow = true
+      wx.navigateTo({ url: '/pages/data-analysis/data-analysis' })
+    }
   },
 
   // 自动选缓存：优先数据分析页带入的天数，其次 7 天 → 2 天 → 1 天
@@ -394,11 +455,14 @@ Page({
   _loadCache(skipSync) {
     if (!this._activeFarm()) return
     const account = store.owner()
+    this._perf = { begin: this._opened || Date.now(), mode: '重新分析', train: 0, read: 0 }
+    this._opened = 0
+    this._preview = null
     const seq = this._seq = (this._seq || 0) + 1
     this._model = null
     this._suggestion = null
     this.setData({ suspect: '', moving: false })
-    this.setData({ loading: true, noCache: false, modelInfo: '', cacheInfo: '', error: '',
+    this.setData({ loading: true, timing: '', verifyText: '', noCache: false, modelInfo: '', cacheInfo: '', error: '',
       circles: [], markers: [], result: null, deviceOptions: [], deviceLabels: [] })
     this._tryLoadCache(this._cacheOrder(), 0, account, seq, skipSync)
   },
@@ -408,12 +472,23 @@ Page({
     if (!this._activeFarm() || account !== this._farm) return
     if (i >= order.length) {
       this._loadRelays()
+      this._updateCloudBadge()
       this.setData({ loading: false, noCache: true })
       this._readyForSync = true
       if (!skipSync && account === store.owner()) this._syncCloud(false)
       return
     }
     const days = order[i]
+    const wantId = this._paramDeviceId || dataCache.getRangeSelectedDevice()
+    const token = preview.stamp(days, this._start, this._relaySet)
+    const entry = preview.find(days, token, wantId)
+    if (entry) {
+      this._preview = entry
+      this._perf.mode = entry.disk ? '本地结果' : '内存模型'
+      this._perf.read = Date.now() - this._perf.begin
+      this._onModelReady(entry.model, entry.header, '', skipSync)
+      return
+    }
     analysisCache.loadCache(days, (err, payload) => {
       if (this._unloaded || seq !== this._seq) return
       if (!this._activeFarm() || account !== this._farm) return
@@ -423,6 +498,8 @@ Page({
       }
       try {
         const start = this._start
+        const readStart = Date.now()
+        this._perf.read = readStart - this._perf.begin
         let previous = [], warning = ''
         try { previous = store.read(start) } catch (_) { warning = '历史指纹读取失败，本次只试算当前缓存。' }
         if (start && !warning && (!store.hasPrimary() || (!previous.length && !Object.keys(store.cutoffs(start)).length))) cloud.markMissing(start)
@@ -433,9 +510,12 @@ Page({
         if (start && !warning && model.samples.length && JSON.stringify(previous) !== JSON.stringify(model.samples)) {
           try { store.save(start, model.samples) } catch (_) { warning = '指纹保存失败，请检查本地空间。' }
         }
-        this._onModelReady(model, payload, warning)
-        this._readyForSync = !warning
-        if (!skipSync && !warning) this._syncCloud(false)
+        this._perf.train = Date.now() - readStart
+        if (!warning && token) {
+          const after = preview.stamp(days, start, this._relaySet)
+          if (after && preview.sameLog(token, after)) this._preview = preview.remember(model, payload, after)
+        }
+        this._onModelReady(model, payload, warning, skipSync)
       } catch (err) {
         console.error('[范围估计]', err)
         this.setData({ loading: false, error: '缓存解析失败，请重新下载。' })
@@ -443,7 +523,7 @@ Page({
     })
   },
 
-  _onModelReady(model, payload, warning) {
+  _onModelReady(model, payload, warning, skipSync) {
     this._model = model
     this._loadRelays(model)
     const st = model.stats
@@ -462,15 +542,33 @@ Page({
     const selectedId = options.length ? options[idx].id : ''
     if (selectedId) dataCache.setRangeSelectedDevice(selectedId)
     this.setData({ loading: false, deviceOptions: options, deviceLabels: options.map(o => o.label),
-      selectedIndex: idx, selectedId, cacheInfo, modelInfo, error: warning }, () => this._applySelection())
+      selectedIndex: idx, selectedId, cacheInfo, modelInfo, error: warning }, () => {
+      if (this._model !== model || !this._activeFarm()) return
+      this._applySelection()
+      if (this._model === model) this._afterResult(skipSync, warning)
+    })
   },
 
   _applySelection() {
     if (!this._activeFarm()) return
     const model = this._model, id = this.data.selectedId
     if (!model || !id) return
-    const r = positionConverge.infer(model, id)
+    const cached = this._preview && Object.prototype.hasOwnProperty.call(this._preview.header.results, id) &&
+      this._preview.header.results[id]
+    if (!cached && this._preview && this._preview.disk) {
+      // 精简结果不含指纹。切换到尚未计算的设备才读原日志。
+      this._paramDeviceId = id
+      this._loadCache(true)
+      return
+    }
+    const t = Date.now()
+    const r = cached || positionConverge.infer(model, id)
     if (!r) return
+    if (!cached) preview.saveResult(this._preview, id, r)
+    const perf = this._perf
+    const cost = Date.now() - perf.begin
+    const timing = (cached ? '复用结果' : perf.mode) + ' · 到结果 ' + cost +
+      ' ms（读取 ' + perf.read + ' / 建模 ' + perf.train + ' / 估计 ' + (Date.now() - t) + ' ms）'
     const label = this.data.deviceLabels[this.data.selectedIndex]
     const sourceText = { gps: '本次 GPS', fingerprint: '信号匹配', reference: '仅历史点',
       scheduled: '预搜参考', suspect: '待核实', none: '无法估计' }[r.source]
@@ -512,7 +610,7 @@ Page({
     })
     const scale = !main ? 14 : main.radius > 1000 ? 12 : main.radius > 400 ? 13 : main.radius > 100 ? 15 : 16
     const visualOffset = 110 / Math.pow(2, scale)
-    this.setData({ result, circles, markers, deviceCalloutShow: true, scale,
+    this.setData({ result, timing, circles, markers, deviceCalloutShow: true, scale,
       centerLat: main ? main.gcjLat - visualOffset : this.data.centerLat,
       centerLng: main ? main.gcjLng : this.data.centerLng
     }, () => {
@@ -583,6 +681,7 @@ Page({
       }
     }
 
+    const tileSeq = this._tileSeq = (this._tileSeq || 0) + 1
     this._refreshingTiles = true
     if (this._refreshTimeout) clearTimeout(this._refreshTimeout)
     this._refreshTimeout = setTimeout(() => { this._refreshingTiles = false }, 30000)
@@ -619,6 +718,7 @@ Page({
       wx.downloadFile({
         url: url,
         success: function(res) {
+          if (that._unloaded || tileSeq !== that._tileSeq || !that.data.hdTiles) return
           if (res.statusCode !== 200) {
             failed++
             if (!firstErr) firstErr = 'HTTP ' + res.statusCode + ' ' + url
@@ -647,6 +747,7 @@ Page({
     })
 
     function checkTileDone() {
+      if (that._unloaded || tileSeq !== that._tileSeq) return
       loaded++
       if (loaded < total) return
       that._refreshingTiles = false
@@ -664,6 +765,7 @@ Page({
   },
 
   _refreshOverlays(lat, lng, zoom) {
+    if (!this.data.hdTiles || this._unloaded) return
     const key = lat.toFixed(4) + ',' + lng.toFixed(4) + ',' + zoom
     if (this._lastOverlayKey === key) return
     this._lastOverlayKey = key
@@ -681,6 +783,7 @@ Page({
 
   // 手势缩放/拖动 → 以新的地图中心刷新高清瓦片
   onRegionChange(e) {
+    if (!this.data.hdTiles || this._unloaded) return
     if (e.type !== 'end') return
     if (e.causedBy === 'update') return
     if (this._refreshingTiles) return

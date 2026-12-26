@@ -69,7 +69,8 @@ function groupRows(rows, options = {}) {
     const f = parseRow(row, from, until, relays)
     if (f) frames.push(f)
   }
-  frames.sort((a, b) => a.ts - b.ts || a.raw.localeCompare(b.raw) || a.relay.localeCompare(b.relay))
+  const compare = (a, b) => a === b ? 0 : (a < b ? -1 : 1)
+  frames.sort((a, b) => a.ts - b.ts || compare(a.raw, b.raw) || compare(a.relay, b.relay))
   const events = [], open = dict(), prior = dict()
   for (const f of frames) {
     let b = open[f.raw]
@@ -644,7 +645,9 @@ function infer(model, deviceId) {
   const e = relayChange.mask(raw, model.cuts)
   const history = model.samples.filter(p => p.ts < e.ts - GROUP_MS && e.ts - p.ts < relayChange.MAX_AGE)
   // 只看待估上报之前的定位；疑似移动时临时隔离旧值，不从持久库永久删除。
-  const changes = relayChange.detect(clusters(history), e.ts, model.dismissed)
+  // 全部样本早于本次上报时，训练阶段已完成相同的中继变化检查。
+  const changes = history.length === model.samples.length ? model.changes :
+    relayChange.detect(clusters(history), e.ts, model.dismissed)
   const temporary = dict()
   for (const c of changes) temporary[c.name] = c.ts
   const points = changes.length ? relayChange.filter(history, temporary, e.ts) : history

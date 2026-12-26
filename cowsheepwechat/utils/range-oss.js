@@ -58,34 +58,111 @@ function parse(owner, slot, text, headerOnly) {
 function removeTemp(path) {
   if (path) try { wx.getFileSystemManager().unlinkSync(path) } catch (_) {}
 }
-function download(owner, slot, headerOnly) {
+// 只暴露安全分类，不转发微信原始 errMsg、请求 URL 或签名。
+function failure(message) {
+  const e = new Error(message)
+  e.safe = true
+  return e
+}
+function networkError(err, method, host) {
+  const msg = String(err && (err.errMsg || err.message) || '')
+  const label = method === 'uploadFile' ? '上传' : '读取'
+  if (/domain list|not in.*domain|url not in|合法域名|域名校验|未配置.*域名/i.test(msg)) {
+    return failure('微信未允许 ' + method + ' 域名，请核对 ' + host)
+  }
+  if (/timeout|timed out|超时/i.test(msg)) return failure('OSS ' + label + '超时，请稍后重试')
+  if (/ssl|certificate|tls|证书/i.test(msg)) return failure('OSS ' + label + '时 HTTPS 证书验证失败')
+  if (/resolve host|dns|host not found|domain name resolution/i.test(msg)) return failure('OSS 域名解析失败，请检查网络')
+  if (/offline|disconnected|not connected|network is unreachable|无网络/i.test(msg)) return failure('当前网络不可用，请联网重试')
+  if (/interrupted|abort|cancel/i.test(msg)) return failure('OSS ' + label + '被中断，请保持小程序在前台重试')
+  if (/storage|no space|quota|file size/i.test(msg)) return failure('手机存储空间不足或文件超过限制')
+  const code = Number(err && (err.errno || err.errCode))
+  return failure('微信 ' + method + ' 请求失败' + (Number.isInteger(code) && code ? '（' + code + '）' : '') +
+    '，请检查网络和对应合法域名')
+}
+function httpError(status, body) {
+  const m = /<Code>\s*([A-Za-z0-9]{1,48})\s*<\/Code>/.exec(body || '')
+  const code = m && m[1]
+  if (code === 'SignatureDoesNotMatch') return failure('OSS 签名校验失败，请检查私有读取签名')
+  if (code === 'RequestTimeTooSkewed' || code === 'RequestExpired') return failure('OSS 请求时间异常，请检查手机时间')
+  if (code === 'NoSuchBucket') return failure('OSS 存储空间不存在，请核对配置')
+  if (status === 403) return failure('OSS 读取被拒绝（403），请核对私有文件读取权限和签名')
+  if (status === 404) return failure('OSS 返回 404，未能确认是否为空备份')
+  return failure('OSS 读取失败（HTTP ' + status + '）')
+}
+function hostOf(url) {
+  return String(url).split('/').slice(0, 3).join('/')
+}
+function validateResponse(status, body, partial) {
+  if (status === 404 && /<Code>\s*NoSuchKey\s*<\/Code>/.test(body)) return null
+  if (status !== 200 && !(partial && status === 206)) throw httpError(status, body)
+  if (typeof body !== 'string' || !body.length || body.length > MAX) throw failure('OSS 文件为空或超出大小限制')
+  return body
+}
+
+// 两个微信接口的合法域名分别配置。仅在传输失败或 404 缺失正文时换一种接口。
+// 任一通道没明确返回 NoSuchKey，都不能仅凭请求失败把已有备份当作空槽。
+let preferred = 'downloadFile'
+function transfer(url, partial, method) {
+  const header = { 'Cache-Control': 'no-cache' }
+  if (partial) header.Range = 'bytes=0-255'
   return new Promise((resolve, reject) => {
-    wx.downloadFile({
-      url: oss.rangeReadUrl(key(owner, slot)),
-      header: headerOnly ? { Range: 'bytes=0-255', 'Cache-Control': 'no-cache' } : { 'Cache-Control': 'no-cache' },
-      timeout: 20000,
-      success(r) {
-        try {
+    const fail = err => {
+      const problem = networkError(err, method, hostOf(url))
+      problem.retry = !/网络不可用|超时|证书|中断|空间不足|域名解析/.test(problem.message)
+      reject(problem)
+    }
+    const success = res => {
+      const path = method === 'downloadFile' ? res.tempFilePath : ''
+      try {
+        const status = Number(res.statusCode)
+        let body = typeof res.data === 'string' ? res.data : ''
+        if (path) {
           const fs = wx.getFileSystemManager()
-          const path = r.tempFilePath
-          if (r.statusCode === 404) {
-            // 只有明确的 NoSuchKey 才是空槽。拒绝把域名错误、无权限当成空云库。
-            if (path && /<Code>NoSuchKey<\/Code>/.test(fs.readFileSync(path, 'utf8'))) return resolve(null)
-            return reject(new Error('无法确认备份目录'))
-          }
-          if (r.statusCode !== 200 && !(headerOnly && r.statusCode === 206)) {
-            return reject(new Error('OSS 读取失败 ' + r.statusCode))
-          }
-          if (fs.statSync && fs.statSync(path).size > MAX) throw invalid()
-          const raw = fs.readFileSync(path, 'utf8')
-          try { resolve(parse(owner, slot, raw, headerOnly)) }
-          catch (_) { resolve({ corrupt: true, slot }) }
-        } catch (_) { reject(new Error('本地读取备份失败')) }
-        finally { removeTemp(r.tempFilePath) }
-      },
-      fail() { reject(new Error('未连接云端，请检查网络和下载域名')) }
-    })
+          if (fs.statSync && fs.statSync(path).size > MAX) throw failure('OSS 备份过大')
+          body = fs.readFileSync(path, 'utf8')
+        }
+        if (status === 404 && !body) {
+          const error = httpError(status, body)
+          error.retry = true
+          throw error
+        }
+        resolve(validateResponse(status, body, partial))
+      } catch (err) {
+        reject(err.safe ? err : failure('手机读取 OSS 临时文件失败'))
+      } finally { removeTemp(path) }
+    }
+    const options = { url, header, success, fail, timeout: 12000 }
+    try {
+      if (method === 'request') wx.request({ ...options, method: 'GET', responseType: 'text', dataType: 'text' })
+      else wx.downloadFile(options)
+    } catch (err) { fail(err) }
   })
+}
+async function readText(objectKey, partial) {
+  const url = oss.rangeReadUrl(objectKey)
+  const first = preferred
+  const second = first === 'request' ? 'downloadFile' : 'request'
+  try { return await transfer(url, partial, first) }
+  catch (err) {
+    if (!err.retry || typeof wx[second] !== 'function') throw err
+    try {
+      const text = await transfer(url, partial, second)
+      preferred = second
+      return text
+    } catch (other) {
+      if (other.retry && /微信未允许/.test(other.message) && /微信未允许/.test(err.message)) {
+        throw failure('微信读取域名未通过，请核对 downloadFile 和 request 的合法域名 ' + hostOf(url))
+      }
+      throw other
+    }
+  }
+}
+async function download(owner, slot, headerOnly) {
+  const text = await readText(key(owner, slot), headerOnly)
+  if (text === null) return null
+  try { return parse(owner, slot, text, headerOnly) }
+  catch (_) { return { corrupt: true, slot } }
 }
 async function inspect(owner) {
   const results = await Promise.all(Array.from({ length: SLOTS }, (_, i) => download(owner, i, true)))
@@ -108,10 +185,37 @@ async function upload(owner, slot, snapshot) {
     await oss.uploadRangeFile(path, key(owner, slot))
   } catch (err) {
     const status = /OSS 返回 (\d+)/.exec(String(err && err.message))
-    throw new Error(status ? 'OSS 上传失败 ' + status[1] : '备份未上传，请检查网络和本地空间')
+    if (status) throw failure('OSS 私有上传失败（HTTP ' + status[1] + '）')
+    throw networkError(err, 'uploadFile', hostOf(oss.rangeReadUrl(key(owner, slot))))
   } finally { removeTemp(path) }
-  const saved = await download(owner, slot, true)
+  let saved
+  try { saved = await download(owner, slot, true) }
+  catch (err) { throw failure('已上传，读回未确认。' + (err.safe ? err.message : '请重新核验云端')) }
   if (!saved || saved.hash !== snapshot.meta.hash || saved.time !== snapshot.meta.time ||
       saved.start !== snapshot.meta.start) throw new Error('暂未确认云端写入')
 }
-module.exports = { inspect, fetchSnapshot, pack, upload }
+// 手动检查：每个农场独立的一个探测对象，重复测试覆盖它，不占 4 个正式备份槽。
+// 只写测试标记和时间，不包含登录信息、终端 ID、位置和信号。
+async function probe(owner) {
+  const bucketKey = oss.rangeDigest('range-probe-v1/' + encodeURIComponent(owner))
+  const objectKey = 'range-backups/v1/' + bucketKey + '/0.jsonl'
+  const path = wx.env.USER_DATA_PATH + '/range_check_' + bucketKey + '.jsonl'
+  const text = JSON.stringify({ check: 'private-read-write', time: Date.now() })
+  try {
+    wx.getFileSystemManager().writeFileSync(path, text, 'utf8')
+    await oss.uploadRangeFile(path, objectKey)
+  } catch (err) {
+    const status = /OSS 返回 (\d+)/.exec(String(err && err.message))
+    if (status) throw failure('私有上传失败（HTTP ' + status[1] + '），请核对备份目录写入权限')
+    throw networkError(err, 'uploadFile', hostOf(oss.rangeReadUrl(objectKey)))
+  } finally { removeTemp(path) }
+  try {
+    const body = await readText(objectKey, false)
+    if (body !== text) throw failure('读回内容不一致')
+    return preferred
+  } catch (err) {
+    throw failure('私有上传成功，读回失败。' + (err.safe ? err.message : '请检查 OSS 读取设置'))
+  }
+}
+
+module.exports = { probe, inspect, fetchSnapshot, pack, upload }

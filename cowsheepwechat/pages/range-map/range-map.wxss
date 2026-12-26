@@ -283,3 +283,14 @@ page {
 .move-panel { background: #edf7f1; color: #254a3b; }
 .move-alert { background: #fff4e3; color: #80450a; }
 .move-panel .pick { margin-bottom: 10rpx; }
+
+.backup-badge { display:flex; align-items:center; gap:10rpx; font-size:23rpx; line-height:1.4; color:#08784e; margin-right:auto; max-width:72%; padding:8rpx 0; }
+.backup-led { flex-shrink:0; width:14rpx; height:14rpx; background:currentColor; border-radius:50%; }
+.backup-warn { color:#996016; }
+.perf-row { display:flex; align-items:center; justify-content:space-between; gap:12rpx; font-size:21rpx; color:#50645a; line-height:1.5; }
+.perf-row .action { white-space:nowrap; font-size:24rpx; }
+.verify-text { font-size:23rpx; color:#365447; margin-top:8rpx; }
+
+.cloud-box .cloud-links { gap: 12rpx; justify-content: space-between; flex-wrap: wrap; }
+.cloud-box .action { padding: 16rpx 2rpx; font-size: 23rpx; }
+.cloud-state, .cloud-warn { overflow-wrap: anywhere; word-break: break-all; }

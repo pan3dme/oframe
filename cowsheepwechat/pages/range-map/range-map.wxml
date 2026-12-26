@@ -1,6 +1,4 @@
 <navigation-bar title="设备范围估计" back="{{true}}" color="black" background="#FFF"></navigation-bar>
-<canvas type="2d" id="dotGreenCanvas" style="width:28px;height:28px;position:fixed;left:-9999px"></canvas>
-<canvas type="2d" id="dotGrayCanvas" style="width:28px;height:28px;position:fixed;left:-9999px"></canvas>
 
 <view class="page-body">
   <map id="rangeMap" class="map"
@@ -17,6 +15,10 @@
 
     <!-- 设备选择（始终可见） -->
     <view class="panel-row">
+      <view class="backup-badge {{cloudWarn ? 'backup-warn' : ''}}" bindtap="onTogglePanel">
+        <text class="backup-led"></text>
+        <text>{{cloudBusy ? (cloudOp || '正在检查云端') : ('云端 · ' + cloudBadge)}}</text>
+      </view>
       <picker mode="selector" range="{{deviceLabels}}" value="{{selectedIndex}}" bindchange="onDeviceChange" wx:if="{{deviceOptions.length}}">
         <view class="picker-btn">切换设备 ▾</view>
       </picker>
@@ -56,7 +58,7 @@
           <view class="save" bindtap="onSetStart">确认起点</view>
         </view>
       </view>
-      <view class="deploy-info">{{deployment ? '学习起点 ' + deployment + ' · 同一部署自动合并历史样本' : '测试模式仅用当前缓存，不写入正式指纹库'}}</view>
+      <view class="deploy-info">{{deployment ? '学习起点 ' + deployment + ' · 同一部署自动合并历史样本' : '共址测试只分析本机缓存，不上传指纹。中继就位后再设置部署起点。'}}</view>
       <view wx:if="{{deployment && moveNames.length}}" class="move-panel">
         <view class="cloud-row">
           <text>单台移位、更换或调整天线</text>
@@ -78,24 +80,31 @@
       <view class="cloud-box">
         <view class="cloud-row">
           <text class="cloud-title">指纹云备份</text>
-          <text>有变化时每 24 小时自动备份一次</text>
+          <text>{{deployment ? '有变化时每 24 小时自动备份一次' : '正式备份未启用'}}</text>
         </view>
-        <view class="{{cloudWarn ? 'cloud-warn' : 'cloud-state'}}">{{cloudBusy ? '正在同步，请稍候…' : cloudText}}</view>
-        <view wx:if="{{cloudLast}}">最近备份 {{cloudLast}}</view>
+        <view class="{{cloudWarn ? 'cloud-warn' : 'cloud-state'}}">{{cloudBusy ? (cloudOp || '正在读取云端…') : (verifyText || cloudText)}}</view>
+        <view wx:if="{{cloudLast && !verifyText}}">上次确认备份 {{cloudLast}} · {{cloudCount}} 条</view>
+        <view wx:if="{{cloudNext}}">下次可自动备份 {{cloudNext}}</view>
         <view class="cloud-links">
+          <view class="action" bindtap="onCloudTest">测试读写</view>
+          <view class="action" wx:if="{{deployment}}" bindtap="onVerifyCloud">核验云端</view>
           <view class="action" bindtap="onHistory">历史备份</view>
           <view class="action" bindtap="onBackupNow">{{conflict ? '采用本机部署' : (deployment ? '立即备份' : '检查云端')}}</view>
         </view>
       </view>
       <view class="tip" wx:if="{{error}}">{{error}}</view>
+      <view class="perf-row">
+        <text>{{timing}}</text>
+        <view class="action" bindtap="onToggleHD">{{hdTiles ? '关闭高清叠图' : '高清叠图'}}</view>
+      </view>
       <view class="model-info" wx:if="{{modelInfo}}">{{modelInfo}}</view>
       <view class="cache-info" wx:if="{{cacheInfo}}">{{cacheInfo}}</view>
 
       <!-- 无缓存 -->
       <view class="empty" wx:if="{{noCache}}">
         <view class="empty-title">暂无可用缓存</view>
-        <view class="empty-desc">请返回「数据分析」页下载最近 1/2/7 天数据，再回来查看。</view>
-        <button class="go-btn" bindtap="onGoDownload">← 返回下载数据</button>
+        <view class="empty-desc">请下载当前农场最近 1、2 或 7 天的上报日志。读取 OSS 不影响本地分析。</view>
+        <button class="go-btn" bindtap="onGoDownload">前往数据分析下载</button>
       </view>
       <view class="empty" wx:elif="{{loading}}">⏳ 正在分析上报记录…</view>
       <view class="empty" wx:elif="{{!deviceOptions.length}}">尚无符合条件的记录，请返回数据分析页重新下载。</view>

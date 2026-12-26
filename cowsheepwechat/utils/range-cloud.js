@@ -26,6 +26,46 @@ function summary(id) {
   const pending = !!start && (m.start !== start || m.revision !== store.revision() || !!m.pending)
   return { last: m.start === start ? m.last || 0 : 0, pending, message: m.error || '' }
 }
+// 只读最近确认的版本。仅见过备份记录不能证明本地新增已同步。
+function status() {
+  const id = current()
+  if (!id) return { label: '未登录', warn: true }
+  const m = state(id), start = store.startTime()
+  const seen = m.seen && m.seen.start === start ? m.seen : null
+  const last = seen && seen.time || 0
+  const count = seen ? seen.count : 0
+  let label = '待检查', warn = true
+  if (m.conflictHead && m.conflictStart === start) label = '部署冲突'
+  else if (!start) label = '测试中，未上传'
+  else if (m.error && m.failedStart === start) label = '同步失败'
+  else if (m.repair) label = '待恢复'
+  else if (m.pending || (m.start === start && m.revision !== store.revision())) label = last ? '有更新待备份' : '待备份'
+  else if (last && !count) label = '仅已存中继变更'
+  else if (last && m.start === start && m.revision === store.revision()) {
+    label = '已备份'
+    warn = false
+  } else if (m.start === start && m.checked) label = '尚无备份'
+  return { label, last, count, warn, next: last && last + DAY, message: m.failedStart === start ? m.error : '' }
+}
+
+// 手动核验只下载当前农场最近一个版本并验证正文，不合并、不回写、不占备份间隔。
+async function verify() {
+  const id = current(), start = store.startTime()
+  guard(id, start)
+  const remote = require('./range-oss.js')
+  const index = await remote.inspect(id)
+  guard(id, start)
+  if (index.damaged) throw new Error('云端有损坏的备份，请查看历史版本')
+  const latest = index.records.find(r => r.start === start)
+  if (!latest) return { other: !!index.records.length, count: 0, time: 0 }
+  const incoming = await remote.fetchSnapshot(id, latest)
+  guard(id, start)
+  const points = store.read(start)
+  const cuts = store.cutoffs(start)
+  const matches = compareContent(points, incoming.points) && JSON.stringify(cuts) === JSON.stringify(incoming.cuts)
+  return { count: incoming.points.length, time: latest.time, matches, checked: Date.now() }
+}
+
 function same(a, b) {
   return !!(a && b && a.hash === b.hash && a.time === b.time && a.start === b.start)
 }
@@ -147,13 +187,14 @@ function sync(manual = false) {
   const now = Date.now()
   const changedStart = m.start !== start
   if (!manual) {
-    if (m.retryAt > now && m.failedStart === start) return Promise.resolve(status)
+    if (m.retryAt > now && m.failedStart === start && m.diagnosticVersion === 2) return Promise.resolve({ ...status, error: true })
     if (m.conflictHead && m.conflictStart === start && now - m.conflictAt < DAY) {
       return Promise.resolve({ conflict: true, head: m.conflictHead, message: '部署不同，请选择恢复云端或采用本机部署' })
     }
     const repair = start && m.last && (m.repair || !store.hasPrimary())
     if (!repair && m.lastUpload && now - m.lastUpload < DAY && start && !changedStart) {
-      status.message = status.pending ? '有新增，满 24 小时后再备份' : '指纹已备份'
+      status.message = status.pending ? '有新增，满 24 小时后再备份' :
+        status.last ? '指纹已备份' : '暂无有效指纹，未上传'
       return Promise.resolve(status)
     }
     if (!repair && !changedStart && !status.pending && now - m.checked < DAY) {
@@ -165,7 +206,7 @@ function sync(manual = false) {
   const task = run(id, start, manual).catch(err => {
     const message = (err.message || '同步未完成') + '，本地数据保留'
     if (current() === id && store.startTime() === start) {
-      writeState(id, { retryAt: Date.now() + RETRY, failedStart: start, error: message })
+      writeState(id, { retryAt: Date.now() + RETRY, failedStart: start, diagnosticVersion: 2, error: message })
     }
     return { message, error: true, changed: current() === id && rev !== store.revision(), last: status.last }
   }).finally(() => inflight.delete(id))
@@ -215,4 +256,11 @@ function markMissing(start) {
   if (id && start && state(id).start === start && state(id).last) writeState(id, { repair: true })
 }
 
-module.exports = { sync, history, restore, markDeployment, markMissing, current }
+async function probe() {
+  const id = current(), start = store.startTime()
+  guard(id, start)
+  const via = await require('./range-oss.js').probe(id)
+  guard(id, start)
+  return via
+}
+module.exports = { probe, status, verify, sync, history, restore, markDeployment, markMissing, current }

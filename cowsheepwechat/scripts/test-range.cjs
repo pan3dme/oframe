@@ -219,13 +219,13 @@ check('页面读取选中天数、切换设备、时间与灰点区分、重设�
   page.onSetStart()
   assert.equal(page._model.samples.length,14)
   assert.equal(Object.keys(files).length,1)
-  page.onDayTap({currentTarget:{dataset:{days:7}}})
+  page._preferredDays=7;page._loadCache()
   assert.deepEqual(calls,[1,1,7])
   assert.equal(page._model.samples.length,14)
   const callbacks = {}
   cache.loadCache=(d,cb)=>{callbacks[d]=cb}
-  page.onDayTap({currentTarget:{dataset:{days:2}}})
-  page.onDayTap({currentTarget:{dataset:{days:1}}})
+  page._preferredDays=2;page._loadCache()
+  page._preferredDays=1;page._loadCache()
   callbacks[1](null,{owner:store.owner(),rows:data})
   callbacks[2](null,null)
   assert.equal(page._model.days,1)

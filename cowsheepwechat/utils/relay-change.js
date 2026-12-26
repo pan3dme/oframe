@@ -61,9 +61,13 @@ function detect(groups, at, dismissed = {}) {
       const log = devices[p.id] || (devices[p.id] = [])
       if (!log.length || p.ts - log[log.length - 1].ts >= 60000) log.push(p)
     }
+    // 提示至少需要两个地点和两台设备。只有一个采样地点时无需扫描窗口。
+    if (groups.length < 2) return []
     for (const id of Object.keys(devices)) {
       const log = devices[id]
       const found = new Set()
+      const tails = Object.create(null)
+      const last = log.slice(-4)
       for (let i = log.length - 3; i >= 4 && log[i].ts >= at - MAX_AGE; i--) {
         const recent = log.slice(i, i + 4)
         if (recent[recent.length - 1].ts - recent[0].ts > 7 * DAY) continue
@@ -82,7 +86,8 @@ function detect(groups, at, dismissed = {}) {
               before.filter(p => consistent(p, prior.center)).length < 4 ||
               recent.filter(p => consistent(p, after.center)).length < 3) continue
           // 只关注最后一次持续变化，短暂异常后信号恢复则不采用早期异常。
-          const tail = stat(log.slice(-4), k)
+          if (!(k in tails)) tails[k] = stat(last, k)
+          const tail = tails[k]
           if (tail && Math.abs(tail.center - after.center) > 9) continue
           shifts.push(k)
         }

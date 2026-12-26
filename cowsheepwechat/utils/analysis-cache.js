@@ -33,6 +33,19 @@ function cachePath(days, owner = farm.owner()) {
   return wx.env.USER_DATA_PATH + '/analysis_cache_v2_' + farm.filePart(owner) + '_' + days + 'd.json'
 }
 
+// 即使缓存文件在同一秒被相同长度的新日志覆盖，范围页也要重新分析。
+const changes = Object.create(null)
+function generation(days, owner = farm.owner()) {
+  const k = 'rangeLogGen_' + owner + '_' + days
+  return changes[k] || wx.getStorageSync(k) || 0
+}
+function invalidate(days, owner) {
+  const k = 'rangeLogGen_' + owner + '_' + days
+  const next = Math.max(Date.now(), Number(generation(days, owner)) + 1)
+  changes[k] = next
+  try { wx.setStorageSync(k, next) } catch (_) {}
+}
+
 function saveCache(days, rows, cb, source, ctx = farm.context()) {
   if (!farm.same(ctx) || (source && source.owner && source.owner !== ctx.key)) {
     if (cb) cb(changed())
@@ -51,7 +64,10 @@ function saveCache(days, rows, cb, source, ctx = farm.context()) {
       filePath: cachePath(days, ctx.key),
       data: JSON.stringify(payload),
       encoding: 'utf8',
-      success: () => cb && (farm.same(ctx) ? cb(null, payload) : cb(changed())),
+      success: () => {
+        invalidate(days, ctx.key)
+        if (cb) farm.same(ctx) ? cb(null, payload) : cb(changed())
+      },
       fail: (err) => cb && cb(err)
     })
   } catch (e) {
@@ -373,6 +389,8 @@ function extractReportPoints(rows) {
 }
 
 module.exports = {
+  generation,
+  isExpired,
   cachePath: cachePath,
   saveCache: saveCache,
   loadCache: loadCache,
