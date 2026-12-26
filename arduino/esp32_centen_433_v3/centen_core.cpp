@@ -7,6 +7,7 @@
 #include "centen_forward.h"
 #include <stdarg.h>
 #include <Preferences.h>
+#include <WiFi.h>
 #include <esp_system.h>
 #include <esp_sleep.h>
 #include <esp_task_wdt.h>
@@ -58,6 +59,14 @@ static uint8_t gPrevLoraWin = 1;
 static uint8_t gPrevDtuWin = 1;
 static uint32_t gSeq = 0;
 static uint32_t gBootMs = 0;
+
+/* WiFi STA 配网（仅 ESP32）：SSID/密码存 NVS，开机自动重连，状态经 [WIFI] 回包上报。 */
+static char gWifiSsid[64] = "";
+static char gWifiPass[64] = "";
+static uint8_t gWifiState = 0;      /* 0=未连接/idle 1=连接中 2=已连接 3=失败 */
+static uint32_t gWifiConnectStart = 0;
+static uint32_t gWifiRetryTick = 0;
+static char gWifiIp[16] = "";
 static uint32_t gSendCount = 0;
 static uint8_t gConfigBootSent = 1;
 static uint8_t gPowerDirty = 0;
@@ -710,6 +719,143 @@ void centen_print_settings(void) {
     centen_debug_printf("[CFG] name=%s cfg=%s center=%s p=%u f=%luMHz\r\n",
                         gName, gConfig, gCenter, gPower,
                         (unsigned long)(gFreqHz / 1000000UL));
+}
+
+/* ---------------------------- WiFi STA 配网 ----------------------------
+ * 蓝牙下发 {"cmd":"wifi","ssid":"...","pass":"..."} 配网，凭据存 NVS("centen"
+ * 命名空间的 wssid/wpass)，开机自动重连；状态经 [WIFI] 命令回包队列回报，
+ * 不受小程序 syncing 门控（蓝牙连上即推）。
+ * 回报格式：[WIFI] <state>|<ssid>|<ip或原因>
+ *   state = connecting | connected | failed | disconnected | idle
+ */
+static void wifi_reply(const char *state, const char *detail) {
+    char line[200];
+    snprintf(line, sizeof(line), "[WIFI] %s|%s|%s", state, gWifiSsid, detail ? detail : "");
+    queue_ble_reply(line);
+    centen_debug_printf("[WIFI] %s|%s|%s\r\n", state, gWifiSsid, detail ? detail : "");
+}
+
+static void wifi_start_connect(void) {
+    if (!gWifiSsid[0]) {
+        gWifiState = 0;
+        wifi_reply("idle", "no-ssid");
+        return;
+    }
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(false);   /* 由本状态机可控重连，避免与回报状态脱节 */
+    WiFi.disconnect(false);
+    WiFi.begin(gWifiSsid, gWifiPass);
+    gWifiState = 1;
+    gWifiConnectStart = millis();
+    wifi_reply("connecting", "");
+}
+
+static void wifi_load_settings(void) {
+    prefs.begin("centen", false);
+    String ss = prefs.getString("wssid", "");
+    String ps = prefs.getString("wpass", "");
+    prefs.end();
+    ss.toCharArray(gWifiSsid, sizeof(gWifiSsid));
+    ps.toCharArray(gWifiPass, sizeof(gWifiPass));
+    if (gWifiSsid[0]) {
+        WiFi.mode(WIFI_STA);
+        WiFi.setAutoReconnect(false);
+        WiFi.begin(gWifiSsid, gWifiPass);
+        gWifiState = 1;
+        gWifiConnectStart = millis();
+        centen_debug_printf("[WIFI] boot auto-connect %s\r\n", gWifiSsid);
+    }
+}
+
+static void wifi_save_settings(void) {
+    prefs.begin("centen", false);
+    prefs.putString("wssid", gWifiSsid);
+    prefs.putString("wpass", gWifiPass);
+    prefs.end();
+}
+
+/* 处理蓝牙 wifi 配网命令；返回 true 表示已消费该帧（不进入通用命令解析）。 */
+static bool wifi_handle_command(const char *buf) {
+    char cmd[16] = "";
+    if (json_get_string(buf, "cmd", cmd, sizeof(cmd)) != 1) return false;
+    char ssid[64] = "", pass[64] = "";
+    if (strcmp(cmd, "wifi") == 0) {
+        int rs = json_get_string(buf, "ssid", ssid, sizeof(ssid));
+        int rp = json_get_string(buf, "pass", pass, sizeof(pass));
+        if (rs != 1) {
+            wifi_reply("failed", "bad-ssid");
+            return true;
+        }
+        if (rp < 0) {
+            wifi_reply("failed", "bad-pass");
+            return true;
+        }
+        strncpy(gWifiSsid, ssid, sizeof(gWifiSsid) - 1); gWifiSsid[sizeof(gWifiSsid) - 1] = 0;
+        strncpy(gWifiPass, pass, sizeof(gWifiPass) - 1); gWifiPass[sizeof(gWifiPass) - 1] = 0;
+        wifi_save_settings();
+        wifi_start_connect();
+        centen_debug_printf("[CMD] wifi ssid=%s\r\n", gWifiSsid);
+        return true;
+    }
+    if (strcmp(cmd, "wifistatus") == 0) {
+        /* 查询当前 WiFi 状态（蓝牙连上随时可查，用于补取开机自连结果） */
+        if (gWifiState == 2) wifi_reply("connected", gWifiIp);
+        else if (gWifiState == 1) wifi_reply("connecting", "");
+        else if (gWifiState == 3) wifi_reply("failed", "timeout");
+        else wifi_reply("idle", gWifiSsid[0] ? "" : "no-ssid");
+        return true;
+    }
+    return false;
+}
+
+static void wifi_service(void) {
+    uint32_t now = millis();
+    if (!gWifiSsid[0]) return;
+    wl_status_t st = WiFi.status();
+    if (st == WL_CONNECTED) {
+        if (gWifiState != 2) {
+            gWifiState = 2;
+            IPAddress ip = WiFi.localIP();
+            snprintf(gWifiIp, sizeof(gWifiIp), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+            wifi_reply("connected", gWifiIp);
+        }
+        return;
+    }
+    if (gWifiState == 2) {
+        /* 已连接后掉线：回报断开并尝试重连 */
+        gWifiState = 0;
+        gWifiRetryTick = now;
+        wifi_reply("disconnected", "");
+        return;
+    }
+    if (gWifiState == 1) {
+        if (st == WL_NO_SSID_AVAIL) {
+            gWifiState = 3;
+            gWifiRetryTick = now;
+            wifi_reply("failed", "no-ap");
+            return;
+        }
+        if (st == WL_CONNECT_FAILED || st == WL_CONNECTION_LOST) {
+            gWifiState = 3;
+            gWifiRetryTick = now;
+            wifi_reply("failed", "auth");
+            return;
+        }
+        if (now - gWifiConnectStart > 20000UL) {
+            gWifiState = 3;
+            gWifiRetryTick = now;
+            wifi_reply("failed", "timeout");
+            return;
+        }
+        return;
+    }
+    /* 失败/断开后每 30s 自动重连一次 */
+    if (now - gWifiRetryTick >= 30000UL) {
+        WiFi.begin(gWifiSsid, gWifiPass);
+        gWifiState = 1;
+        gWifiConnectStart = now;
+        wifi_reply("connecting", "");
+    }
 }
 
 /* ---------------------------- time / reports --------------------------- */
@@ -2028,6 +2174,9 @@ static void execute_command(CentenCommand *cmd, bool from_ble, bool forward) {
 static void process_command_frame(char *buf, bool from_ble) {
     CentenCommand cmd;
 
+    /* WiFi 配网 / 状态查询只走蓝牙本机，value 存不下 SSID+密码，直接解析原始帧。 */
+    if (from_ble && buf[0] == '{' && wifi_handle_command(buf)) return;
+
     /* App/BLE time stamp JSON: {"syncing":..,"time":"2026/12/12 15:18:14"}
      * A "time" holding a full datetime (contains ':') is a clock source, not a
      * command; apply it so gTimeValid turns on and the relay hands SYN_TIME
@@ -2221,6 +2370,7 @@ void centen_init(HardwareSerial *dtu) {
     gDtu = dtu;
     gBootMs = millis();
     load_settings();
+    wifi_load_settings();
     esp_task_wdt_config_t wdtCfg;
     wdtCfg.timeout_ms = 10000;
     wdtCfg.idle_core_mask = 0;
@@ -2264,5 +2414,6 @@ void centen_loop(void) {
     service_onebyone();
     service_relay_reasm();
     service_windows();
+    wifi_service();
     if (gRadioTxActive && millis() - gRadioTxTick > 3000UL) centen_on_lora_tx_timeout();
 }

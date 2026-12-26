@@ -3,6 +3,7 @@
 const dataCache = require('../../config/data-cache.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
 const relayInfo = require('../../utils/relay-info.js')
+const wifiProvision = require('../../utils/wifi-provision.js')
 
 // DTU 指令转发云函数地址
 const FC_URL = 'https://gpsmoveinfo.cn/fc/sendtodtucmd'
@@ -34,6 +35,12 @@ Page({
     // action 快捷指令弹框（value 由用户输入，指令体 {"cmd":"action","value":...,"time":...}）
     showActionModal: false,
     actionValue: '1',
+
+    // WiFi 配网弹框（仅 ESP32 中继）
+    showWifiModal: false,
+    wifiSsid: '',
+    wifiPass: '',
+    wifiSending: false,
 
     // Debug开关状态
     debugValue: 0,
@@ -112,6 +119,20 @@ Page({
     if (!top || top === this._latest) return
     this._latest = top
     const line = String(top.text || '').trim()
+    // ESP32 WiFi 配网回报：连接中弹 toast，成功/失败/断开弹反馈框
+    if (line.startsWith('[WIFI] ')) {
+      const m = line.match(/^\[WIFI\]\s*(connecting|connected|failed|disconnected|idle)\|([^|]*)\|?(.*)$/)
+      if (m) {
+        const fb = wifiProvision.feedbackOf({ state: m[1], ssid: m[2] || '', detail: (m[3] || '').trim() })
+        if (fb) {
+          if (fb.ok === null) wx.showToast({ title: fb.title, icon: 'none', duration: 1500 })
+          else wx.showModal({ title: fb.title, content: fb.content, showCancel: false,
+            confirmText: '知道了', confirmColor: fb.ok ? '#07c160' : '#e53935' })
+        }
+      }
+      this.addLog('info', line)
+      return
+    }
     if (line.startsWith('[RM] ')) {
       const code = line.slice(5)
       const status = { queued: '入口已排队', sent: '入口已完成 LoRa 发射，未确认远端执行',
@@ -495,6 +516,56 @@ Page({
   },
   onQuickRelayReboot() {
     this.setData({ cmdText: JSON.stringify({ cmd: 'reset', value: 1, time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }), quickSelected: 18 })
+  },
+  // ===== WiFi 配网（仅 ESP32 中继，蓝牙直连）=====
+  onOpenWifiModal() {
+    if (!this.data.useBle || !this.data.bleName) {
+      wx.showToast({ title: '请先连接 ESP32 中继蓝牙', icon: 'none' })
+      return
+    }
+    this.setData({ showWifiModal: true, wifiSsid: '', wifiPass: '', wifiSending: false })
+    wifiProvision.getCurrentWifiSsid((ssid) => {
+      if (this.data.showWifiModal && ssid) this.setData({ wifiSsid: ssid })
+    })
+  },
+  onCloseWifiModal() {
+    this.setData({ showWifiModal: false, wifiSending: false })
+  },
+  onWifiSsidInput(e) {
+    this.setData({ wifiSsid: e.detail.value })
+  },
+  onWifiPassInput(e) {
+    this.setData({ wifiPass: e.detail.value })
+  },
+  onWifiSubmit() {
+    const ssid = (this.data.wifiSsid || '').trim()
+    const pass = this.data.wifiPass || ''
+    if (!ssid) {
+      wx.showToast({ title: '请填写 WiFi 名称', icon: 'none' })
+      return
+    }
+    if (pass.length > 0 && pass.length < 8) {
+      wx.showToast({ title: 'WiFi 密码至少 8 位', icon: 'none' })
+      return
+    }
+    const s = ble.getState()
+    const deviceId = this.data.bleName
+    if (!this.data.useBle || !s.connected || !s.writeDeviceInfo || s.writeDeviceInfo.deviceId !== this._link || !deviceId) {
+      wx.showToast({ title: '蓝牙连接已变化，请重新选择', icon: 'none' })
+      this.onCloseWifiModal()
+      return
+    }
+    const cmd = wifiProvision.buildWifiCommand(ssid, pass, deviceId)
+    this.setData({ wifiSending: true })
+    ble.send(cmd, () => {
+      this.setData({ showWifiModal: false, wifiSending: false })
+      this.addLog('info', 'WiFi 配网已下发 · ' + ssid)
+      wx.showToast({ title: '已下发配网，等待中继反馈', icon: 'none', duration: 2000 })
+    }, () => {
+      this.setData({ wifiSending: false })
+      this.addLog('error', 'WiFi 配网发送失败')
+      wx.showToast({ title: '发送失败', icon: 'error' })
+    })
   },
   // 绑定IMU卡：value 就是当前选中的目标设备名（如 v3-108），
   // 点击后自动填入，用户仍可在文本框里修改后再发送

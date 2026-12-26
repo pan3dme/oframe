@@ -60,6 +60,29 @@
       <button class="quick-btn {{quickSelected === 24 ? 'quick-active' : ''}}" wx:if="{{!useBle}}" bindtap="onQuickBindImu">📟 绑定IMU卡</button>
       <button class="quick-btn {{quickSelected === 25 ? 'quick-active' : ''}}" wx:if="{{scope !== 'all'}}" bindtap="onQuickRelayName">📝 修改设备名</button>
       <button class="quick-btn {{quickSelected === 4 ? 'quick-active' : ''}}" bindtap="onQuickDebug">🐛 开关Debug</button>
+      <button class="quick-btn" wx:if="{{useBle}}" bindtap="onOpenWifiModal">📶 设置WiFi</button>
+    </view>
+  </view>
+
+  <!-- WiFi 配网弹框（仅 ESP32 中继，蓝牙直连） -->
+  <view class="modal-overlay" wx:if="{{showWifiModal}}">
+    <view class="modal-container" bindtap="noop">
+      <view class="modal-title">📶 设置中继 WiFi</view>
+      <view class="modal-body">
+        <view class="action-input-row">
+          <text class="action-input-label">WiFi名</text>
+          <input class="action-input" value="{{wifiSsid}}" placeholder="自动填入当前网络，可手动修改" bindinput="onWifiSsidInput" />
+        </view>
+        <view class="action-input-row">
+          <text class="action-input-label">密码</text>
+          <input class="action-input" value="{{wifiPass}}" placeholder="开放网络可留空" bindinput="onWifiPassInput" />
+        </view>
+        <view class="action-hint">仅 ESP32 中继支持；连接成功/失败会通过蓝牙弹窗反馈。</view>
+      </view>
+      <view class="modal-footer">
+        <button class="modal-btn modal-btn-cancel" bindtap="onCloseWifiModal">取消</button>
+        <button class="modal-btn modal-btn-confirm" disabled="{{wifiSending}}" bindtap="onWifiSubmit">{{wifiSending ? '下发中...' : '发送配网'}}</button>
+      </view>
     </view>
   </view>
 

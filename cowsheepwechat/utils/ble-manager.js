@@ -40,7 +40,9 @@ const state = {
   cmdDeviceRawList: [],      // 指令弹窗设备原始列表
   cmdDeviceList: [],         // 指令弹窗显示列表（含 RENAME）
   relayList: [],             // getallinfo 发现的中继名列表（供选择 ONEBYONE 目标）
-  relayListSeq: 0            // 列表更新序号，页面据此判断是否为新一批（避免重复弹框）
+  relayListSeq: 0,           // 列表更新序号，页面据此判断是否为新一批（避免重复弹框）
+  wifiStatus: null,          // 最近一条 [WIFI] 配网回报 { state, ssid, detail, seq, ts }
+  wifiStatusSeq: 0           // 回报序号，页面据此判断是否为新反馈（避免重复弹框）
 }
 
 let _inited = false
@@ -64,7 +66,9 @@ function getState() {
     cmdDeviceRawList: state.cmdDeviceRawList,
     cmdDeviceList: state.cmdDeviceList,
     relayList: state.relayList,
-    relayListSeq: state.relayListSeq
+    relayListSeq: state.relayListSeq,
+    wifiStatus: state.wifiStatus,
+    wifiStatusSeq: state.wifiStatusSeq
   }
 }
 
@@ -516,7 +520,26 @@ function handleBleData(res) {
   prependReceived(msg)
   // 另存一份 [LORA RX] 专用缓存，供其它用途（列表/终端显示不受影响）
   collectLoraRx(msg)
+  // 解析 ESP32 的 [WIFI] 配网回报，供蓝牙首页弹窗反馈
+  collectWifiStatus(msg)
   emit()
+}
+
+// 解析 "[WIFI] <state>|<ssid>|<detail>" 回报；一次 notify 可能含多行，取最新一条。
+// 只有状态变化（连接中/已连接/失败/断开）才递增 seq，页面据此弹一次反馈框。
+function collectWifiStatus(msg) {
+  if (!msg) return
+  const lines = String(msg).split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim()
+    const m = t.match(/^\[WIFI\]\s*(connecting|connected|failed|disconnected|idle)\|([^|]*)\|?(.*)$/)
+    if (!m) continue
+    const prev = state.wifiStatus
+    const stateName = m[1], ssid = m[2] || '', detail = (m[3] || '').trim()
+    // 同一状态重复回报（如周期重连中的 connecting）不重复弹窗，除非附带信息变化
+    if (prev && prev.state === stateName && prev.ssid === ssid && prev.detail === detail) continue
+    state.wifiStatus = { state: stateName, ssid: ssid, detail: detail, seq: ++state.wifiStatusSeq, ts: Date.now() }
+  }
 }
 
 // ========== 自动上传（持久化开关，重启后恢复） ==========

@@ -5,6 +5,7 @@ const bleManager = require('../../utils/ble-manager.js')
 const dataCache = require('../../config/data-cache')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
 const relayInfo = require('../../utils/relay-info.js')
+const wifiProvision = require('../../utils/wifi-provision.js')
 
 Page({
   data: {
@@ -32,6 +33,11 @@ Page({
     cmdMode: '',
     cmdText: '',
     cmdQuickSelected: 0,  // 当前选中的快捷按钮（value值），0=未选中
+    // WiFi 配网弹窗
+    showWifiModal: false,
+    wifiSsid: '',
+    wifiPass: '',
+    wifiSending: false,
     loraHzValue: 433,     // LoRa 频段：433↔915 切换
     // 中继名选择弹层（getallinfo 发现多个中继时由中继经蓝牙发来列表）
     relaySheetShow: false,
@@ -45,6 +51,7 @@ Page({
 
   _scanTimer: null,       // 扫描超时定时器
   _relaySeqSeen: 0,       // 已处理的中继名列表序号（避免同一批列表重复弹框）
+  _wifiSeqSeen: 0,        // 已处理的 WiFi 回报序号（避免同一条反馈重复弹框）
 
   _deviceRenameMap: {},   // deviceId -> 云端别名（用于记录列表显示 设备(别名)）
 
@@ -136,6 +143,24 @@ Page({
       this._relaySeqSeen = s.relayListSeq
       if (s.relayList && s.relayList.length >= 1) {
         this.setData({ relaySheetShow: true, relayNames: this._decorateRelayList(s.relayList) })
+      }
+    }
+    // ESP32 WiFi 配网回报：连接中弹 toast，成功/失败/断开弹反馈框
+    if (s.wifiStatusSeq > this._wifiSeqSeen) {
+      this._wifiSeqSeen = s.wifiStatusSeq
+      const fb = wifiProvision.feedbackOf(s.wifiStatus)
+      if (fb) {
+        if (fb.ok === null) {
+          wx.showToast({ title: fb.title, icon: 'none', duration: 1500 })
+        } else {
+          wx.showModal({
+            title: fb.title,
+            content: fb.content,
+            showCancel: false,
+            confirmText: '知道了',
+            confirmColor: fb.ok ? '#07c160' : '#e53935'
+          })
+        }
       }
     }
     // 当前蓝牙连接设备名（供 [LORA RX] 行显示，避免用管道里的原始发包设备）
@@ -792,6 +817,58 @@ Page({
       } else this.setData({ showCmdModal: false })
     }, (err) => {
       console.error('BLE指令发送失败:', err)
+      wx.showToast({ title: '发送失败', icon: 'error' })
+    })
+  },
+
+  // ===== WiFi 配网（仅 ESP32 中继）=====
+  onOpenWifiModal() {
+    const s = bleManager.getState()
+    if (!s.connected || !s.connectedDeviceName) {
+      wx.showToast({ title: '请先连接 ESP32 中继', icon: 'none' })
+      return
+    }
+    // 只弹本次配网之后的新回报，避免历史反馈重复弹出
+    this._wifiSeqSeen = s.wifiStatusSeq || 0
+    this.setData({ showWifiModal: true, wifiSsid: '', wifiPass: '', wifiSending: false })
+    wifiProvision.getCurrentWifiSsid((ssid) => {
+      if (this.data.showWifiModal && ssid) this.setData({ wifiSsid: ssid })
+    })
+  },
+  onCloseWifiModal() {
+    this.setData({ showWifiModal: false, wifiSending: false })
+  },
+  onWifiSsidInput(e) {
+    this.setData({ wifiSsid: e.detail.value })
+  },
+  onWifiPassInput(e) {
+    this.setData({ wifiPass: e.detail.value })
+  },
+  onWifiSubmit() {
+    const ssid = (this.data.wifiSsid || '').trim()
+    const pass = this.data.wifiPass || ''
+    if (!ssid) {
+      wx.showToast({ title: '请填写 WiFi 名称', icon: 'none' })
+      return
+    }
+    if (pass.length > 0 && pass.length < 8) {
+      wx.showToast({ title: 'WiFi 密码至少 8 位', icon: 'none' })
+      return
+    }
+    const s = bleManager.getState()
+    const deviceId = s.connectedDeviceName
+    if (!s.connected || !s.writeDeviceInfo || !deviceId) {
+      wx.showToast({ title: '蓝牙连接已变化，请重新连接', icon: 'none' })
+      this.onCloseWifiModal()
+      return
+    }
+    const cmd = wifiProvision.buildWifiCommand(ssid, pass, deviceId)
+    this.setData({ wifiSending: true })
+    bleManager.send(cmd, () => {
+      this.setData({ showWifiModal: false, wifiSending: false })
+      wx.showToast({ title: '已下发配网，等待中继反馈', icon: 'none', duration: 2000 })
+    }, () => {
+      this.setData({ wifiSending: false })
       wx.showToast({ title: '发送失败', icon: 'error' })
     })
   },
