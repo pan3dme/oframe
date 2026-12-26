@@ -79,6 +79,20 @@ Page({
     })
   },
 
+  onRefreshTap() {
+    if (this.data.downloading || !this.data.days) return
+    const days = this.data.days
+    this.setData({ downloading: true, progress: '', errorMsg: '', result: null })
+    analysisCache.fetchAndCache(days, n => this.setData({ progress: '（已读取 ' + n + ' 条）' }), (err, payload) => {
+      if (err) {
+        this.setData({ downloading: false, errorMsg: '更新失败，请检查网络或稍后重试', progress: '' })
+        return
+      }
+      this.setData({ downloading: false, progress: '', result: { summary: this._summaryOf(days, payload, false) } })
+      this._refreshCachedDays()
+    })
+  },
+
   _summaryOf(days, payload, reused, note) {
     const rows = payload.rows || []
     let first = '', last = ''
@@ -112,7 +126,12 @@ Page({
       return
     }
     if (id === 3) {
-      wx.navigateTo({ url: '/pages/range-map/range-map' })
+      if (this.data.downloading) {
+        wx.showToast({ title: '请等待缓存下载完成', icon: 'none' })
+        return
+      }
+      const days = this.data.days || [7, 2, 1].find(d => this.data.cachedMap[d]) || 7
+      wx.navigateTo({ url: '/pages/range-map/range-map?days=' + days })
       return
     }
     const btn = this.data.extraBtns.find(b => b.id === id)

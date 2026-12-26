@@ -1,4 +1,3 @@
-<!--pages/range-map/range-map.wxml — 从缓存收敛设备大致位置并画范围圆圈-->
 <navigation-bar title="设备范围估计" back="{{true}}" color="black" background="#FFF"></navigation-bar>
 <canvas type="2d" id="dotGreenCanvas" style="width:28px;height:28px;position:fixed;left:-9999px"></canvas>
 <canvas type="2d" id="dotGrayCanvas" style="width:28px;height:28px;position:fixed;left:-9999px"></canvas>
@@ -7,6 +6,7 @@
   <map id="rangeMap" class="map"
     latitude="{{centerLat}}" longitude="{{centerLng}}" scale="{{scale}}"
     circles="{{circles}}" markers="{{markers}}" enable-satellite="{{true}}" show-location="{{false}}"
+    bindmarkertap="onMarkerTap" bindcallouttap="onCalloutTap"
     bindregionchange="onRegionChange" />
 
   <!-- 底部悬浮面板（默认收起，点击抓手/摘要展开） -->
@@ -33,14 +33,28 @@
         <text class="summary-radius">{{result.radiusText}}</text>
         <view class="src-tag src-{{result.sourceLevel}}">{{result.sourceText}}</view>
       </block>
-      <text class="summary-name" wx:if="{{!result && loading}}">⏳ 正在收敛缓存数据…</text>
+      <text class="summary-name" wx:if="{{!result && loading}}">⏳ 正在分析上报记录…</text>
       <text class="summary-name" wx:if="{{!result && !loading && noCache}}">暂无缓存，点此查看</text>
       <text class="summary-name" wx:if="{{!result && !loading && !noCache && !deviceOptions.length}}">未找到可用设备记录</text>
       <text class="summary-arrow">展开 ▴</text>
     </view>
 
+    <view class="context-line">
+      <text>{{deployment ? '已部署' : '共址测试'}}{{result ? ' · ' + result.lastTime : ''}}</text>
+      <text class="action" bindtap="onEditDeployment">{{editing && panelExpanded ? '收起设置' : '设置部署起点'}}</text>
+    </view>
     <!-- 展开态：完整详情 -->
     <block wx:if="{{panelExpanded}}">
+      <view wx:if="{{editing}}" class="deployment">
+        <view>选择中继就位后的时间。每次移位后重新设置，之前的数据将不再参与学习。</view>
+        <view class="deploy-row">
+          <picker mode="date" value="{{editDate}}" end="{{today}}" bindchange="onDate"><view class="pick">{{editDate}}</view></picker>
+          <picker mode="time" value="{{editTime}}" bindchange="onTime"><view class="pick">{{editTime}}</view></picker>
+          <view class="save" bindtap="onSetStart">确认起点</view>
+        </view>
+      </view>
+      <view class="deploy-info">{{deployment ? '学习起点 ' + deployment : '测试模式仅用当前缓存，不写入正式指纹库'}}</view>
+      <view class="tip" wx:if="{{error}}">{{error}}</view>
       <view class="model-info" wx:if="{{modelInfo}}">{{modelInfo}}</view>
       <view class="cache-info" wx:if="{{cacheInfo}}">{{cacheInfo}}</view>
 
@@ -50,8 +64,8 @@
         <view class="empty-desc">请返回「数据分析」页下载对应天数，再回来查看。</view>
         <button class="go-btn" bindtap="onGoDownload">← 返回下载数据</button>
       </view>
-      <view class="empty" wx:elif="{{loading}}">⏳ 正在收敛缓存数据…</view>
-      <view class="empty" wx:elif="{{!deviceOptions.length}}">缓存中未找到可用的设备上报记录</view>
+      <view class="empty" wx:elif="{{loading}}">⏳ 正在分析上报记录…</view>
+      <view class="empty" wx:elif="{{!deviceOptions.length}}">尚无符合条件的记录，请返回数据分析页重新下载。</view>
 
       <!-- 结果卡片 -->
       <block wx:elif="{{result}}">
@@ -61,28 +75,34 @@
         </view>
         <view class="res-grid">
           <view class="res-cell">
-            <text class="res-k">范围圆心</text>
+            <text class="res-k">首选点 / 参考点</text>
             <text class="res-v">{{result.coordText}}</text>
           </view>
           <view class="res-cell">
-            <text class="res-k">大致半径</text>
+            <text class="res-k">候选半径</text>
             <text class="res-v res-green">{{result.radiusText}}</text>
           </view>
           <view class="res-cell">
-            <text class="res-k">最后记录</text>
+            <text class="res-k">缓存内最后上报</text>
             <text class="res-v">{{result.lastTypeText}}</text>
             <text class="res-sub">{{result.lastTime}}</text>
           </view>
           <view class="res-cell">
-            <text class="res-k">GPS 收敛</text>
-            <text class="res-v">{{result.innerCount}} 内点 / {{result.outlierCount}} 剔除</text>
-            <text class="res-sub" wx:if="{{result.sampleCount}}">指纹样本 {{result.sampleCount}} 条</text>
+            <text class="res-k">历史有效指纹</text>
+            <text class="res-v">{{result.training}}</text>
+            <text class="res-sub">{{result.skipped}}</text>
           </view>
+        </view>
+        <view class="rx-list">
+          <view class="rx-title">{{result.countText}}</view>
+          <view wx:if="{{result.signals}}">RSSI / SNR　{{result.signals}}</view>
+          <view wx:if="{{result.missing}}">附近时段有转发、本次未见　{{result.missing}}</view>
+          <view wx:if="{{result.quiet}}">状态不明，已忽略　{{result.quiet}}</view>
         </view>
         <view class="tips">
           <view class="tip" wx:for="{{result.tips}}" wx:key="*this">· {{item}}</view>
         </view>
-        <view class="res-foot">绿点/绿圈=当前设备收敛范围，灰点=其它已收敛设备；圆圈为大致估计，非精确定位</view>
+        <view class="res-foot">只估计所选缓存内的最后一次上报。范围来自已采样地点，可能遗漏其他区域。</view>
       </block>
     </block>
   </view>

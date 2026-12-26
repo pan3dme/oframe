@@ -259,3 +259,14 @@ page {
   padding-top: 10rpx;
   border-top: 1rpx solid #f0f0f0;
 }
+
+.context-line, .deploy-row { display: flex; justify-content: space-between; align-items: center; }
+.context-line { color: #65766d; font-size: 22rpx; margin-top: 8rpx; }
+.action { color: #087e51; padding: 12rpx 0 12rpx 16rpx; }
+.deployment { background: #eef7f3; border-radius: 16rpx; padding: 20rpx; margin-bottom: 14rpx; font-size: 24rpx; color: #325444; line-height: 1.6; }
+.deploy-row { margin-top: 16rpx; }
+.pick, .save { padding: 12rpx 20rpx; border-radius: 10rpx; background: #fff; color: #087e51; }
+.save { background: #087e51; color: #fff; }
+.deploy-info { font-size: 23rpx; color: #446859; line-height: 1.6; margin-bottom: 8rpx; }
+.rx-list { color: #58685f; font-size: 23rpx; line-height: 1.7; margin-bottom: 16rpx; word-break: break-all; }
+.rx-title { font-weight: 600; color: #234b38; }

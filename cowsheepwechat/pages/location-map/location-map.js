@@ -1,6 +1,7 @@
 // location-map.js - 单点定位地图页（从设备详情定位记录跳转过来）
 const { wgs84ToGcj02, calcDistance, parseRoadPoints } = require('../../utils/coord-transform.js')
 const dataCache = require('../../config/data-cache.js')
+const bleManager = require('../../utils/ble-manager.js')
 
 const API_URL = getApp().globalData.api_device_Url
 // DTU 指令转发云函数地址
@@ -858,7 +859,7 @@ Page({
 
   // ==================== 刷新位置（左上角"上报"按钮触发，向DTU下发 upgps） ====================
 
-  // 目标设备自身带密钥则直接发送；否则先找信号最好的中继（上传设备）再发送
+  // 蓝牙已连接 → 走蓝牙网关下发（离网可用）；否则目标设备自身带密钥直接发，或找信号最好的中继经DTU发
   _autoSendUpgps() {
     const that = this
     const deviceId = this.data.deviceId
@@ -866,6 +867,12 @@ Page({
     wx.showLoading({ title: '正在刷新定位...' })
     // upgps value = 目标设备当前应生效的上报间隔（工作周期用上报周期，大周期用主周期），取不到配置保持 0
     dataCache.resolveUpgpsCmdText(deviceId, '', (cmdText) => {
+      // 蓝牙优先：连着蓝牙网关时直接写特征值，不依赖网络/中继 DTU（离网场景）
+      const bleState = bleManager.getState()
+      if (bleState.connected && bleState.writeDeviceInfo) {
+        that._sendUpgpsViaBle(deviceId, cmdText, bleState)
+        return
+      }
       dataCache.getDeviceList((deviceData) => {
         const allDevices = (deviceData && deviceData.recordList) ? deviceData.recordList : []
         const selfDev = allDevices.find(d => d.deviceId === deviceId)
@@ -877,6 +884,29 @@ Page({
         // 查找信号最好的中继（转发过该设备消息且RSSI最优的上传设备）
         that._queryBestRelay(deviceId, cmdText)
       }, false)
+    })
+  },
+
+  // 蓝牙下发 upgps：与 dtu-cmd 蓝牙模式一致，注入 deviceId/time/fwd，经已连接的蓝牙网关写出
+  _sendUpgpsViaBle(deviceId, cmdText, bleState) {
+    let msgObj
+    try { msgObj = JSON.parse(cmdText) } catch (e) { msgObj = { cmd: 'gps', value: 0 } }
+    const finalMsg = JSON.stringify({
+      cmd: msgObj.cmd || 'gps',
+      value: msgObj.value === undefined ? 0 : msgObj.value,
+      time: 0,
+      deviceId: deviceId,
+      fwd: 1   // 请求蓝牙中继单跳广播，覆盖同频中继下的目标定位器
+    })
+    console.log('[定位刷新] 蓝牙发送:', finalMsg, '网关:', bleState.connectedDeviceName)
+    bleManager.send(finalMsg, () => {
+      wx.hideLoading()
+      console.log('[定位刷新] 蓝牙写入成功')
+      wx.showToast({ title: '已写入蓝牙中继', icon: 'success' })
+    }, (err) => {
+      wx.hideLoading()
+      console.error('[定位刷新] 蓝牙发送失败:', err)
+      wx.showToast({ title: '蓝牙发送失败', icon: 'error' })
     })
   },
 

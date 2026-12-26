@@ -1,8 +1,8 @@
-// pages/range-map/range-map.js — 从缓存收敛设备大致位置，在地图上画范围圆圈
+// 最近一次缓存上报与本地农场指纹。气泡和候选区域使用同一时间来源。
 const analysisCache = require('../../utils/analysis-cache.js')
 const dataCache = require('../../config/data-cache.js')
 const positionConverge = require('../../utils/position-converge.js')
-const { wgs84ToGcj02 } = require('../../utils/coord-transform.js')
+const store = require('../../utils/range-store.js')
 
 const DAY_OPTIONS = [1, 2, 7]
 
@@ -23,33 +23,108 @@ Page({
     centerLng: 109.390224,
     scale: 14,
     circles: [],           // 主范围圆圈
-    markers: [],           // 中心点 + 参考设备点
+    markers: [],           // 当前设备的候选点
     // 结果说明
-    result: null,          // estimateRange 结果的可展示字段
-    gpsDots: [],           // 收敛内点的原始 GPS 散点（可选叠加）
-    panelExpanded: false   // 结果面板展开/收起（默认收起，给地图留空间）
+    result: null,          // 仅保存展示字段
+    deployment: '', editing: false, editDate: '', editTime: '', today: '', error: '',
+    panelExpanded: false,  // 结果面板展开/收起（默认收起，给地图留空间）
+    deviceCalloutShow: true // 设备气泡显示开关（点气泡隐藏，点 marker 恢复）
   },
 
   onTogglePanel() {
-    this.setData({ panelExpanded: !this.data.panelExpanded })
+    this.setData({ panelExpanded: !this.data.panelExpanded, editing: false })
+  },
+
+  // ==================== 设备气泡 显示/隐藏 ====================
+  // 点击设备 marker：气泡未显示时恢复显示（已显示则不做任何事）
+  onMarkerTap(e) {
+    const markerId = e && e.detail ? e.detail.markerId : -1
+    if (markerId !== 1) return
+    // 部分平台点击气泡会连带触发 markertap，隐藏后短暂忽略，避免"刚隐藏又显示"
+    if (Date.now() - (this._lastCalloutHideTs || 0) < 350) return
+    if (this.data.deviceCalloutShow) return
+    this._setCalloutShow(true)
+  },
+
+  // 点击设备气泡 → 隐藏气泡
+  onCalloutTap(e) {
+    const markerId = e && e.detail ? e.detail.markerId : -1
+    if (markerId !== 1) return
+    if (!this.data.deviceCalloutShow) return
+    this._lastCalloutHideTs = Date.now()
+    this._setCalloutShow(false)
+  },
+
+  // 切换气泡显隐：改 marker callout.display（ALWAYS 常显 / BYCLICK 点击才显）
+  _setCalloutShow(show) {
+    const markers = (this.data.markers || []).map(m => {
+      if (m.id !== 1 || !m.callout) return m
+      return Object.assign({}, m, {
+        callout: Object.assign({}, m.callout, { display: show ? 'ALWAYS' : 'BYCLICK' })
+      })
+    })
+    this.setData({ deviceCalloutShow: show, markers: markers })
   },
 
   onLoad(options) {
-    const that = this
-    // 支持从设备详情带 deviceId 参数进来，优先选中该设备
-    this._paramDeviceId = (options && options.deviceId) ? decodeURIComponent(options.deviceId) : ''
+    this._paramDeviceId = options && options.deviceId ? decodeURIComponent(options.deviceId) : ''
+    const days = Number(options && options.days)
+    this._start = store.startTime()
+    this._updateDeployment()
+    this.setData({ selectedDays: DAY_OPTIONS.includes(days) ? days : 7 })
     this._makeIcons(() => {
-      dataCache.getDeviceList((deviceData) => {
-        const list = (deviceData && deviceData.recordList) ? deviceData.recordList : []
-        that._renameMap = {}
-        that._relaySet = {}
-        list.forEach(r => {
-          if (r.deviceId) that._renameMap[r.deviceId] = r.rename || ''
-          // 中继设备判定与 device.js 一致：有有效 ProductKey
-          if (r.deviceId && r.ProductKey && r.ProductKey !== '-') that._relaySet[r.deviceId] = true
-        })
-        that._loadCache()
+      if (this._unloaded) return
+      const app = getApp()
+      const cached = app.globalData.deviceCache || wx.getStorageSync('cache_device_list') || {}
+      this._renameMap = Object.create(null)
+      this._relaySet = Object.create(null)
+      ;(cached.recordList || []).forEach(r => {
+        if (!r.deviceId) return
+        this._renameMap[r.deviceId] = r.rename || ''
+        if (r.ProductKey && r.ProductKey !== '-') this._relaySet[r.deviceId] = true
       })
+      this._loadCache()
+    })
+  },
+
+  _now() {
+    return analysisCache.parseWallTime(getApp().formatTime())
+  },
+
+  _updateDeployment() {
+    const s = this._fmtWallFull(this._start || this._now())
+    this.setData({ deployment: this._start ? s.slice(0, 16) : '', editDate: s.slice(0, 10).replace(/\//g, '-'),
+      editTime: s.slice(11, 16), today: this._fmtWallFull(this._now()).slice(0, 10).replace(/\//g, '-') })
+  },
+
+  onEditDeployment() {
+    this._updateDeployment()
+    if (!this.data.editing) {
+      const now = this._fmtWallFull(this._now())
+      this.setData({ editDate: now.slice(0, 10).replace(/\//g, '-'), editTime: now.slice(11, 16) })
+    }
+    this.setData({ editing: !this.data.editing, panelExpanded: true })
+  },
+  onDate(e) { this.setData({ editDate: e.detail.value }) },
+  onTime(e) { this.setData({ editTime: e.detail.value }) },
+  onSetStart() {
+    const s = this.data.editDate + ' ' + this.data.editTime
+    const start = analysisCache.parseWallTime(s)
+    if (!start || start > this._now()) return wx.showToast({ title: '请选择已过去的时间', icon: 'none' })
+    wx.showModal({
+      title: '确认部署起点',
+      content: '仅使用 ' + s + ' 起的记录。更改起点后重新积累指纹，原始缓存保留。请选中继就位后的时间。',
+      success: res => {
+        if (!res.confirm || this._unloaded) return
+        try { store.setStart(start) } catch (err) {
+          wx.showToast({ title: '无法保存，请检查登录和本地空间', icon: 'none' })
+          return
+        }
+        this._start = start
+        this._updateDeployment()
+        this.setData({ editing: false })
+        this._loadCache()
+      }
     })
   },
 
@@ -97,7 +172,7 @@ Page({
 
   onDayTap(e) {
     const days = Number(e.currentTarget.dataset.days)
-    if (days === this.data.selectedDays) return
+    if (days === this.data.selectedDays && !this.data.noCache) return
     this.setData({ selectedDays: days }, () => this._loadCache())
   },
 
@@ -115,170 +190,120 @@ Page({
 
   _loadCache() {
     const days = this.data.selectedDays
-    this.setData({ loading: true, noCache: false, modelInfo: '' })
+    const account = store.owner()
+    const seq = this._seq = (this._seq || 0) + 1
+    this._model = null
+    this.setData({ loading: true, noCache: false, modelInfo: '', cacheInfo: '', error: '',
+      circles: [], markers: [], result: null, deviceOptions: [], deviceLabels: [] })
     analysisCache.loadCache(days, (err, payload) => {
-      if (err || !payload || !Array.isArray(payload.rows)) {
-        this.setData({ loading: false, noCache: true, circles: [], markers: [], result: null, cacheInfo: '', modelInfo: '' })
+      if (this._unloaded || seq !== this._seq) return
+      if (account !== store.owner() || err || !payload || !Array.isArray(payload.rows)) {
+        this.setData({ loading: false, noCache: true })
         return
       }
-      // 训练/推理分离：先查已存盘模型，命中则零计算直接用；未命中才全量训练并存盘
-      positionConverge.loadModel(days, payload, (err2, model) => {
-        if (model) {
-          this._onModelReady(model, payload, false)
-        } else {
-          // 离线训练阶段：跑全量缓存，收敛每台设备 + 建指纹样本库 + 预计算推理结果
-          const trained = positionConverge.train(payload, days)
-          this._onModelReady(trained, payload, true)
-          positionConverge.saveModel(days, trained)
+      try {
+        const start = this._start
+        let previous = [], warning = ''
+        try { previous = store.read(start) } catch (_) { warning = '历史指纹读取失败，本次只试算当前缓存。' }
+        const model = positionConverge.train(payload, days, {
+          relaySet: this._relaySet, start, previous, until: this._now() + 120000
+        })
+        if (start && !warning && model.samples.length && JSON.stringify(previous) !== JSON.stringify(model.samples)) {
+          try { store.save(start, model.samples) } catch (_) { warning = '指纹保存失败，请检查本地空间。' }
         }
-      })
+        this._onModelReady(model, payload, warning)
+      } catch (err) {
+        console.error('[范围估计]', err)
+        this.setData({ loading: false, error: '缓存解析失败，请重新下载。' })
+      }
     })
   },
 
-  _onModelReady(model, payload, justTrained) {
+  _onModelReady(model, payload, warning) {
     this._model = model
-    const st = model.stats || {}
-    const relaySet = this._relaySet || {}
-    // 切换设备列表只保留定位器，排除中继设备（中继定位后续独立做）
-    const ids = Object.keys(model.lastEvent || {})
-      .filter(id => !relaySet[id])
-      .sort((a, b) => (a > b ? 1 : (a < b ? -1 : 0)))
-    const options = ids.map(id => ({
-      id: id,
-      label: this._renameMap[id] ? (id + '（' + this._renameMap[id] + '）') : id
+    const st = model.stats
+    const options = Object.keys(model.lastEvent).sort().map(id => ({
+      id, label: this._renameMap[id] ? id + '（' + this._renameMap[id] + '）' : id
     }))
-    const cacheInfo = '缓存时间 ' + (payload.fetchedAt || '—') + ' · 原始 ' + st.rows +
-      ' 条 · 有效 GPS ' + st.gpsCount + ' 个 · 收敛设备 ' + st.convDeviceCount + ' 台'
-    const modelInfo = (justTrained ? '⚙️ 已训练并保存模型' : '⚡ 已加载训练模型，秒开') +
-      ' · 模式：' + (st.mode || '—') + ' · 中继 ' + st.relayCount + ' 台 · 指纹样本 ' + st.sampleCount + ' 条'
-    if (!options.length) {
-      this.setData({ loading: false, noCache: false, deviceOptions: [], deviceLabels: [],
-        cacheInfo: cacheInfo, modelInfo: modelInfo, circles: [], markers: [], result: null })
-      return
-    }
-    // 默认设备优先级：① 参数带入的 deviceId → ② 上次所选 → ③ 最后一条是对时的设备 → ④ 第一台
+    const cacheInfo = '下载于 ' + (payload.fetchedAt || '—') + ' · ' + st.rows + ' 条原始记录' +
+      (st.rows >= 30000 ? '（已达下载上限）' : '')
+    const modelInfo = '合并后 ' + st.batches + ' 次上报 · ' + st.relayCount + ' 台中继 · ' +
+      st.sampleCount + ' 条候选指纹' + (st.sampleCount >= 6000 ? '（已按区域抽样）' : '')
     const wantId = this._paramDeviceId || dataCache.getRangeSelectedDevice()
-    this._paramDeviceId = ''   // 参数仅首次生效，之后以用户手动选择为准
-    let idx = wantId ? options.findIndex(o => o.id === wantId) : -1
-    if (idx < 0) idx = options.findIndex(o => model.lastEvent[o.id] && model.lastEvent[o.id].type === '2')
+    this._paramDeviceId = ''
+    let idx = options.findIndex(o => o.id === wantId)
+    if (idx < 0) idx = options.findIndex(o => model.lastEvent[o.id].type === '2')
     if (idx < 0) idx = 0
-    dataCache.setRangeSelectedDevice(options[idx].id)
-    this.setData({
-      loading: false,
-      deviceOptions: options,
-      deviceLabels: options.map(o => o.label),
-      selectedIndex: idx,
-      selectedId: options[idx].id,
-      cacheInfo: cacheInfo,
-      modelInfo: modelInfo
-    }, () => this._applySelection())
+    const selectedId = options.length ? options[idx].id : ''
+    if (selectedId) dataCache.setRangeSelectedDevice(selectedId)
+    this.setData({ loading: false, deviceOptions: options, deviceLabels: options.map(o => o.label),
+      selectedIndex: idx, selectedId, cacheInfo, modelInfo, error: warning }, () => this._applySelection())
   },
 
   _applySelection() {
-    const model = this._model
-    const id = this.data.selectedId
+    const model = this._model, id = this.data.selectedId
     if (!model || !id) return
-    // 在线推理：直接读预计算好的结果，零重扫
     const r = positionConverge.infer(model, id)
     if (!r) return
-    const rename = this._renameMap[id]
-    const label = rename ? (id + '（' + rename + '）') : id
-    const tips = (r.tips || []).slice()
-    if (!tips.length) tips.push('GPS 收敛稳定，圆圈表示设备常驻范围')
-
-    const srcText = { gps: 'GPS 最密核收敛', fingerprint: 'RSSI 指纹融合', reference: '参考邻近设备', none: '无数据' }
+    const label = this.data.deviceLabels[this.data.selectedIndex]
+    const sourceText = { gps: '本次 GPS', fingerprint: '信号匹配', reference: '仅历史点',
+      suspect: '待核实', none: '无法估计' }[r.source]
+    const lastTime = this._fmtWallFull(r.lastTs)
+    const main = r.areas[0]
     const result = {
-      label: label,
-      sourceText: srcText[r.source] || r.source,
-      sourceLevel: (r.source === 'gps' || r.source === 'fingerprint') ? (r.enough ? 'ok' : 'warn') : 'warn',
-      coordText: r.lat != null ? (r.lat.toFixed(5) + ', ' + r.lng.toFixed(5)) : '—',
-      radiusText: r.radius ? (r.radius + ' 米') : '—',
-      lastTypeText: r.lastType === '2' ? '对时(2)' : (r.lastType === '1' ? '定位(1)' : (r.lastType === '5' ? '跟踪(5)' : '—')),
-      lastTime: r.lastTs ? this._fmtWall(r.lastTs) : '—',
-      innerCount: r.conv ? r.conv.innerCount : 0,
-      outlierCount: r.conv ? r.conv.outlierCount : 0,
-      sampleCount: r.sampleCount || 0,
-      tips: tips
+      label, sourceText, sourceLevel: r.source === 'gps' ? 'ok' : 'warn',
+      lastTime, lastTypeText: { '1': '定位', '2': '对时', '5': '定位 / 跟踪' }[r.lastType],
+      training: r.zoneCount + ' 区 · ' + r.accepted + ' 条',
+      skipped: '待积累 ' + r.pending + ' · 信号异常 ' + r.rejected,
+      radiusText: !main || !main.radius ? '—' : main.radius + ' 米' + (r.areas.length > 1 ? ' 等 ' + r.areas.length + ' 区' : ''),
+      coordText: main ? main.lat.toFixed(5) + ', ' + main.lng.toFixed(5) : '—',
+      countText: r.heard.length + ' 台收到 · ' + r.used + ' 台有信号值',
+      signals: r.heard.map(name => {
+        const v = r.rx[name]
+        return name + '  ' + (v.r == null ? '—' : v.r) + ' / ' + (v.s == null ? '—' : v.s)
+      }).join('　'),
+      missing: r.missing.join('、'), quiet: r.quiet.join('、'), tips: r.tips
     }
-
-    const circles = []
-    const markers = []
-    if (r.gcjLat != null && r.radius > 0) {
-      circles.push({
-        latitude: r.gcjLat,
-        longitude: r.gcjLng,
-        radius: r.radius,
-        fillColor: r.source === 'gps' ? '#07C16033' : '#FF950033',
-        strokeColor: r.source === 'gps' ? '#07C160' : '#FF9500',
-        strokeWidth: 3
-      })
-      markers.push({
-        id: 1,
-        latitude: r.gcjLat,
-        longitude: r.gcjLng,
-        iconPath: this._iconGreen || '',
-        width: 28,
-        height: 28,
-        callout: {
-          content: label + ' · 约' + r.radius + '米范围',
-          color: '#333',
-          fontSize: 12,
-          bgColor: '#ffffff',
-          padding: 6,
-          borderRadius: 6,
-          display: 'ALWAYS'
-        }
-      })
-    }
-
-    // 叠加其他已收敛设备的中心点作参考（最多 30 个，避免拥挤）
-    const converged = model.converged || {}
-    let refIdx = 2
-    Object.keys(converged).forEach(otherId => {
-      if (otherId === id || refIdx > 31) return
-      const c = converged[otherId]
-      if (!c || c.innerCount < 3) return
-      const gcj = wgs84ToGcj02(c.lng, c.lat)
-      markers.push({
-        id: refIdx++,
-        latitude: gcj.lat,
-        longitude: gcj.lng,
-        iconPath: this._iconGray || '',
-        width: 20,
-        height: 20,
-        callout: {
-          content: this._renameMap[otherId] || otherId,
-          color: '#666',
-          fontSize: 10,
-          bgColor: '#ffffff',
-          padding: 4,
-          borderRadius: 4,
-          display: 'BYCLICK'
-        }
-      })
+    const circles = [], markers = []
+    const pinTime = r.referenceTs ? this._fmtWallFull(r.referenceTs) : lastTime
+    r.areas.forEach((a, i) => {
+      const pos = { latitude: a.gcjLat, longitude: a.gcjLng }
+      if (a.radius) {
+        const color = i ? '#2976D3' : '#E57E12'
+        circles.push(Object.assign({}, pos, { radius: a.radius, fillColor: color + '33',
+          strokeColor: color, strokeWidth: i ? 2 : 3 }))
+      }
+      const text = (i ? '候选 ' + (i + 1) : label + ' · ' + sourceText) +
+        (a.radius ? ' · ' + a.radius + ' 米' : '') + '\n' + pinTime
+      markers.push(Object.assign({}, pos, { id: i + 1, width: 24, height: 24,
+        iconPath: (i || (r.source !== 'gps' && !a.radius) ? this._iconGray : this._iconGreen) || '',
+        anchor: { x: 0.5, y: 0.5 },
+        callout: { content: text, color: '#333', fontSize: 12, bgColor: '#ffffff',
+          borderRadius: 6, padding: 6, display: i ? 'BYCLICK' : 'ALWAYS' } }))
     })
-
-    const scale = r.radius > 1000 ? 12 : (r.radius > 400 ? 13 : 14)
-    // 底部面板占了屏幕下方：地图中心纬度略南移，使目标圆圈显示在可视区偏上
-    // 每像素对应纬度 ∝ 1/2^scale，故固定上移像素量用 k/2^scale，各缩放级别观感一致
+    const scale = !main ? 14 : main.radius > 1000 ? 12 : main.radius > 400 ? 13 : main.radius > 100 ? 15 : 16
     const visualOffset = 110 / Math.pow(2, scale)
-    this.setData({
-      result: result,
-      circles: circles,
-      markers: markers,
-      centerLat: r.gcjLat != null ? (r.gcjLat - visualOffset) : this.data.centerLat,
-      centerLng: r.gcjLng != null ? r.gcjLng : this.data.centerLng,
-      scale: scale
+    this.setData({ result, circles, markers, deviceCalloutShow: true, scale,
+      centerLat: main ? main.gcjLat - visualOffset : this.data.centerLat,
+      centerLng: main ? main.gcjLng : this.data.centerLng
     }, () => {
-      // 以地图中心为基准加载高德高清卫星瓦片（比地图高 1 级更清晰，上限 16 级；再放大用 16 级放大替代）
-      if (r.gcjLat != null) this._refreshOverlays(this.data.centerLat, this.data.centerLng, scale + 1)
+      if (!main || this._unloaded || model !== this._model || id !== this.data.selectedId) return
+      if (markers.length > 1 || main.radius > 1000) {
+        const points = []
+        for (const a of r.areas) {
+          const dy = a.radius / 111320, dx = dy / Math.cos(a.gcjLat * Math.PI / 180)
+          for (const k of [-1, 1]) points.push({ latitude: a.gcjLat + k * dy, longitude: a.gcjLng + k * dx })
+        }
+        wx.createMapContext('rangeMap', this).includePoints({ points, padding: [95, 32, 175, 32] })
+      } else this._refreshOverlays(this.data.centerLat, this.data.centerLng, scale + 1)
     })
   },
 
-  _fmtWall(t) {
+  _fmtWallFull(t) {
     const d = new Date(t)
     const p = n => String(n).padStart(2, '0')
-    return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes())
+    return d.getUTCFullYear() + '/' + p(d.getUTCMonth() + 1) + '/' + p(d.getUTCDate()) +
+      ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds())
   },
 
   // ==================== 高德卫星瓦片叠加（参考 location-map.js / map.js） ====================
@@ -353,7 +378,11 @@ Page({
     }
 
     let loaded = 0
+    let failed = 0
+    let firstErr = ''
     const total = toDownload.length
+    console.log('[overlay] 加载高德瓦片 EZ=' + EZ + ' 需下载 ' + total + ' 片，中心 ' +
+      lat.toFixed(5) + ',' + lng.toFixed(5))
     toDownload.forEach(function(t) {
       const bounds = that._tileToBounds(t.x, t.y, EZ)
       const url = that._buildAmapUrl(t.x, t.y, EZ)
@@ -361,7 +390,11 @@ Page({
       wx.downloadFile({
         url: url,
         success: function(res) {
-          if (res.statusCode !== 200) { checkTileDone(); return }
+          if (res.statusCode !== 200) {
+            failed++
+            if (!firstErr) firstErr = 'HTTP ' + res.statusCode + ' ' + url
+            checkTileDone(); return
+          }
           mapCtx.addGroundOverlay({
             id: overlayId,
             src: res.tempFilePath,
@@ -369,11 +402,18 @@ Page({
             opacity: 1,
             zIndex: 1000 + (t.x + t.y) % 100,
             success: function() { that._tileCache[t.key] = { id: overlayId, bounds: bounds } },
-            fail: function() {}
+            fail: function(err) {
+              failed++
+              if (!firstErr) firstErr = 'addGroundOverlay: ' + JSON.stringify(err)
+            }
           })
           checkTileDone()
         },
-        fail: function() { checkTileDone() }
+        fail: function(err) {
+          failed++
+          if (!firstErr) firstErr = 'downloadFile: ' + (err && err.errMsg)
+          checkTileDone()
+        }
       })
     })
 
@@ -382,6 +422,15 @@ Page({
       if (loaded < total) return
       that._refreshingTiles = false
       if (that._refreshTimeout) { clearTimeout(that._refreshTimeout); that._refreshTimeout = null }
+      if (failed > 0) {
+        console.warn('[overlay] 瓦片加载完成：成功 ' + (total - failed) + '/' + total +
+          '，失败 ' + failed + '。首错：' + firstErr)
+        if (failed >= total) {
+          wx.showToast({ title: '瓦片下载失败：请检查 downloadFile 合法域名', icon: 'none', duration: 3000 })
+        }
+      } else {
+        console.log('[overlay] 瓦片全部加载成功：' + total + ' 片')
+      }
     }
   },
 
@@ -422,6 +471,7 @@ Page({
   },
 
   onUnload() {
+    this._unloaded = true
     this._clearAllOverlays()
     if (this._refreshTimeout) clearTimeout(this._refreshTimeout)
   }

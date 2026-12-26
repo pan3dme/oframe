@@ -34,11 +34,12 @@ function cachePath(days) {
   return wx.env.USER_DATA_PATH + '/analysis_cache_' + days + 'd.json'
 }
 
-function saveCache(days, rows, cb) {
+function saveCache(days, rows, cb, source) {
   const payload = {
     days: days,
-    fetchedAt: _now(),
-    fetchedAtMs: Date.now(),
+    owner: _wechatId(),
+    fetchedAt: source ? source.fetchedAt : _now(),
+    fetchedAtMs: source ? source.fetchedAtMs : Date.now(),
     count: rows.length,
     rows: rows
   }
@@ -86,6 +87,7 @@ function loadCache(days, cb) {
           deleteCache(days, () => cb && cb(null))
           return
         }
+        if (payload.owner && String(payload.owner) !== String(_wechatId())) { cb && cb(null, null); return }
         cb && cb(null, payload)
       },
       fail: (err) => cb && cb(err)
@@ -171,7 +173,11 @@ function _fetchPage(page, cutoff, acc, onProgress, cb) {
     },
     timeout: 15000,
     success(res) {
-      const rawList = (res.data && res.data.data) || (Array.isArray(res.data) ? res.data : [])
+      const rawList = Array.isArray(res.data) ? res.data : (res.data && res.data.data)
+      if ((res.statusCode && res.statusCode !== 200) || !Array.isArray(rawList)) {
+        cb && cb(new Error('日志接口未返回记录列表'))
+        return
+      }
       let pageMaxMs = -Infinity
       for (let i = 0; i < rawList.length; i++) {
         const row = flattenRow(rawList[i])
@@ -231,7 +237,7 @@ function deriveCache(targetDays, cb) {
       const sliced = payload.rows.filter(r => !isNaN(r._ts) && r._ts >= cutoff)
       saveCache(targetDays, sliced, (err2, saved) => {
         cb && cb(err2 || null, err2 ? null : saved)
-      })
+      }, payload)
     })
   }
   tryNext()

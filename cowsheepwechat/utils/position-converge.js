@@ -1,477 +1,479 @@
-// utils/position-converge.js — 位置范围「离线训练 / 在线推理」引擎
-//
-// 设计范式同 YOLO 的训练/推理分离：
-//   训练(train)：慢慢跑全量缓存 → 每台设备收敛出稳定位置 + RSSI 指纹样本库 → 一次性序列化存盘
-//   推理(infer)：进入页面选设备时只读模型里该设备那一条，O(1) 出范围圆圈，不重扫原始日志
-//
-// 算法要点（适配"GPS 大概率几米级、小概率飞远" + "中继共址→未来分散固定"）：
-//   - GPS 收敛：网格密度峰找最密核 + 几何中位数(Weiszfeld) + 时间加权 + 变点分段
-//   - 空间分集自检：中继共址时自动退化为纯 GPS 收敛(档位A)，不硬套 RSSI
-//   - 分集足够 + 样本够：启用 RSSI 指纹加权 KNN 自训练(档位B)，GPS 准点当标签
-//   - 新缓存到达才触发重训；模型带 cacheKey 校验
+// 只解析已下载的日志。时间沿用 analysis-cache 的本地墙钟毫秒，不混用 Unix 秒。
 const { calcDistance, wgs84ToGcj02 } = require('./coord-transform.js')
 
-const MODEL_VERSION = 1
-const MIN_T = Date.UTC(2020, 0, 1)
-const MAX_FUTURE_MS = 2 * 86400000
-const CIRCLE_R_MIN = 15             // 米级 GPS 的半径下限（不再硬设 120m）
-const CIRCLE_R_MAX = 3000
-const DENSE_GRID_M = 20             // 最密核网格边长（米）
-const DENSE_CORE_R = 45             // 最密核半径（米）
-const TIME_DECAY_TAU = 7 * 86400000 // 时间加权衰减常数（7天）
-const TIME_DRIFT_PER_HOUR = 60      // 距最后 GPS 每小时不确定性增量（米）
-const TIME_DRIFT_CAP = 800
-const CHANGEPOINT_GAP_M = 150       // 变点分段：前后段中心相差超过此值视为设备搬家
-const MAX_SAMPLES_PER_DEV = 200     // 单设备指纹样本库上限（聚类抽样，控制模型体积）
-const REPORT_WINDOW_MS = 10 * 1000  // 同一次上报经多中继转发的到达窗口（与 report-interval.js 一致）
-const GPS_CONV_K = 2.0              // GPS 半径随内点数收敛系数（1 + K/√n → 1）
-const FP_CONV_K = 3.0               // 指纹半径随样本数收敛系数
-
-function _median(arr) {
-  if (!arr || !arr.length) return 0
-  const s = arr.slice().sort((a, b) => a - b)
-  const m = Math.floor(s.length / 2)
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
+const SECOND = 1000, MINUTE = 60000
+const GROUP_MS = 3 * SECOND   // 固定首条锚点。历史正常到达差 0~2 秒，额外留一秒。
+const NEAR_MS = 4 * MINUTE
+const KEEP_SAMPLES = 6000
+const dict = () => Object.create(null)
+const ids = Object.keys
+const distance = (a, b) => calcDistance(a.lat, a.lng, b.lat, b.lng)
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(x, hi))
+function quantile(values, f) {
+  const a = values.slice().sort((x, y) => x - y)
+  if (!a.length) return 0
+  const p = f * (a.length - 1)
+  return a[Math.floor(p)] + (p - Math.floor(p)) * (a[Math.ceil(p)] - a[Math.floor(p)])
+}
+const median = a => quantile(a, 0.5)
+function reading(x, lo, hi) {
+  if (x == null || String(x).trim() === '') return null
+  const n = Number(x)
+  return isFinite(n) && n >= lo && n <= hi ? n : null
+}
+function validId(id) {
+  return !!id && id !== '-' && id.length <= 64 && !/[\s|]/.test(id) &&
+    !Object.prototype.hasOwnProperty.call(Object.prototype, id)
 }
 
-function _quantile(arr, q) {
-  if (!arr || !arr.length) return 0
-  const s = arr.slice().sort((a, b) => a - b)
-  const idx = Math.min(s.length - 1, Math.max(0, Math.floor(q * (s.length - 1))))
-  return s[idx]
-}
-
-function _validCoord(lat, lng) {
-  if (!isFinite(lat) || !isFinite(lng)) return false
-  if (lat === 0 && lng === 0) return false
-  if (lat < 1 || lat > 80 || lng < 70 || lng > 140) return false
-  return true
-}
-
-// 局部米坐标（相对参考点，用于网格密度峰）
-function _toMeters(lat, lng, refLat, refLng) {
-  const mPerLat = 111320
-  const mPerLng = 111320 * Math.cos(refLat * Math.PI / 180)
-  return { x: (lng - refLng) * mPerLng, y: (lat - refLat) * mPerLat }
-}
-
-// 几何中位数（Weiszfeld 迭代），抗核内偶发偏点
-function _geometricMedian(points, weights) {
-  if (!points.length) return { lat: 0, lng: 0 }
-  let lat = _median(points.map(p => p.lat))
-  let lng = _median(points.map(p => p.lng))
-  for (let it = 0; it < 12; it++) {
-    let sw = 0, slat = 0, slng = 0
-    for (let i = 0; i < points.length; i++) {
-      const d = Math.max(0.5, calcDistance(lat, lng, points[i].lat, points[i].lng))
-      const w = (weights ? weights[i] : 1) / d
-      sw += w; slat += w * points[i].lat; slng += w * points[i].lng
+// 计数会回绕，重启时可重复，关闭调试时也可能缺失。因此以完整内容和短接收窗口共同判定。
+function parseRow(row, from, until, relaySet) {
+  const ts = Number(row._ts)
+  if (!Number.isFinite(ts) || ts < from || ts > until) return null
+  const raw = String(row.lorastr || '').trim().replace(/\|+$/, '')
+  const parts = raw.split('|')
+  const type = parts[0], id = parts[1]
+  const relay = String(row.upDateDevice || '').trim()
+  if (!/^[125]$/.test(type) || !validId(id) || id === relay || relaySet[id]) return null
+  // cent 回显和中继自身心跳都不属于定位样本。固件成功/失败定位均有耗时或诊断段。
+  if (type !== '2' && parts.length < 5) return null
+  if (type === '2' && (!/^\d{1,13}$/.test(parts[2] || '') || parts.length < 4)) return null
+  const frame = { ts, raw, id, type, relay: validId(relay) ? relay : '',
+    r: reading(row.rssi, -150, -1), s: reading(row.snr, -40, 40) }
+  if (type !== '2') {
+    const coords = (parts[2] || '').split(',')
+    // 未还原的整数中心偏移不可当作绝对经纬度。无坐标时仍保留无线接收信息。
+    if (coords.length === 2 && coords.every(x => /^\d+\.\d+$/.test(x))) {
+      const lat = Number(coords[0]), lng = Number(coords[1])
+      if (lat >= 1 && lat <= 80 && lng >= 70 && lng <= 140) {
+        frame.lat = lat
+        frame.lng = lng
+        const status = /^([APRTU])(\d\d)$/.exec(parts[5] || '')
+        frame.tag = status ? status[1] : ''
+        frame.stars = status ? +status[2] : null
+      }
     }
-    if (sw <= 0) break
-    const nlat = slat / sw, nlng = slng / sw
-    if (calcDistance(lat, lng, nlat, nlng) < 0.05) { lat = nlat; lng = nlng; break }
-    lat = nlat; lng = nlng
   }
-  return { lat, lng }
+  return frame
 }
 
-// 从一批 GPS 点里找「几米级最密核」→ 稳定中心、半径、内点数
-function _denseCore(points, refTs) {
-  if (!points.length) return null
-  const refLat = _median(points.map(p => p.lat))
-  const refLng = _median(points.map(p => p.lng))
-  // 1) 网格密度峰：统计每格点数，取 Top 候选格
-  const grid = {}
-  points.forEach(p => {
-    const m = _toMeters(p.lat, p.lng, refLat, refLng)
-    const gx = Math.floor(m.x / DENSE_GRID_M), gy = Math.floor(m.y / DENSE_GRID_M)
-    const k = gx + ',' + gy
-    if (!grid[k]) grid[k] = { gx, gy, n: 0 }
-    grid[k].n++
-  })
-  const cands = Object.keys(grid).map(k => grid[k]).sort((a, b) => b.n - a.n).slice(0, 8)
-  // 2) 以候选格中心为圆心，取 DENSE_CORE_R 内点数最多者为最密核
-  let best = null
-  cands.forEach(c => {
-    const clat = refLat + (c.gy + 0.5) * DENSE_GRID_M / 111320
-    const clng = refLng + (c.gx + 0.5) * DENSE_GRID_M / (111320 * Math.cos(refLat * Math.PI / 180))
-    const inner = points.filter(p => calcDistance(clat, clng, p.lat, p.lng) <= DENSE_CORE_R)
-    if (!best || inner.length > best.inner.length) best = { inner }
-  })
-  const inner = best ? best.inner : points
-  // 3) 时间加权几何中位数（近点权重大）
-  const weights = refTs ? inner.map(p => Math.exp(-Math.max(0, refTs - p.ts) / TIME_DECAY_TAU)) : null
-  const center = _geometricMedian(inner, weights)
-  const dists = inner.map(p => calcDistance(center.lat, center.lng, p.lat, p.lng))
-  const radius = Math.min(CIRCLE_R_MAX, Math.max(CIRCLE_R_MIN, _quantile(dists, 0.9) * 1.35))
-  return { lat: center.lat, lng: center.lng, radius, inner, dists }
-}
-
-// 变点分段：设备真搬家时取最新稳定段，避免新旧混算收敛到错误中间点
-function _latestStableSegment(points) {
-  if (points.length < 6) return points
-  const sorted = points.slice().sort((a, b) => a.ts - b.ts)
-  const mid = Math.floor(sorted.length / 2)
-  const early = sorted.slice(0, mid), late = sorted.slice(mid)
-  const ce = _denseCore(early, 0), cl = _denseCore(late, 0)
-  if (ce && cl && cl.inner.length >= 3 && calcDistance(ce.lat, ce.lng, cl.lat, cl.lng) > CHANGEPOINT_GAP_M) {
-    return late   // 后半段明显搬到新位置 → 只用后半段
+function groupRows(rows, options = {}) {
+  const from = Math.max(options.start || 0, Date.UTC(2020, 0, 1))
+  const until = options.until || Date.now() + 14 * 3600000
+  const relays = options.relaySet || dict()
+  const frames = []
+  for (const row of rows) {
+    const f = parseRow(row, from, until, relays)
+    if (f) frames.push(f)
   }
-  return points
-}
-
-// 单台设备 GPS 收敛（对外保留兼容）
-function convergeDevice(points) {
-  const total = points.length
-  if (!total) return null
-  const seg = _latestStableSegment(points)
-  const refTs = seg.reduce((m, p) => Math.max(m, p.ts), 0)
-  const core = _denseCore(seg, refTs)
-  if (!core) return null
-  // lastGpsTs 取核内点的最新时间：飞远/异常点虽被剔除，其时间戳不能当成有效 GPS 时刻
-  const lastGpsTs = core.inner.reduce((m, p) => Math.max(m, p.ts), 0)
-  // 半径 = 核内离散(噪声地板) × (1 + K/√n)：数据越多估计越稳，逐步收敛到噪声地板，不会无限缩小
-  const n = core.inner.length
-  const radius = Math.min(CIRCLE_R_MAX, Math.max(CIRCLE_R_MIN,
-    core.radius * (1 + GPS_CONV_K / Math.sqrt(n))))
-  return {
-    lat: core.lat, lng: core.lng, radius: radius,
-    innerCount: n,
-    outlierCount: total - n,
-    lastGpsTs: lastGpsTs,
-    spread: Math.round(radius)
-  }
-}
-
-// 从展平缓存行解析 GPS 点与上报事件
-function extractObservations(rows) {
-  const gps = []
-  const events = []
-  ;(rows || []).forEach((row) => {
-    const lorastr = row.lorastr || ''
-    if (!lorastr || lorastr === '-') return
-    const parts = String(lorastr).split('|')
-    const type = parts[0]
-    if (type !== '1' && type !== '2' && type !== '5') return
-    const deviceId = parts[1] || (row.deviceId && row.deviceId !== '-' ? row.deviceId : '')
-    if (!deviceId) return
-    const ts = row._ts || 0
-    if (!ts || isNaN(ts) || ts < MIN_T || ts > Date.now() + MAX_FUTURE_MS) return
-    const rssi = row.rssi !== '' && row.rssi != null ? Number(row.rssi) : NaN
-    const snr = row.snr !== '' && row.snr != null ? Number(row.snr) : NaN
-    const upDateDevice = row.upDateDevice || ''
-    let lat = NaN, lng = NaN
-    if (type === '1' || type === '5') {
-      const c = (parts[2] || '').split(',')
-      lat = parseFloat(c[0]); lng = parseFloat(c[1])
+  frames.sort((a, b) => a.ts - b.ts || a.raw.localeCompare(b.raw) || a.relay.localeCompare(b.relay))
+  const events = [], open = dict(), prior = dict()
+  for (const f of frames) {
+    let b = open[f.raw]
+    if (!b || f.ts - b.ts > GROUP_MS) {
+      const prev = prior[f.id]
+      b = { id: f.id, type: f.type, ts: f.ts, end: f.ts, lat: f.lat, lng: f.lng,
+        tag: f.tag, stars: f.stars, rx: dict(), ambiguous: false }
+      // 相同对时内容短时重复可能是重启/重发，也可能是延迟补传，绝不拼成一个新指纹。
+      if (open[f.raw] && f.ts - open[f.raw].ts <= 15000) {
+        b.ambiguous = open[f.raw].ambiguous = true
+      }
+      if (prev && prev.ts === f.ts) b.ambiguous = prev.ambiguous = true
+      prior[f.id] = open[f.raw] = b
+      events.push(b)
     }
-    const hasCoord = _validCoord(lat, lng)
-    if (type === '1' || type === '5' ? !hasCoord : false) return  // 定位帧但坐标无效 → 不算 GPS 观测
-    const ev = { deviceId, ts, type, rssi: isNaN(rssi) ? null : rssi, snr: isNaN(snr) ? null : snr,
-      upDateDevice, lat: hasCoord ? lat : null, lng: hasCoord ? lng : null, hasCoord }
-    events.push(ev)
-    if (hasCoord) gps.push({ deviceId, lat, lng, ts, rssi: ev.rssi, upDateDevice })
+    b.end = Math.max(b.end, f.ts)
+    if (!f.relay) continue
+    const seen = b.rx[f.relay]
+    if (seen && seen.r != null && f.r != null && seen.r !== f.r) b.ambiguous = true
+    if (!seen || seen.r == null) b.rx[f.relay] = { r: f.r, s: f.s }
+  }
+  return events
+}
+
+// 活跃只从真实转发推断。静默、计划休眠、断网、仅有中继心跳均不当作漏收。
+// 原因无法从单条云记录确定。需要另一定位器前后都有转发，或此前有两台不同设备。
+function annotate(events) {
+  const history = dict(), early = dict(), last = dict(), known = new Set()
+  for (const e of events) {
+    last[e.id] = e
+    for (const k of ids(e.rx)) known.add(k)
+    const p = early[e.id]
+    if (e.tag === 'P') early[e.id] = e
+    if (e.tag === 'A' && p && e.ts - p.ts <= 11 * MINUTE && p.lat === e.lat && p.lng === e.lng) {
+      e.reused = true
+    }
+    if (!e.ambiguous) {
+      for (const name of ids(e.rx)) {
+        if (e.rx[name].r == null) continue
+        if (!history[name]) history[name] = []
+        history[name].push(e)
+      }
+    }
+  }
+  const names = Array.from(known).sort()
+  const cursor = dict()
+  for (const e of events) {
+    e.missing = []
+    for (const name of names) {
+      if (e.rx[name] || !history[name]) continue
+      const log = history[name]
+      let i = cursor[name] || 0
+      while (i < log.length && log[i].ts <= e.ts) i++
+      cursor[name] = i
+      let before = '', supported = false
+      for (let j = i - 1; j >= 0 && log[j].ts >= e.ts - NEAR_MS; j--) {
+        if (log[j].id === e.id) continue
+        if (before && before !== log[j].id) { supported = true; break }
+        before = log[j].id
+      }
+      if (!before) continue
+      if (!supported) {
+        for (let j = i; j < log.length && log[j].ts <= e.ts + NEAR_MS; j++) {
+          if (log[j].id !== e.id) { supported = true; break }
+        }
+      }
+      if (supported) e.missing.push(name)
+    }
+  }
+  return { last, names }
+}
+
+function usable(e) {
+  return ids(e.rx).filter(k => e.rx[k].r != null)
+}
+function canTrain(e) {
+  return e.lat != null && !e.reused && !e.ambiguous &&
+    (e.stars == null || e.stars >= 4) && usable(e).length > 0
+}
+
+// 重叠下载按设备、时间、类型和坐标合并。分区轮流保留，避免高频地点挤走稀有地点。
+function mergeSamples(previous, events, start) {
+  const all = previous.concat(events).filter(e => e.ts >= start && e.lat != null)
+    .sort((a, b) => a.ts - b.ts)
+  const recent = dict(), list = []
+  for (const e of all) {
+    const key = [e.id, e.type, e.lat, e.lng].join('|')
+    const old = recent[key]
+    if (old && e.ts - old.ts <= GROUP_MS) {
+      for (const k of ids(e.rx)) {
+        if (!old.rx[k] || old.rx[k].r == null) old.rx[k] = e.rx[k]
+        else if (e.rx[k].r != null && e.rx[k].r !== old.rx[k].r) old.ambiguous = true
+      }
+      old.ambiguous = old.ambiguous || e.ambiguous
+      old.reused = old.reused || e.reused
+      old.missing = Array.from(new Set(old.missing.concat(e.missing))).filter(k => !old.rx[k])
+      continue
+    }
+    const copy = Object.assign({}, e, { rx: Object.assign(dict(), e.rx) })
+    recent[key] = copy
+    list.push(copy)
+  }
+  // 1 天与 7 天缓存可能恰好在 P / A 之间切开，跨缓存再核对一次。
+  const pById = dict()
+  for (const e of list) {
+    if (e.tag === 'P') pById[e.id] = e
+    const p = pById[e.id]
+    if (e.tag === 'A' && p && e.ts - p.ts <= 11 * MINUTE && p.lat === e.lat && p.lng === e.lng) e.reused = true
+  }
+  const good = list.filter(canTrain)
+  if (good.length <= KEEP_SAMPLES) return good
+  const bins = dict()
+  for (const e of good) {
+    const k = Math.floor(e.lat * 2000) + ',' + Math.floor(e.lng * 2000)
+    if (!bins[k]) bins[k] = []
+    bins[k].push(e)
+  }
+  let keys = ids(bins).sort((a, b) => bins[b].length - bins[a].length)
+  const kept = []
+  while (kept.length < KEEP_SAMPLES && keys.length) {
+    for (const k of keys) {
+      kept.push(bins[k].pop())
+      if (kept.length >= KEEP_SAMPLES) break
+    }
+    keys = keys.filter(k => bins[k].length)
+  }
+  return kept.sort((a, b) => a.ts - b.ts)
+}
+
+// 使用实际地理距离归并相邻 GPS，网格只做索引，跨网格边界也能聚合。
+// 距离仅用于坐标与坐标之间的比较，不用信号强度换算距离。
+const ZONE_M = 45
+function clusters(samples) {
+  if (!samples.length) return []
+  const xScale = 111320 * Math.cos(samples[0].lat * Math.PI / 180)
+  const bins = dict(), groups = []
+  for (const e of samples) {
+    const x = Math.floor(e.lng * xScale / ZONE_M), y = Math.floor(e.lat * 111320 / ZONE_M)
+    let best = null, limit = ZONE_M
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const bucket = bins[(x + dx) + ',' + (y + dy)]
+        if (!bucket) continue
+        for (const group of bucket) {
+          const d = distance(e, group[0])
+          if (d <= limit) { best = group; limit = d }
+        }
+      }
+    }
+    if (!best) {
+      const key = x + ',' + y
+      if (!bins[key]) bins[key] = []
+      best = []
+      bins[key].push(best)
+      groups.push(best)
+    }
+    best.push(e)
+  }
+  return groups
+}
+
+function profile(points) {
+  const byRelay = dict()
+  function entry(k) {
+    if (!byRelay[k]) byRelay[k] = { r: [], s: [], seen: 0, misses: 0 }
+    return byRelay[k]
+  }
+  for (const e of points) {
+    for (const k of ids(e.rx)) {
+      const a = entry(k), v = e.rx[k]
+      a.seen++
+      if (v.r != null) a.r.push(v.r)
+      if (v.s != null) a.s.push(v.s)
+    }
+    for (const k of e.missing) entry(k).misses++
+  }
+  const signals = dict()
+  for (const k of ids(byRelay)) {
+    const a = byRelay[k], r = median(a.r)
+    signals[k] = {
+      n: a.r.length, r, s: a.s.length >= 3 ? median(a.s) : null,
+      spread: clamp(median(a.r.map(v => Math.abs(v - r))) * 1.4826, 5, 18),
+      trials: a.seen + a.misses, rate: (a.seen + 1) / (a.seen + a.misses + 2)
+    }
+  }
+  return signals
+}
+
+// 只在同一个地理区域内检查多中继一致性。单次孤立位置待积累，不判定为漂移。
+function conflict(e, signals) {
+  const deviations = []
+  for (const k of usable(e)) {
+    const a = signals[k]
+    if (a && a.n >= 5) deviations.push(Math.abs(e.rx[k].r - a.r) / a.spread)
+  }
+  return deviations.length >= 2 && median(deviations) > 3.2
+}
+
+function learn(points) {
+  const zones = []
+  let accepted = 0, rejected = 0
+  for (const group of clusters(points)) {
+    if (group.length < 3) continue
+    // 有足够同期定位时优先用它们校验可能滞后的 A 帧。
+    const fresh = group.filter(p => p.tag && p.tag !== 'A')
+    const baseline = profile(fresh.length >= 5 ? fresh : group)
+    const good = group.filter(p => !conflict(p, baseline))
+    rejected += group.length - good.length
+    if (good.length < 3 || good.length < group.length * 0.6) continue
+    // 同设备一次短时重复上报不构成独立观测。
+    if (new Set(good.map(p => p.id + '/' + Math.floor(p.ts / MINUTE))).size < 3) continue
+    const z = { lat: median(good.map(p => p.lat)), lng: median(good.map(p => p.lng)),
+      signals: profile(good), n: good.length }
+    const current = good.filter(p => p.tag && p.tag !== 'A')
+    if (current.length >= 5) {
+      const preferred = profile(current)
+      for (const k of ids(preferred)) {
+        if (preferred[k].n >= 5) {
+          z.signals[k].r = preferred[k].r
+          z.signals[k].spread = preferred[k].spread
+          z.signals[k].s = preferred[k].s
+        }
+      }
+    }
+    z.spread = quantile(good.map(p => distance(p, z)), 0.9)
+    if (!ids(z.signals).some(k => z.signals[k].n >= 2)) continue
+    zones.push(z)
+    accepted += good.length
+  }
+  return { zones, accepted, rejected, pending: points.length - accepted - rejected }
+}
+
+// 绝对强度、去掉整体偏差后的相对强弱、SNR 和收到/未收到模式共同打分。
+// 未见转发且缺少独立活跃证据的中继完全跳过，绝不填入一个虚构的低 RSSI。
+function scoreZone(e, z, observed) {
+  let weight = 0, abs = 0, sum = 0, loss = 0, shared = 0
+  for (const k of observed) {
+    const a = z.signals[k], x = e.rx[k]
+    if (!a || a.n < 2) {
+      loss += a && a.trials >= 5 ? 2 * (1 - a.rate) : 0.75
+      continue
+    }
+    const d = x.r - a.r
+    const w = Math.min(1, a.n / 5) / (a.spread * a.spread)
+    weight += w
+    abs += w * d * d
+    sum += w * d
+    shared++
+    if (x.s != null && a.s != null) loss += 0.18 * Math.min(4, Math.abs(x.s - a.s) / 5)
+    if (a.trials >= 5) loss += 0.6 * (1 - a.rate)
+  }
+  if (!shared || shared * 2 < observed.length) return null
+  const rms = Math.sqrt(abs / weight)
+  const relative = Math.sqrt(Math.max(0, abs / weight - Math.pow(sum / weight, 2)))
+  const mismatch = shared === 1 ? rms : 0.45 * rms + 0.55 * relative
+  if (mismatch > 19 || rms > 29) return null
+  let missingLoss = 0
+  for (const k of e.missing) {
+    const a = z.signals[k]
+    if (a && a.trials >= 5) missingLoss += a.rate * a.rate
+  }
+  const score = mismatch / 7 + loss / observed.length + Math.min(1.8, missingLoss) +
+    (1 - shared / observed.length) + 0.35 / Math.sqrt(z.n)
+  return { z, score, shared }
+}
+
+function match(e, zones) {
+  const observed = usable(e)
+  if (!observed.length || zones.length < 2 || e.ambiguous) return []
+  const ranked = []
+  for (const z of zones) {
+    const m = scoreZone(e, z, observed)
+    if (m) ranked.push(m)
+  }
+  ranked.sort((a, b) => a.score - b.score)
+  if (!ranked.length || ranked[0].score > 3.1) return []
+  const best = ranked[0]
+  const areas = []
+  for (const m of ranked) {
+    if (m.score > best.score + (best.shared === 1 ? 0.85 : 0.6)) break
+    // 保留最匹配的真实区域中心，远距同指纹不取平均，近邻合并时扩至覆盖其离散度。
+    const near = areas.find(a => distance(a, m.z) < 95)
+    if (near) {
+      near.extent = Math.max(near.extent, distance(near, m.z) + m.z.spread)
+      near.n += m.z.n
+    } else {
+      areas.push({ lat: m.z.lat, lng: m.z.lng, extent: m.z.spread, n: m.z.n, shared: m.shared })
+      if (areas.length > 8) break
+    }
+  }
+  return areas
+}
+
+// 时间留出回测：较早样本建库，后段隐藏坐标，仅用信号估计。分开统计单/双/多中继。
+// 前后留出 12 分钟，防止 P 与 A 共用同一次定位。此结果仅供估计尺度，不标称命中概率。
+function calibrate(points) {
+  const result = {}
+  if (points.length < 30) return result
+  const split = Math.floor(points.length * 0.72)
+  const cutoff = points[split].ts
+  const zones = learn(points.filter(e => e.ts < cutoff - 12 * MINUTE)).zones
+  if (zones.length < 2) return result
+  const tests = Math.min(120, points.length - split)
+  const errors = [[], [], [], []]
+  for (let j = 0; j < tests; j++) {
+    const i = split + Math.floor(j * (points.length - split) / tests)
+    const p = points[i]
+    const matches = match(p, zones)
+    if (!matches.length || matches.length > 8) continue
+    const d = distance(matches[0], p)
+    errors[Math.min(3, matches[0].shared)].push(d)
+  }
+  errors.forEach((a, i) => {
+    if (a.length >= 12) result[i] = { count: a.length, q90: Math.ceil(quantile(a, 0.9)) }
   })
-  return { gps, events }
+  return result
 }
 
-// 把一次上报(10秒到达窗口内)的多中继 RSSI 组成向量（按固定 relay 顺序）
-// 同一上报可能被 2 个或 3 个中继收到 → 缺失中继为 null，维度可变
-// 同一位置 RSSI 会有小幅波动但围绕稳定中心 → 同中继多次读数取中位数，抗偶发抖动
-function _rssiVectorAround(events, relayList, ts) {
-  const buckets = {}
-  events.forEach(e => {
-    if (e.rssi == null || !e.upDateDevice) return
-    if (Math.abs(e.ts - ts) > REPORT_WINDOW_MS) return
-    const idx = relayList.indexOf(e.upDateDevice)
-    if (idx < 0) return
-    if (!buckets[idx]) buckets[idx] = []
-    buckets[idx].push(e.rssi)
-  })
-  const v = new Array(relayList.length).fill(null)
-  Object.keys(buckets).forEach(k => { v[Number(k)] = _median(buckets[k]) })
-  return v.every(x => x == null) ? null : v
+function train(payload, days, options) {
+  options = options || {}
+  const start = options.start || 0
+  const rows = payload.rows || []
+  const events = groupRows(rows, options)
+  const { last, names } = annotate(events)
+  const samples = mergeSamples(start ? (options.previous || []) : [], events, start)
+  if (start && options.previous && options.previous.length) {
+    const priorEarly = dict()
+    for (const p of options.previous) {
+      const e = last[p.id]
+      if (p.ts >= start && p.tag === 'P' && e && e.tag === 'A' && p.ts < e.ts && e.ts - p.ts <= 11 * MINUTE &&
+          p.lat === e.lat && p.lng === e.lng) priorEarly[e.id] = true
+    }
+    for (const id of ids(priorEarly)) last[id].reused = true
+  }
+  const lastGps = dict()
+  for (const e of events) {
+    if (e.lat != null && !e.ambiguous && !e.reused && (e.stars == null || e.stars >= 4)) lastGps[e.id] = e
+  }
+  return { days, start, lastEvent: last, lastGps, relayList: names, samples,
+    stats: { rows: rows.length, batches: events.length, gpsCount: events.filter(e => e.lat != null).length,
+      relayCount: names.length, sampleCount: samples.length } }
 }
 
-function _vecRelayCount(v) {
-  let n = 0
-  ;(v || []).forEach(x => { if (x != null) n++ })
-  return n
+function area(lat, lng, radius) {
+  const g = wgs84ToGcj02(lng, lat)
+  return { lat, lng, gcjLat: g.lat, gcjLng: g.lng, radius: Math.ceil(radius) }
 }
 
-// 样本库抽样，控制体积
-function _capSamples(samples) {
-  if (samples.length <= MAX_SAMPLES_PER_DEV) return samples
-  const step = samples.length / MAX_SAMPLES_PER_DEV
-  const out = []
-  for (let i = 0; i < MAX_SAMPLES_PER_DEV; i++) out.push(samples[Math.floor(i * step)])
+function infer(model, deviceId) {
+  const e = model.lastEvent[deviceId]
+  if (!e) return null
+  // 历史库可能比当前选择的缓存更新，任何未来样本都不能反向参与本次定位。
+  const points = model.samples.filter(p => p.ts < e.ts - GROUP_MS)
+  const { zones, accepted, rejected, pending } = learn(points)
+  const heard = ids(e.rx).sort()
+  const allRelays = new Set(model.relayList)
+  for (const z of zones) for (const k of ids(z.signals)) allRelays.add(k)
+  const quiet = Array.from(allRelays).filter(k => !e.rx[k] && e.missing.indexOf(k) < 0)
+  const tips = [], areas = []
+  const out = { deviceId, lastTs: e.ts, lastType: e.type, source: 'none',
+    hasGps: e.lat != null, heard, rx: e.rx, missing: e.missing, quiet, tips, areas,
+    accepted, rejected, pending, zoneCount: zones.length, used: usable(e).length }
+  if (!model.start) tips.push('共址测试数据仅供检查，移开中继后请设置部署起点。')
+  if (e.ambiguous) tips.push('帧内容重复或接收值冲突，无法可靠拆分此次发送。')
+  if (e.stars != null && e.stars < 4) tips.push('参与定位卫星不足 4 颗，本条不加入样本库。')
+  if (e.reused) tips.push('定时帧复用提前定位坐标，已排除重复样本。')
+  if (e.type !== '2' && e.lat == null) tips.push('本次未取得有效坐标，保留无线接收信息。')
+  const gpsConflict = e.lat != null && zones.some(z => distance(z, e) < ZONE_M && conflict(e, z.signals))
+  if (gpsConflict) tips.push('本次 GPS 与该地历史信号差异明显，需核实。')
+  if (e.lat != null && !e.ambiguous && !gpsConflict && !e.reused && (e.stars == null || e.stars >= 4)) {
+    out.source = 'gps'
+    areas.push(area(e.lat, e.lng, 0))
+    tips.push(e.tag === 'A' ? '定时定位可能使用预搜坐标，标记表示报文坐标。' : '本次报文带有 GPS 坐标，直接标点。')
+    return out
+  }
+  const matches = match(e, zones)
+  if (matches.length && matches.length <= 8) {
+    out.source = 'fingerprint'
+    const band = Math.min(3, matches[0].shared)
+    const test = calibrate(points)[band]
+    out.validation = test || null
+    for (const m of matches) {
+      const floor = m.shared === 1 ? 150 : (m.shared === 2 ? 90 : 55)
+      const empirical = test && Math.min(3, m.shared) === band ? test.q90 : floor
+      areas.push(area(m.lat, m.lng, Math.max(Math.ceil(floor / 2), m.extent + 15, empirical)))
+    }
+    if (band === 1) tips.push('仅一个可比中继，多个地点可能有相似信号，可信度较低。')
+    if (areas.length > 1) tips.push('存在多个相似地点，橙色为首选，蓝色为其他候选。')
+    tips.push(test ? '历史留出回测 ' + test.count + ' 次匹配，首选中心误差第 90 百分位为 ' + test.q90 + ' 米。' :
+      '尚无足够独立回测，半径仅供参考。')
+  } else {
+    tips.push(e.ambiguous ? '未用冲突帧定位。' : !out.used ? '无有效中继信号。' : zones.length < 2 ?
+      '至少需要两个可区分的采样区域，每区需多次独立定位。' : matches.length > 8 ?
+        '相似地点过多，暂时无法缩小范围。' : '本次信号未找到可靠匹配。')
+    const ref = model.lastGps[deviceId]
+    if (ref && ref.ts < e.ts) {
+      out.referenceTs = ref.ts
+      areas.push(area(ref.lat, ref.lng, 0))
+      out.source = 'reference'
+      tips.push('灰点仅为历史 GPS，不能代表本次位置。')
+    } else if (e.lat != null) {
+      out.source = 'suspect'
+      areas.push(area(e.lat, e.lng, 0))
+      tips.push('灰点为本次待核实坐标。')
+    }
+  }
   return out
 }
 
-// ============ 离线训练：全量跑一次，产出可存盘的模型 ============
-function train(payload, days) {
-  const rows = (payload && payload.rows) || []
-  const obs = extractObservations(rows)
-  const byDev = {}
-  obs.gps.forEach(p => {
-    if (!byDev[p.deviceId]) byDev[p.deviceId] = []
-    byDev[p.deviceId].push(p)
-  })
-  const eventsByDev = {}
-  const lastEvent = {}
-  obs.events.forEach(ev => {
-    if (!eventsByDev[ev.deviceId]) eventsByDev[ev.deviceId] = []
-    eventsByDev[ev.deviceId].push(ev)
-    if (!lastEvent[ev.deviceId] || ev.ts > lastEvent[ev.deviceId].ts) lastEvent[ev.deviceId] = ev
-  })
-  const relayList = Array.from(new Set(obs.events.map(e => e.upDateDevice).filter(Boolean))).sort()
-
-  // 设备 → 收到过它的中继集合（数据不足时按同中继找参考设备）
-  const relayLast = {}
-  obs.events.forEach(ev => {
-    if (!ev.upDateDevice) return
-    if (!relayLast[ev.deviceId]) relayLast[ev.deviceId] = []
-    if (relayLast[ev.deviceId].indexOf(ev.upDateDevice) < 0) relayLast[ev.deviceId].push(ev.upDateDevice)
-  })
-
-  const converged = {}
-  Object.keys(byDev).forEach(id => { converged[id] = convergeDevice(byDev[id]) })
-  const convIds = Object.keys(converged)
-
-  // 按 10 秒窗口把每台设备的事件聚成「上报批次」：同一条上报经 2/3 个中继转发 → 一个批次
-  const batchesByDev = {}
-  Object.keys(eventsByDev).forEach(id => {
-    const sorted = eventsByDev[id].slice().sort((a, b) => a.ts - b.ts)
-    const batches = []
-    sorted.forEach(ev => {
-      const last = batches[batches.length - 1]
-      if (last && (ev.ts - last.ts) <= REPORT_WINDOW_MS) {
-        last.events.push(ev)
-        if (ev.type === '1' || ev.type === '5') { last.lat = ev.lat; last.lng = ev.lng; last.hasCoord = ev.hasCoord || last.hasCoord }
-        if (ev.type === '2') last.hasSync = true
-        last.ts = Math.max(last.ts, ev.ts)
-        return
-      }
-      batches.push({ ts: ev.ts, events: [ev],
-        lat: ev.lat, lng: ev.lng, hasCoord: ev.hasCoord,
-        hasSync: ev.type === '2' })
-    })
-    batchesByDev[id] = batches
-  })
-
-  // 建 RSSI 指纹样本库：GPS 准点所在批次的多中继 RSSI 向量（2/3 个中继都支持）
-  const samples = {}
-  // 每台设备最后一次上报的多中继向量，预存供在线 O(1) 推理
-  const lastVec = {}
-  convIds.forEach(id => {
-    const batches = batchesByDev[id] || []
-    const list = []
-    batches.forEach(b => {
-      const v = _rssiVectorAround(b.events, relayList, b.ts)
-      if (!v) return
-      if (b.hasCoord && b.lat != null && b.lng != null) {
-        list.push({ v, lat: b.lat, lng: b.lng, relayN: _vecRelayCount(v) })
-      }
-    })
-    if (list.length) samples[id] = _capSamples(list)
-    const last = batches[batches.length - 1]
-    if (last) lastVec[id] = _rssiVectorAround(last.events, relayList, last.ts)
-  })
-
-  // 空间分集自检：中继数≥3、样本≥30、且不同设备的最强中继不全相同 → 认为具备分集
-  const dominant = {}
-  let totalSamples = 0
-  Object.keys(samples).forEach(id => {
-    samples[id].forEach(s => {
-      totalSamples++
-      let bestIdx = -1, bestRssi = -Infinity
-      s.v.forEach((r, i) => { if (r != null && r > bestRssi) { bestRssi = r; bestIdx = i } })
-      if (bestIdx >= 0) dominant[relayList[bestIdx]] = true
-    })
-  })
-  const diverse = relayList.length >= 2 && totalSamples >= 30 && Object.keys(dominant).length >= 2
-
-  const model = {
-    version: MODEL_VERSION,
-    days: days,
-    cacheKey: (payload ? (payload.fetchedAtMs || '') + '_' + (payload.count || 0) : ''),
-    trainedAt: Date.now(),
-    stats: {
-      rows: rows.length,
-      gpsCount: obs.gps.length,
-      deviceCount: Object.keys(lastEvent).length,
-      convDeviceCount: convIds.length,
-      relayCount: relayList.length,
-      sampleCount: totalSamples,
-      diverse: diverse,
-      mode: diverse ? '指纹融合(离线训练)' : 'GPS最密核收敛'
-    },
-    relayList: relayList,
-    relayLast: relayLast,
-    converged: converged,
-    lastEvent: lastEvent,
-    lastVec: lastVec,
-    samples: samples,
-    // 每台设备预先算好推理结果，进入页面纯查表
-    inferences: {}
-  }
-  Object.keys(lastEvent).forEach(id => { model.inferences[id] = infer(model, id) })
-  return model
-}
-
-// ============ 在线推理：O(1) 读模型，可选传入实时事件 ============
-function infer(model, deviceId, overrideLast) {
-  if (!model || !deviceId) return null
-  if (!overrideLast && model.inferences && model.inferences[deviceId]) return model.inferences[deviceId]
-
-  const conv = (model.converged || {})[deviceId]
-  const last = overrideLast || (model.lastEvent || {})[deviceId]
-  const tips = []
-  let lat = conv ? conv.lat : null
-  let lng = conv ? conv.lng : null
-  let radius = conv ? conv.radius : 0
-  let source = conv ? 'gps' : 'none'
-  let enough = !!(conv && conv.innerCount >= 3)
-
-  // 数据不足 → 参考同中继其它已收敛设备
-  if (!enough) {
-    const relays = (model.relayLast || {})[deviceId] || []
-    const refPts = []
-    Object.keys(model.converged || {}).forEach(otherId => {
-      if (otherId === deviceId) return
-      const c = model.converged[otherId]
-      if (!c || c.innerCount < 3) return
-      const otherRelays = (model.relayLast || {})[otherId] || []
-      const shared = otherRelays.some(r => relays.indexOf(r) >= 0)
-      if (shared || !relays.length) refPts.push(c)
-    })
-    if (refPts.length) {
-      lat = refPts.reduce((a, p) => a + p.lat, 0) / refPts.length
-      lng = refPts.reduce((a, p) => a + p.lng, 0) / refPts.length
-      radius = 1500
-      source = 'reference'
-      tips.push('本设备 GPS 收敛数据不足，圆圈参考其它已收敛设备的大致位置，仅供粗略判断')
-    } else {
-      tips.push('缓存中缺少可用的 GPS 坐标与参考设备，无法给出位置范围')
-    }
-  }
-
-  // 档位B：分集足够 + 该设备指纹样本够 + 最后一条是对时 → 用 RSSI 指纹加权 KNN 推理
-  // 用预存的 lastVec（最后一次上报 10秒窗口内 2/3 个中继的 RSSI 向量），不再只取单条
-  const isSyncLast = last && last.type === '2'
-  const lib = (model.samples || {})[deviceId] || []
-  const vec = (model.stats && model.stats.diverse && isSyncLast) ? (model.lastVec || {})[deviceId] : null
-  const vecRelayN = _vecRelayCount(vec)
-  if (vec && vecRelayN >= 2 && lib.length >= 5) {
-    const scored = lib.map(s => {
-      let ss = 0, n = 0
-      for (let i = 0; i < vec.length; i++) {
-        if (vec[i] == null || s.v[i] == null) continue
-        const d = vec[i] - s.v[i]
-        ss += d * d; n++
-      }
-      // 共同中继数少的样本权重降一档，避免 2 中继与 3 中继直接等比
-      return { s, dist: n >= 2 ? Math.sqrt(ss / n) : 999, shared: n }
-    }).sort((a, b) => a.dist - b.dist).slice(0, 5)
-    if (scored.length && scored[0].dist < 12) {
-      let sw = 0, slat = 0, slng = 0
-      scored.forEach(x => {
-        const w = 1 / (x.dist + 1)
-        sw += w; slat += w * x.s.lat; slng += w * x.s.lng
-      })
-      lat = slat / sw; lng = slng / sw
-      // 噪声地板：近邻匹配距离反映同位置 RSSI 固有波动；样本越多，收敛因子 →1，圆圈逐步收窄
-      const noiseFloor = Math.max(30, _median(scored.map(x => x.dist)) * 15)
-      const convergence = 1 + FP_CONV_K / Math.sqrt(lib.length)
-      // 收到的中继越少，几何约束越弱 → 半径适当放大
-      const relayPenalty = 1 + Math.max(0, 3 - vecRelayN) * 0.35
-      radius = Math.min(CIRCLE_R_MAX, Math.max(CIRCLE_R_MIN,
-        noiseFloor * convergence * relayPenalty))
-      source = 'fingerprint'
-      tips.push('多中继 RSSI 指纹融合估计（本次 ' + vecRelayN + ' 个中继、离线样本 ' + lib.length + ' 条），圆圈为大致范围')
-    }
-  } else if (isSyncLast && model.stats && model.stats.diverse && vecRelayN < 2) {
-    tips.push('本次上报仅 ' + vecRelayN + ' 个中继收到，不足以做指纹定位，退回 GPS 收敛范围')
-  }
-
-  // 对时帧：按距上次有效 GPS 的时间扩展不确定性
-  if (lat != null && isSyncLast && source !== 'fingerprint') {
-    const elapsedH = conv ? Math.max(0, (last.ts - conv.lastGpsTs) / 3600000) : 0
-    radius = Math.min(CIRCLE_R_MAX, radius + Math.min(TIME_DRIFT_CAP, elapsedH * TIME_DRIFT_PER_HOUR))
-    if (elapsedH >= 12) tips.push('距上次有效 GPS 已 ' + Math.round(elapsedH) + ' 小时，圆圈已按时间扩展，确定性较低')
-  } else if (last && last.type === '1' && !last.hasCoord) {
-    tips.push('最后一条定位帧坐标无效(0,0)，已按收敛位置给出范围')
-  }
-
-  // 分集不足提示（中继共址时）
-  if (model.stats && !model.stats.diverse && model.stats.relayCount >= 1) {
-    tips.push('中继尚未分散固定或配对样本不足，暂按 GPS 收敛估计，未启用 RSSI 融合')
-  }
-  if (conv && conv.outlierCount > 0) {
-    tips.push('已剔除 ' + conv.outlierCount + ' 个明显漂移/异常 GPS 坐标')
-  }
-
-  const gcj = lat != null ? wgs84ToGcj02(lng, lat) : null
-  return {
-    deviceId,
-    lat, lng, radius: Math.round(radius),
-    gcjLat: gcj ? gcj.lat : null,
-    gcjLng: gcj ? gcj.lng : null,
-    source, enough, isSyncLast,
-    lastType: last ? last.type : '-',
-    lastTs: last ? last.ts : 0,
-    conv,
-    sampleCount: lib.length,
-    tips
-  }
-}
-
-// ============ 模型持久化（复用 USER_DATA_PATH） ============
-function modelPath(days) {
-  return wx.env.USER_DATA_PATH + '/position_model_' + days + 'd.json'
-}
-
-// 命中模型需满足：版本一致 + cacheKey 一致（缓存没换过）
-function modelFresh(model, payload) {
-  if (!model || model.version !== MODEL_VERSION) return false
-  const key = (payload ? (payload.fetchedAtMs || '') + '_' + (payload.count || 0) : '')
-  return model.cacheKey === key && key !== '_0'
-}
-
-function saveModel(days, model, cb) {
-  try {
-    wx.getFileSystemManager().writeFile({
-      filePath: modelPath(days),
-      data: JSON.stringify(model),
-      encoding: 'utf8',
-      success: () => cb && cb(null, model),
-      fail: (err) => cb && cb(err)
-    })
-  } catch (e) { cb && cb(e) }
-}
-
-function loadModel(days, payload, cb) {
-  try {
-    wx.getFileSystemManager().readFile({
-      filePath: modelPath(days),
-      encoding: 'utf8',
-      success: (res) => {
-        let model
-        try { model = JSON.parse(res.data) } catch (e) { model = null }
-        if (!modelFresh(model, payload)) { cb && cb(null, null); return }
-        cb && cb(null, model)
-      },
-      fail: () => cb && cb(null, null)
-    })
-  } catch (e) { cb && cb(null, null) }
-}
-
-module.exports = {
-  extractObservations,
-  convergeDevice,
-  train,
-  infer,
-  modelFresh,
-  saveModel,
-  loadModel
-}
+module.exports = { train, infer, groupRows, annotate, learn, match, mergeSamples, calibrate }
