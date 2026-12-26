@@ -10,6 +10,7 @@ const STORAGE_KEY_LAST_DEVICE = 'bt_last_device'
 const STORAGE_KEY_AUTO_UPLOAD = 'bt_auto_upload'
 const dataCache = require('../config/data-cache.js')
 const farm = require('./farm-scope.js')
+const aliyunProvision = require('./aliyun-provision.js')
 
 // LoRa 业务数据行前缀：中心收到的 [LORA RX] 与中继转发的 [RELAY] 待遇完全一致。
 // 统一识别，供声音/缓存/解析/下游复用。
@@ -335,9 +336,13 @@ function setupCharacteristics(session, serviceId) {
           const syncText = JSON.stringify({ syncing: false, time: getApp().formatTime() })
           send(syncText, () => {
             console.log('连接后同步时间已发送:', syncText)
+            sendConnectedAliyunTriple(session)
           }, (err) => {
             console.warn('连接后同步时间发送失败:', err)
+            sendConnectedAliyunTriple(session)
           })
+        } else {
+          sendConnectedAliyunTriple(session)
         }
       }
       emit()
@@ -797,6 +802,53 @@ function send(text, onSuccess, onFail) {
   })
 }
 
+// ========== 阿里云三元组蓝牙下发 ==========
+// 连接中继后按 BLE 设备名从设备表缓存找对应三元组，直接写 BLE 给中继本地保存。
+function sendConnectedAliyunTriple(session) {
+  if (!session || session !== activeSession || !state.writeDeviceInfo) return
+  const connectedName = state.connectedDeviceName
+  aliyunProvision.findTripleForConnected(connectedName, (rec) => {
+    if (session !== activeSession || !state.writeDeviceInfo) return
+    if (!rec) {
+      console.log('[ALIYUN] 未找到该中继的三元组:', connectedName)
+      return
+    }
+    const cmd = aliyunProvision.buildCommand(rec)
+    if (!cmd) return
+    send(cmd, () => {
+      console.log('[ALIYUN] 三元组已下发:', rec.DeviceName)
+    }, (err) => {
+      console.warn('[ALIYUN] 三元组下发失败:', err)
+    })
+  })
+}
+
+// 供页面/工具主动重发当前连接中继的三元组。
+function sendAliyunTriple(onSuccess, onFail) {
+  if (!state.writeDeviceInfo) {
+    if (onFail) onFail(new Error('未找到可写入特征值'))
+    return
+  }
+  aliyunProvision.findTripleForConnected(state.connectedDeviceName, (rec) => {
+    if (!rec) {
+      if (onFail) onFail(new Error('未找到该中继的三元组'))
+      return
+    }
+    const cmd = aliyunProvision.buildCommand(rec)
+    if (!cmd) {
+      if (onFail) onFail(new Error('三元组不完整'))
+      return
+    }
+    send(cmd, () => {
+      console.log('[ALIYUN] 三元组已下发:', rec.DeviceName)
+      if (onSuccess) onSuccess(rec)
+    }, (err) => {
+      console.warn('[ALIYUN] 三元组下发失败:', err)
+      if (onFail) onFail(err)
+    })
+  })
+}
+
 // ========== 指令弹窗设备列表（云端 RENAME） ==========
 function resolveDeviceDisplayNames(rawList, callback) {
   // 优先用内存缓存，没有则拉取
@@ -1209,6 +1261,7 @@ module.exports = {
   connect,
   disconnect,
   send,
+  sendAliyunTriple,
   toggleSync,
   toggleCenterUpload,
   toggleAutoUpload,

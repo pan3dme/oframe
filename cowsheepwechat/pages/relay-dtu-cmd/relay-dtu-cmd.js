@@ -12,7 +12,11 @@ const CMD_TIME_STORAGE_KEY = 'dtu_cmd_time'
 
 const ble = require('../../utils/ble-manager.js')
 const validName = name => /^[A-Za-z0-9_-]{1,15}$/.test(name)
-const bare = name => String(name || '').replace(/-(433|915)$/, '')
+// ESP32 中继蓝牙名频段后缀：新格式 （433）/（915），兼容旧格式 -433/-915、_433/_915。
+const FREQ_433_RE = /(?:[-_]433|（433）|\(433\))$/i
+const FREQ_915_RE = /(?:[-_]915|（915）|\(915\))$/i
+const FREQ_SUFFIX_RE = /(?:[-_](?:433|915)|（(?:433|915)）|\((?:433|915)\))$/i
+const bare = name => String(name || '').replace(FREQ_SUFFIX_RE, '')
 
 Page({
   data: {
@@ -249,7 +253,7 @@ Page({
     }
     if (op === 'info' && (!/^(?:[0-9]|1[0-2])$/.test(v) ||
           (!local && ['0','2','3'].includes(v)))) return fail('远程请选单项，SIM 信息仅限本机或 DTU')
-    const ranges = { pwr: [1, /-915$/.test(this.data.bleName) ? 22 : 23],
+    const ranges = { pwr: [1, FREQ_915_RE.test(this.data.bleName) ? 22 : 23],
       cache: [10,100], dbg: [0,1], reset: [1,1], freq: [local ? 400 : 405,960], rfsw: [0,1] }
     const range = ranges[op]
     if (range && (!/^(0|[1-9]\d*)$/.test(v) || Number(v) < range[0] || Number(v) > range[1])) return fail('参数范围 ' + range.join('～'))
@@ -474,7 +478,7 @@ Page({
   onQuickTxPower() {
     if (this.data.useBle) {
       const values = [10, 15, 18, 20, 22]
-      if (/-433$/.test(this.data.bleName)) values.push(23)
+      if (FREQ_433_RE.test(this.data.bleName)) values.push(23)
       return this._pickBle('pwr', 16, values, values.map(n => n + ' dBm'))
     }
     this.setData({ cmdText: JSON.stringify({ cmd: 'pwr', value: 20, time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }), quickSelected: 16 })

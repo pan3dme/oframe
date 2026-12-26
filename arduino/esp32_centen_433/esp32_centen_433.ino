@@ -18,6 +18,15 @@
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
+#include <WiFi.h>
+#include <ArduinoJson.h>
+#include <AliyunIoTSDK.h>
+
+/* Aliyun IoT triple for this relay (MQTT endpoint: cn-shanghai). */
+#define ALIYUN_PRODUCT_KEY   "iq66cDleQPs"
+#define ALIYUN_DEVICE_NAME   "esp32_112"
+#define ALIYUN_DEVICE_SECRET "e9061bd3412bc60a6ad735ce2845a06c"
+#define ALIYUN_REGION_ID     "cn-shanghai"
 
 /* CENTEN_DTU_ENABLE lives in centen_core.h (default 1). Do not define it
  * here: a macro set in the .ino is invisible to centen_core.cpp, which would
@@ -371,7 +380,9 @@ static void service_oled(void) {
     char line[32];
     gOled.clear();
     /* ???????????????????????[B] ??? */
-    snprintf(line, sizeof(line), "%s%s", centen_device_name(), gBleConnected ? " [B]" : "");
+    snprintf(line, sizeof(line), "%s%s%s", centen_device_name(),
+             gBleConnected ? " [B]" : "",
+             centen_wifi_connected() ? " [W]" : "");
     gOled.drawString(0, 0, line);
     snprintf(line, sizeof(line), "%luM %udBm",
              (unsigned long)(centen_freq_hz() / 1000000UL),
@@ -398,6 +409,85 @@ static void pull_unused_pins_low(void) {
     }
 }
 
+/* Aliyun IoT MQTT relay: start only after WiFi STA is connected; the SDK
+ * handles reconnects in loop() every 10s. The triple comes from BLE (persisted
+ * in NVS); compile-time constants are only a fallback before any BLE update. */
+static WiFiClient gAliyunClient;
+static uint8_t gAliyunStarted = 0;
+static uint32_t gAliyunLastCall = 0;
+static uint32_t gAliyunAppliedGen = 0xFFFFFFFFu;
+static char gAliyunPk[24] = "";
+static char gAliyunDn[48] = "";
+static char gAliyunDs[96] = "";
+static char gAliyunRegion[24] = "";
+
+/* Uplink JSON params queued from LoRa/command path; flushed to Aliyun once
+ * MQTT is connected. This replaces the external DTU UART upload path. */
+#define ALIYUN_PENDING_MAX 8u
+#define ALIYUN_PARAM_MAX   512u
+static char gAliyunPending[ALIYUN_PENDING_MAX][ALIYUN_PARAM_MAX];
+static uint8_t gAliyunPendingHead = 0, gAliyunPendingTail = 0;
+static uint32_t gAliyunPublishTick = 0;
+
+static bool aliyun_publish_sink(const char *params) {
+    size_t len = params ? strlen(params) : 0;
+    if (!len) return true;
+    if (len >= ALIYUN_PARAM_MAX) {
+        centen_debug_printf("[ALIYUN] drop long uplink len=%u\r\n", (unsigned)len);
+        return true;
+    }
+    uint8_t next = (uint8_t)((gAliyunPendingHead + 1u) % ALIYUN_PENDING_MAX);
+    if (next == gAliyunPendingTail) {
+        gAliyunPendingTail = (uint8_t)((gAliyunPendingTail + 1u) % ALIYUN_PENDING_MAX);
+    }
+    memcpy(gAliyunPending[gAliyunPendingHead], params, len);
+    gAliyunPending[gAliyunPendingHead][len] = 0;
+    gAliyunPendingHead = next;
+    return true;
+}
+
+static void service_aliyun(void) {
+    uint32_t now = millis();
+    if (!centen_wifi_connected()) {
+        centen_set_cloud_ready(false);
+        return;
+    }
+    if (now - gAliyunLastCall < 100UL) return;
+    gAliyunLastCall = now;
+    uint32_t gen = centen_aliyun_config_generation();
+    if (!gAliyunStarted || gen != gAliyunAppliedGen) {
+        if (!centen_aliyun_get_config(gAliyunPk, sizeof(gAliyunPk),
+                                      gAliyunDn, sizeof(gAliyunDn),
+                                      gAliyunDs, sizeof(gAliyunDs),
+                                      gAliyunRegion, sizeof(gAliyunRegion))) {
+            snprintf(gAliyunPk, sizeof(gAliyunPk), "%s", ALIYUN_PRODUCT_KEY);
+            snprintf(gAliyunDn, sizeof(gAliyunDn), "%s", ALIYUN_DEVICE_NAME);
+            snprintf(gAliyunDs, sizeof(gAliyunDs), "%s", ALIYUN_DEVICE_SECRET);
+            snprintf(gAliyunRegion, sizeof(gAliyunRegion), "%s", ALIYUN_REGION_ID);
+        }
+        bool reconf = gAliyunStarted != 0;
+        gAliyunStarted = 1;
+        gAliyunAppliedGen = gen;
+        if (reconf) gAliyunClient.stop();
+        centen_debug_printf("[ALIYUN] %s pk=%s dev=%s region=%s\r\n",
+                            reconf ? "reconfigure" : "begin",
+                            gAliyunPk, gAliyunDn, gAliyunRegion);
+        AliyunIoTSDK::begin(gAliyunClient, gAliyunPk, gAliyunDn,
+                            gAliyunDs, gAliyunRegion);
+    }
+    AliyunIoTSDK::loop();
+    bool cloudConnected = AliyunIoTSDK::connected();
+    centen_set_cloud_ready(cloudConnected);
+    if (gAliyunPendingHead == gAliyunPendingTail || !cloudConnected) return;
+    if (now - gAliyunPublishTick < 150UL) return;
+    gAliyunPublishTick = now;
+    const char *pending = gAliyunPending[gAliyunPendingTail];
+    if (AliyunIoTSDK::publish(pending)) {
+        centen_debug_printf("[ALIYUN TX] ok\r\n");
+        gAliyunPendingTail = (uint8_t)((gAliyunPendingTail + 1u) % ALIYUN_PENDING_MAX);
+    }
+}
+
 void setup() {
     Serial.begin(115200);
     Serial2.begin(115200, SERIAL_8N1, DTU_RX_PIN, DTU_TX_PIN);
@@ -411,12 +501,13 @@ void setup() {
     pinMode(PA_TX_EN, OUTPUT);
     digitalWrite(PA_TX_EN, LOW);
 
+    centen_set_aliyun_sink(aliyun_publish_sink);
     centen_init(&Serial2);
     centen_radio_init();
 
     /* BLE ?????= ?????+ ????????33/915???????????LED/DTU ????????     * ???????????????????????? deviceId ?????????????????*/
     uint32_t fhz = centen_freq_hz();
-    gBleName = String(centen_device_name()) + (fhz < 600000000UL ? "-433" : "-915");
+    gBleName = String(centen_device_name()) + (fhz < 600000000UL ? "（433）" : "（915）");
     centen_set_ble_alias(gBleName.c_str());
     centen_set_ble_sink(ble_serial_sink);
     centen_set_cache_sink(cache_pop_frame, cache_clear_all);  /* onebyone 逐条转发用 */
@@ -435,5 +526,6 @@ void loop() {
     service_ble_notify();
     service_ble_replay();
     service_oled();
+    service_aliyun();
     yield();
 }

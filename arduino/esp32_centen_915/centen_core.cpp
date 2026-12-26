@@ -47,7 +47,7 @@ static uint8_t gBleLinked = 0;
 static uint8_t gBleQueryPause = 0;
 
 static char gName[16] = "v0-100";
-static char gBleAlias[24] = "";   /* BLE 广播名（设备名+频段后缀），命令 deviceId 也认它 */
+static char gBleAlias[48] = "";   /* BLE 广播名（设备名+频段后缀），命令 deviceId 也认它 */
 static char gConfig[32] = "30,0M,0M";
 static char gCenter[32] = "";
 static uint8_t gPower = DEFAULT_POWER;

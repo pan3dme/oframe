@@ -49,7 +49,6 @@ static uint32_t dtuPingWinMs      = DTU_PING_WIN_DEFAULT_MS;
 static uint32_t dtuLastPingTick   = 0;       /* HAL_GetTick() of last PING */
 static uint8_t  dtuPingGot        = 0;       /* 1 = at least one PING seen */
 static uint32_t dtuPingGraceStart = 0;       /* grace start (boot / post-RST) */
-static uint8_t  dtuRstByPing      = 0;       /* 1 = RST'd by PING timeout */
 static uint8_t  configBootSent = 1;  /* 配置帧待上报：开机置 1（每次重启待发），休眠唤醒重置 1，首次对时后清 0 */
 /* IWDG: nominal 10s; budget against the fastest LSI, not an exact ten seconds. */
 #define WDG_IWDG_RELOAD 1561u        /* LSI 40kHz/256 ≈ 156Hz → 1561 计数 ≈ 10s */
@@ -69,7 +68,8 @@ static uint32_t radioProbeTick, radioRecoveryReportTick;
 static uint8_t uartRecoveryPending, uartRebuildCount;
 static uint32_t uartRebuildTick, uartErrorSeen;
 static uint8_t dtuAutoResets, dtuNoReplyResets, dtuLocalReplySeen;
-static uint32_t dtuNextAutoReset, dtuLastLocalReplyTick;
+static uint32_t dtuNextAutoReset, dtuLastLocalReplyTick, dtuLastAutoResetTick;
+static uint32_t dtuTimeQueryTick = 0; /* last nettime attempt (independent backoff) */
 static uint8_t  rfChkFails = 0;      /* 连续回读异常计数（成功清零） */
 
 typedef struct {
@@ -169,6 +169,9 @@ static uint32_t radioJobsDropped;
 #define DTU_QUERY_WAIT_MS 5000u
 #define DTU_FIRST_QUERY_MS 3000u /* 开机首查 DTU 前最短延时：只给 DTU 上电稳定，
                                   * 之后全部事件驱动（查询无应答自动重试） */
+#define DTU_CSQ_PROBE_MS 60000u  /* local liveness probe while network time is missing */
+#define DTU_RESET_BACKOFF_MAX_MS 3600000u /* cap local-silence DTU reset backoff at 1h */
+#define DTU_RESET_HEALTHY_MS 600000u      /* 10min healthy local replies clear reset backoff */
 #define CONFIG_PAGE_A 0x0800F800u
 #define CONFIG_PAGE_B 0x0800FC00u
 #define LORA_JOB_COUNT 8
@@ -378,7 +381,8 @@ static void noteUartFailure(void);
 static void serviceUartRecovery(void);
 static void serviceRecovery(void);
 static void noteDtuReply(void);
-static uint8_t dtuAutomaticReset(uint8_t noReply);
+static uint8_t dtuAutomaticReset(void);
+static uint32_t dtuTimeRetryPeriodMs(void);
 static void recoveryReboot(uint16_t reason);
 static void wdg_feed(void);
 static void wdg_capture_boot(void);
@@ -2033,24 +2037,32 @@ static int center_coord_valid(double lat, double lng) {
  * @note   实测确认极性：平时低（不复位），拉�?= 复位脉冲
  */
 static void dtuHardwareReset(void) {
+  uint32_t now;
   printf("[DTU] RST dtu\r\n");
   HAL_GPIO_WritePin(DTU_RST_GPIO_Port, DTU_RST_Pin, GPIO_PIN_SET);
   HAL_Delay(100);
   HAL_GPIO_WritePin(DTU_RST_GPIO_Port, DTU_RST_Pin, GPIO_PIN_RESET);
-  /* time state is tied to the old DTU session: force re-sync in fast mode
-   * (5s query) after re-registration, don't carry stale/fake time over */
-  dtuTimeValid = 0;
+  /* Keep a valid relay clock across module resets: time belongs to the MCU
+   * (and RTC), not to the DTU session. Only a missing clock is re-queried. */
+  now = HAL_GetTick();
   dtuNetTimeFailCount = 0;
   dtuQueryStage = dtuQueryPending = dtuQueryAnswered = 0;
-  syncReportPending = 0;
-  dtuRecoveryStart = dtuCsqTick = HAL_GetTick();
-  dtuPingGraceStart = dtuRecoveryStart;
+  dtuRecoveryStart = dtuCsqTick = dtuTimeQueryTick = now;
+  dtuPingGraceStart = now;
   dtuPingGot = 0;
   relayStats.csqKnown = 0u;
   dtuCsqAnswerTick = 0;
   dtuLocalReplySeen = 0;
   centenDtuRxRecover = 1;
   dtuResetCount++;
+  /* If the clock is still valid, report the reset/time-sync/config after the
+   * module has had time to reboot instead of waiting for a full period. */
+  if (dtuTimeValid) {
+    syncReportPending = 1;
+    syncReportDue = now + DTU_RECOVERY_GRACE_MS; /* PING/nettime can report earlier */
+  } else {
+    syncReportPending = 0;
+  }
 }
 
 /* Send at most one requested item per DTU slot. Never evict uplinks to make
@@ -2440,8 +2452,6 @@ static void processDtuFrame(char *pBuf) {
               pingSec >= 60 && pingSec <= 86400)
             dtuPingWinMs = (uint32_t)pingSec * 1000u;
           noteDtuReply();
-          dtuAutoResets = 0;
-          dtuNextAutoReset = 0;
           dtuPingGot = 1;
           dtuLastPingTick = HAL_GetTick();
           printf("[DTU PING] ok w=%lus%s\r\n",
@@ -2565,6 +2575,14 @@ static void processDtuInput(void) {
       centen_frame_idle(&dtuFrame)) processDtuFrame(dtuFrame.data);
 }
 
+static uint32_t dtuTimeRetryPeriodMs(void) {
+  static const uint16_t retrySec[] = {3u, 10u, 30u, 60u, 120u, 300u, 600u, 1800u};
+  uint8_t idx = dtuNetTimeFailCount;
+  if (idx >= (uint8_t)(sizeof(retrySec) / sizeof(retrySec[0])))
+    idx = (uint8_t)(sizeof(retrySec) / sizeof(retrySec[0]) - 1u);
+  return (uint32_t)retrySec[idx] * 1000u;
+}
+
 static void processDtuQueries(void) {
   uint32_t now = HAL_GetTick();
   const char *cmd = NULL;
@@ -2577,21 +2595,32 @@ static void processDtuQueries(void) {
 #endif
   if (dtuQueryStage && now - dtuQueryTick >= 300u) {
     if (dtuQueryStage == 1) {
-      cmd = "config,get,nettime\r\n";
-      dtuQueryPending = 1; dtuQueryAnswered = 0;
+      if (dtuTimeValid) {
+        cmd = "config,get,nettime\r\n";
+        dtuQueryPending = 1; dtuQueryAnswered = 0;
+        dtuTimeQueryTick = now;
+      }
     } else if (dtuQueryStage == 2 && !dtuImsiGot) cmd = "config,get,imsi\r\n";
     dtuQueryStage = 0;
     dtuQueryTick = now;
   } else if (dtuQueryPending && now - dtuQueryTick >= DTU_QUERY_WAIT_MS) {
     dtuQueryPending = 0;
-    if (!dtuQueryAnswered && !dtuTimeValid && now - dtuRecoveryStart >= DTU_RECOVERY_GRACE_MS) {
-      if (dtuNetTimeFailCount < 5u) ++dtuNetTimeFailCount;
-      if (dtuNetTimeFailCount >= 5u && dtuAutomaticReset(0)) return;
+    if (!dtuQueryAnswered && !dtuTimeValid) {
+      if (dtuNetTimeFailCount < 7u) ++dtuNetTimeFailCount;
+      printf("[DTU TIME] fail=%u retry=%lus (no reset)\r\n",
+             (unsigned int)dtuNetTimeFailCount,
+             (unsigned long)(dtuTimeRetryPeriodMs() / 1000u));
     }
   } else if (!dtuQueryStage && !dtuQueryPending &&
-      now - dtuCsqTick >= (dtuTimeValid ? getConfigIntervalMs() : DTU_FIRST_QUERY_MS)) {
+      now - dtuCsqTick >= ((dtuTimeValid && dtuLocalReplySeen) ? getConfigIntervalMs() : DTU_CSQ_PROBE_MS)) {
     dtuCsqTick = now; dtuQueryTick = now; dtuQueryStage = 1;
     cmd = "config,get,csq\r\n";
+  } else if (!dtuQueryStage && !dtuQueryPending && !dtuTimeValid &&
+      now - dtuTimeQueryTick >= dtuTimeRetryPeriodMs()) {
+    dtuQueryTick = now;
+    dtuTimeQueryTick = now;
+    dtuQueryPending = 1; dtuQueryAnswered = 0;
+    cmd = "config,get,nettime\r\n";
   } else if (!dtuQueryStage && !dtuQueryPending && dtuTimeValid &&
       (!dtuIccidGot || !dtuImsiGot) && now - dtuIccidTick >= 5000u) {
     dtuIccidTick = now; dtuQueryTick = now;
@@ -2617,20 +2646,21 @@ static void noteDtuReply(void) {
   dtuNoReplyResets = 0;
 }
 
-static uint8_t dtuAutomaticReset(uint8_t noReply) {
+static uint8_t dtuAutomaticReset(void) {
+  uint32_t now = HAL_GetTick();
   uint32_t delay = DTU_RECOVERY_GRACE_MS;
   uint8_t i;
-  /* A silent local module must not inherit the platform-outage backoff. */
-  if (!noReply && dtuAutoResets && !centen_due(HAL_GetTick(), dtuNextAutoReset)) return 0;
-  if (noReply) {
-    if (dtuNoReplyResets >= 3u) recoveryReboot(CENTEN_FAULT_DTU);
-    ++dtuNoReplyResets;
-  }
+  /* Only a locally unresponsive DTU reaches this path; network/time faults
+   * never reset the module or reboot the MCU. */
+  if (dtuAutoResets && !centen_due(now, dtuNextAutoReset)) return 0;
   if (dtuAutoResets < 10u) ++dtuAutoResets;
-  for (i = 1; i < dtuAutoResets && delay < 1800000u; ++i) delay *= 2u;
-  if (delay > 1800000u) delay = 1800000u;
+  for (i = 1; i < dtuAutoResets && delay < DTU_RESET_BACKOFF_MAX_MS; ++i) delay *= 2u;
+  if (delay > DTU_RESET_BACKOFF_MAX_MS) delay = DTU_RESET_BACKOFF_MAX_MS;
+  ++dtuNoReplyResets;
   dtuHardwareReset();
-  dtuNextAutoReset = HAL_GetTick() + delay;
+  now = HAL_GetTick();
+  dtuLastAutoResetTick = now;
+  dtuNextAutoReset = now + delay;
   printf("[DTU] automatic reset=%u no_reply=%u next=%lus\r\n",
          dtuAutoResets, dtuNoReplyResets, (unsigned long)(delay / 1000u));
   return 1;
@@ -2680,6 +2710,11 @@ static void serviceRecovery(void) {
       dtuLocalReplySeen && now - dtuLastLocalReplyTick < replyWindow;
   centen_recovery_stable(&rfRecovery, now, radioHealthy);
   if (centen_recovery_stable(&uartRecovery, now, uartHealthy)) uartRebuildCount = 0;
+  if (dtuAutoResets && uartHealthy && now - dtuLastAutoResetTick >= DTU_RESET_HEALTHY_MS) {
+    dtuAutoResets = 0;
+    dtuNextAutoReset = 0;
+    printf("[DTU] local link healthy; reset backoff cleared\r\n");
+  }
   if (wdgStreak && centen_recovery_stable(&bootHealth, now, radioHealthy && uartHealthy)) {
     wdgStreak = 0;
     BKP->DR2 = 0;
@@ -2688,7 +2723,7 @@ static void serviceRecovery(void) {
   }
   if (DTU_LINK_ON() && !uartRecoveryPending && now - dtuRecoveryStart >= DTU_RECOVERY_GRACE_MS &&
       (!dtuLocalReplySeen || now - dtuLastLocalReplyTick >= replyWindow)) {
-    if (dtuAutomaticReset(1)) dtuRstByCsq = 1;
+    if (dtuAutomaticReset()) dtuRstByCsq = 1;
   }
 }
 
@@ -2837,6 +2872,7 @@ int main(void) {
     printf("[LoRa] n/a\r\n");
   }
   dtuCsqTick = HAL_GetTick();
+  dtuTimeQueryTick = dtuCsqTick;
   dtuRecoveryStart = dtuPingGraceStart = dtuCsqTick;
 
   /* USER CODE END 2 */
@@ -2893,16 +2929,6 @@ int main(void) {
         sendToDtu(rstStr, dtuCsqRssi, 0);
         dtuRstByCsq = 0;
       }
-      /* PING timeout RST'd the DTU: report once the link recovered.
-       * frame: 8|dev|DTURST|PING<windowSec>| �� server knows the outage
-       * happened and the heartbeat watchdog did its job */
-      if (dtuRstByPing) {
-        char rstStr[48];
-        snprintf(rstStr, sizeof(rstStr), "8|%s|DTURST|PING%lu|",
-                 (char *)deviceName, (unsigned long)(dtuPingWinMs / 1000u));
-        sendToDtu(rstStr, dtuCsqRssi, 0);
-        dtuRstByPing = 0;
-      }
       /* 每次重启 / 每次休眠唤醒后的首次对时：上报一次配置信息
        * （configBootSent 开机初始化为 1，休眠唤醒路径重新置 1） */
       if (configBootSent) {
@@ -2912,23 +2938,24 @@ int main(void) {
     }
 
     /* 过期缓存指令清理（每 30 秒扫一遍，time 时效到期不再下发�?*/
-    /* PING heartbeat timeout: judged only after grace period (boot / post-RST
-     * registration). No PING within window -> link broken -> RST DTU once,
-     * then re-arm grace and report the RST once the link recovers */
+    /* PING heartbeat is a platform end-to-end indicator only: losing PING
+     * does not prove the local DTU is dead, so it never resets the module.
+     * Log it throttled; DTU resets stay tied to local UART silence. */
     {
+      static uint32_t pingWarnTick = 0;
       uint32_t nowT = HAL_GetTick();
-      uint8_t  pingRst = 0;
+      uint8_t  pingLost = 0;
 
-      if (!DTU_LINK_ON() || nowT - dtuPingGraceStart < 180000u) {
-        /* grace: DTU still registering after boot/reset (3 min) */
-      } else if (!dtuPingGot && nowT - dtuPingGraceStart > dtuPingWinMs) {
-        pingRst = 1;                    /* zero PING since boot */
-      } else if (dtuPingGot && nowT - dtuLastPingTick > dtuPingWinMs) {
-        pingRst = 1;                    /* heartbeat lost */
+      if (DTU_LINK_ON() && nowT - dtuPingGraceStart >= 180000u) {
+        if (!dtuPingGot && nowT - dtuPingGraceStart > dtuPingWinMs)
+          pingLost = 1;
+        else if (dtuPingGot && nowT - dtuLastPingTick > dtuPingWinMs)
+          pingLost = 1;
       }
-      if (pingRst && dtuAutomaticReset(0)) {
-        printf("[DTU PING] lost, RST dtu\r\n");
-        dtuRstByPing = 1;
+      if (pingLost && (pingWarnTick == 0u || nowT - pingWarnTick >= dtuPingWinMs)) {
+        pingWarnTick = nowT;
+        printf("[DTU PING] silent %lus (report only, no reset)\r\n",
+               (unsigned long)(dtuPingWinMs / 1000u));
       }
     }
 
@@ -3029,7 +3056,7 @@ int main(void) {
           printf("[DTU窗] on\r\n");
           dtuUartPinsOn(); /* 先恢复 PB10 复用推挽，再给 DTU 上电 */
           HAL_GPIO_WritePin(DTU_PWR_GPIO_Port, DTU_PWR_Pin, DTU_PWR_ON_LEVEL);
-          dtuCsqTick = dtuQueryTick = dtuRecoveryStart = dtuPingGraceStart =
+          dtuCsqTick = dtuQueryTick = dtuTimeQueryTick = dtuRecoveryStart = dtuPingGraceStart =
             dtuLastPingTick = dtuCsqAnswerTick = HAL_GetTick();
           dtuQueryStage = dtuQueryPending = 0;
           dtuNetTimeFailCount = 0;
