@@ -1,5 +1,6 @@
-﻿// config/data-cache.js — 全局数据缓存模块
+// config/data-cache.js — 全局数据缓存模块
 // 设备列表和牛羊列表缓存，避免每次页面切换都请求服务器
+const farm = require('../utils/farm-scope.js')
 const timeWindowCodec = require('../utils/time-window-codec.js')
 
 // 修复：不在模块顶层调用 getApp()。
@@ -145,20 +146,34 @@ function _loadWithDedup(key, cacheObj, fetchFn, callback, forceRefresh, storageK
 
 /**
  * 获取设备列表数据
- * 有缓存就不请求网络：内存缓存 → 本地持久化缓存（cache_device_list）→ 才发网络请求。
+ * 仅复用当前登录农场的设备列表。
  * 非强制刷新时只要任一层有缓存即直接返回；forceRefresh=true（下拉刷新/新增设备后）才绕过缓存。
  * @param {function} callback - 回调 (cachedData)，cachedData 为 { recordList, deviceIdOptions, deviceBindMap }
  * @param {boolean} forceRefresh - 是否强制刷新
  */
+function getFarmDeviceCache() {
+  const key = farm.owner()
+  if (!key) return null
+  const memory = gd().deviceCache
+  if (memory && memory.farm === key) return memory
+  const saved = _loadFromStorage(_STORAGE_KEYS.deviceCache + '_' + key)
+  return saved && saved.farm === key ? saved : null
+}
+
 function getDeviceList(callback, forceRefresh) {
-  _loadWithDedup('deviceList', 'deviceCache', (done) => {
+  const ctx = farm.context()
+  if (!ctx) { callback(null); return }
+  const storage = _STORAGE_KEYS.deviceCache + '_' + ctx.key
+  gd().deviceCache = getFarmDeviceCache()
+  _loadWithDedup('deviceList_' + ctx.key, 'deviceCache', (done) => {
     wx.request({
       url: API_DEVICE_URL(),
       method: 'POST',
       data: { action: 'getDeviceTaleAll', info: { limit: 30, wechatid: _getWechatId() } },
       timeout: 8000,
       success: (res) => {
-        const recordList = _parseDeviceRecords(res.data)
+        if (!farm.same(ctx)) { done(null); return }
+        const recordList = _parseDeviceRecords(res.data).filter(r => farm.accepts(ctx, r.deviceId))
         const idSet = new Set()
         const bindMap = {}
         recordList.forEach(r => {
@@ -171,23 +186,24 @@ function getDeviceList(callback, forceRefresh) {
         })
         const deviceIdOptions = Array.from(idSet).sort()
         deviceIdOptions.unshift('未连接')
-        const cachedData = { recordList, deviceIdOptions, deviceBindMap: bindMap }
+        const cachedData = { farm: ctx.key, recordList, deviceIdOptions, deviceBindMap: bindMap }
         gd().deviceCache = cachedData
         // 持久化到本地（断网时使用）
-        _saveToStorage(_STORAGE_KEYS.deviceCache, cachedData)
+        _saveToStorage(storage, cachedData)
         done(cachedData)
       },
       fail: (err) => {
+        if (!farm.same(ctx)) { done(null); return }
         console.error('获取设备列表失败:', err)
         markNetworkFailed()
         // 断网兜底：内存为空时尝试从本地存储恢复
         if (!gd().deviceCache) {
-          gd().deviceCache = _loadFromStorage(_STORAGE_KEYS.deviceCache)
+          gd().deviceCache = getFarmDeviceCache()
         }
         done(gd().deviceCache || null)
       }
     })
-  }, callback, forceRefresh, _STORAGE_KEYS.deviceCache)
+  }, result => { if (farm.same(ctx)) callback(result) }, forceRefresh)
 }
 
 /**
@@ -1252,7 +1268,9 @@ const RANGE_SELECTED_KEY = 'range_selected_device_id'
 
 function getRangeSelectedDevice() {
   try {
-    const v = wx.getStorageSync(RANGE_SELECTED_KEY)
+    const key = farm.owner()
+    if (!key) return ''
+    const v = wx.getStorageSync(RANGE_SELECTED_KEY + '_' + key)
     return v ? String(v) : ''
   } catch (e) {
     return ''
@@ -1262,9 +1280,9 @@ function getRangeSelectedDevice() {
 function setRangeSelectedDevice(deviceId) {
   try {
     if (deviceId) {
-      wx.setStorageSync(RANGE_SELECTED_KEY, String(deviceId))
+      if (farm.owner()) wx.setStorageSync(RANGE_SELECTED_KEY + '_' + farm.owner(), String(deviceId))
     } else {
-      wx.removeStorageSync(RANGE_SELECTED_KEY)
+      if (farm.owner()) wx.removeStorageSync(RANGE_SELECTED_KEY + '_' + farm.owner())
     }
   } catch (e) { /* ignore */ }
 }
@@ -1316,6 +1334,7 @@ function setMapLayerState(state) {
  * 清除所有缓存（一般不需要手动调用）
  */
 function clearCache() {
+  if (farm.owner()) _removeFromStorage(_STORAGE_KEYS.deviceCache + '_' + farm.owner())
   gd().deviceCache = null
   gd().livestockCache = null
   gd().deviceSyncCache = null
@@ -1337,7 +1356,8 @@ function clearCache() {
 function restoreFromStorage(target) {
   const g = (target && typeof target === 'object') ? target : gd()
   Object.keys(_STORAGE_KEYS).forEach((cacheField) => {
-    if (g[cacheField]) return
+    // 设备缓存只在账号确认后按农场读取，跳过上个版本的全局缓存。
+    if (cacheField === 'deviceCache' || g[cacheField]) return
     const data = _loadFromStorage(_STORAGE_KEYS[cacheField])
     if (data) {
       g[cacheField] = data
@@ -1490,6 +1510,7 @@ module.exports = {
   setHomeSelectedDevice,
   getMapSelectedDevice,
   setMapSelectedDevice,
+  getFarmDeviceCache,
   getRangeSelectedDevice,
   setRangeSelectedDevice,
   getMapLayerState,

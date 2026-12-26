@@ -86,7 +86,7 @@ page {
 .panel-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 16rpx;
   margin-bottom: 10rpx;
 }
@@ -270,3 +270,16 @@ page {
 .deploy-info { font-size: 23rpx; color: #446859; line-height: 1.6; margin-bottom: 8rpx; }
 .rx-list { color: #58685f; font-size: 23rpx; line-height: 1.7; margin-bottom: 16rpx; word-break: break-all; }
 .rx-title { font-weight: 600; color: #234b38; }
+
+.cloud-box { background: #f2f7f5; padding: 16rpx 20rpx 4rpx; color: #60776c; font-size: 22rpx; border-radius: 14rpx; margin: 12rpx 0 16rpx; line-height: 1.6; }
+.cloud-row, .cloud-links { display: flex; align-items: center; flex-wrap: wrap; gap: 12rpx; }
+.cloud-row { justify-content: space-between; }
+.cloud-title { font-size: 26rpx; color: #254a3b; font-weight: bold; }
+.cloud-links { justify-content: flex-end; font-size: 25rpx; gap: 26rpx; }
+.cloud-warn { color: #986014; }
+.cloud-state { color: #126347; }
+
+.move-panel, .move-alert { padding: 10rpx 18rpx; line-height: 1.6; font-size: 24rpx; border-radius: 12rpx; }
+.move-panel { background: #edf7f1; color: #254a3b; }
+.move-alert { background: #fff4e3; color: #80450a; }
+.move-panel .pick { margin-bottom: 10rpx; }

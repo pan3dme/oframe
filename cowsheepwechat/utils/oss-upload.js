@@ -79,19 +79,24 @@ function _base64(arrayBuffer) {
  * @returns {Promise<string>} 上传成功返回完整的 OSS URL
  */
 function uploadToOSS(filePath, objectKey, uploadDir) {
+  return postFile(filePath, objectKey, uploadDir, false)
+}
+
+function postFile(filePath, objectKey, uploadDir, backup) {
   return new Promise((resolve, reject) => {
     const { region, bucket, accessKeyId, accessKeySecret } = OSS_CONFIG
     const host = `https://${bucket}.${region}.aliyuncs.com/`
     const dir = uploadDir || OSS_CONFIG.uploadDir || ''
 
-    const expire = new Date(Date.now() + 86400000).toISOString()
+    const acl = backup ? 'private' : 'public-read'
+    const expire = new Date(Date.now() + (backup ? 300000 : 86400000)).toISOString()
     const policyObj = {
       expiration: expire,
       conditions: [
         { bucket: bucket },
-        ['starts-with', '$key', dir],
-        { 'x-oss-object-acl': 'public-read' },
-        ['content-length-range', 0, 104857600]
+        backup ? { key: objectKey } : ['starts-with', '$key', dir],
+        { 'x-oss-object-acl': acl },
+        ['content-length-range', backup ? 1 : 0, backup ? 8388608 : 104857600]
       ]
     }
     const policyStr = JSON.stringify(policyObj)
@@ -107,7 +112,7 @@ function uploadToOSS(filePath, objectKey, uploadDir) {
         policy: policyBase64,
         OSSAccessKeyId: accessKeyId,
         signature: signature,
-        'x-oss-object-acl': 'public-read',
+        'x-oss-object-acl': acl,
         success_action_status: '200'
       },
       success: (res) => {
@@ -124,4 +129,28 @@ function uploadToOSS(filePath, objectKey, uploadDir) {
   })
 }
 
-module.exports = { uploadToOSS }
+// 指纹只允许写入专用私有目录。签名 URL 仅在当前请求内使用，不存盘、不打印。
+function assertRangeKey(key) {
+  if (!/^range-backups\/v1\/[0-9a-f]{40}\/[0-3]\.jsonl$/.test(key)) throw new Error('备份路径无效')
+}
+function uploadRangeFile(filePath, key) {
+  assertRangeKey(key)
+  return postFile(filePath, key, '', true)
+}
+function rangeReadUrl(key) {
+  assertRangeKey(key)
+  const { region, bucket, accessKeyId, accessKeySecret } = OSS_CONFIG
+  const expires = Math.floor(Date.now() / 1000) + 180
+  const resource = '/' + bucket + '/' + key
+  const signature = _base64(_hmacSha1(accessKeySecret, 'GET\n\n\n' + expires + '\n' + resource))
+  return 'https://' + bucket + '.' + region + '.aliyuncs.com/' + key +
+    '?OSSAccessKeyId=' + encodeURIComponent(accessKeyId) + '&Expires=' + expires +
+    '&Signature=' + encodeURIComponent(signature)
+}
+// 仅对 ASCII 格式的快照数据计算一致性校验值和去重标记。
+function rangeDigest(ascii) {
+  const bytes = new Uint8Array(_sha1Core(_strToBytes(ascii)))
+  return Array.from(bytes, b => ('0' + b.toString(16)).slice(-2)).join('')
+}
+
+module.exports = { uploadToOSS, uploadRangeFile, rangeReadUrl, rangeDigest }

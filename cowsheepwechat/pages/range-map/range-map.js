@@ -4,13 +4,16 @@ const dataCache = require('../../config/data-cache.js')
 const positionConverge = require('../../utils/position-converge.js')
 const store = require('../../utils/range-store.js')
 
+const cloud = require('../../utils/range-cloud.js')
+
+const farm = require('../../utils/farm-scope.js')
 const DAY_OPTIONS = [1, 2, 7]
 
 Page({
   data: {
-    dayOptions: DAY_OPTIONS,
-    selectedDays: 7,
+    farmLabel: '', moveNames: [], moveIndex: 0, moving: false, suspect: '', lastCut: '',
     loading: false,
+    cloudText: '登录后可同步指纹', cloudLast: '', cloudBusy: false, cloudWarn: false, conflict: false,
     noCache: false,
     cacheInfo: '',
     modelInfo: '',         // 训练/命中状态说明
@@ -32,7 +35,7 @@ Page({
   },
 
   onTogglePanel() {
-    this.setData({ panelExpanded: !this.data.panelExpanded, editing: false })
+    this.setData({ panelExpanded: !this.data.panelExpanded, editing: false, moving: false })
   },
 
   // ==================== 设备气泡 显示/隐藏 ====================
@@ -69,22 +72,147 @@ Page({
   onLoad(options) {
     this._paramDeviceId = options && options.deviceId ? decodeURIComponent(options.deviceId) : ''
     const days = Number(options && options.days)
-    this._start = store.startTime()
-    this._updateDeployment()
-    this.setData({ selectedDays: DAY_OPTIONS.includes(days) ? days : 7 })
+    // 优先使用数据分析页传入的天数缓存；否则自动在已下载缓存中按 7→2→1 兜底
+    this._preferredDays = DAY_OPTIONS.includes(days) ? days : 0
+    this._openingOwner = store.owner()
     this._makeIcons(() => {
       if (this._unloaded) return
-      const app = getApp()
-      const cached = app.globalData.deviceCache || wx.getStorageSync('cache_device_list') || {}
-      this._renameMap = Object.create(null)
-      this._relaySet = Object.create(null)
-      ;(cached.recordList || []).forEach(r => {
-        if (!r.deviceId) return
-        this._renameMap[r.deviceId] = r.rename || ''
-        if (r.ProductKey && r.ProductKey !== '-') this._relaySet[r.deviceId] = true
-      })
-      this._loadCache()
+      this._iconsReady = true
+      this._enterFarm()
     })
+  },
+
+  _enterFarm() {
+    const ctx = farm.context()
+    if (this._farm !== undefined || !ctx || this._openingOwner !== ctx.key) this._paramDeviceId = ''
+    this._farm = ctx ? ctx.key : ''
+    this._seq = (this._seq || 0) + 1
+    this._otherDeployment = this._model = null
+    this._readyForSync = false
+    this._start = ctx ? store.startTime() : 0
+    this._suggestion = null
+    this._renameMap = Object.create(null)
+    this._relaySet = Object.create(null)
+    if (this._tileCache) this._clearAllOverlays()
+    this._lastOverlayKey = ''
+    this.setData({ farmLabel: ctx ? ctx.username : '', selectedId: '', selectedIndex: 0,
+      deviceOptions: [], deviceLabels: [], markers: [], circles: [], result: null,
+      centerLat: 26.529950, centerLng: 109.390224, scale: 14,
+      moveNames: [], moving: false, moveIndex: 0, suspect: '', lastCut: '',
+      deployment: '', editing: false, conflict: false, cloudBusy: false, cloudWarn: false,
+      cloudLast: '', cloudText: ctx ? '待检查云端' : '请重新登录', modelInfo: '', cacheInfo: '',
+      loading: false, noCache: false, error: ctx ? '' : '无法确认当前农场账号，请重新登录。' })
+    if (!ctx) return
+    this._updateDeployment()
+    const cached = dataCache.getFarmDeviceCache()
+    for (const r of (cached && cached.recordList) || []) {
+      if (!r.deviceId) continue
+      this._renameMap[r.deviceId] = r.rename || ''
+      if (r.ProductKey && r.ProductKey !== '-') this._relaySet[r.deviceId] = true
+    }
+    this._loadCache()
+  },
+
+  _activeFarm() {
+    return !!this._farm && !this._unloaded && this._farm === store.owner()
+  },
+
+  onShow() {
+    if (!this._iconsReady) return
+    if (this._farm !== store.owner()) { this._enterFarm(); return }
+    if (this._readyForSync && !this.data.loading) this._syncCloud(false)
+  },
+
+  _cloudDate(ms) {
+    return ms ? getApp().formatTime(new Date(ms)) : ''
+  },
+
+  async _syncCloud(manual) {
+    const account = cloud.current()
+    if (!account || !this._activeFarm() || this.data.cloudBusy) return
+    this.setData({ cloudBusy: true })
+    try {
+      const r = await cloud.sync(manual)
+      if (this._unloaded || account !== cloud.current()) return
+      this._otherDeployment = r.conflict ? r.head : null
+      this.setData({ cloudText: r.message, cloudLast: this._cloudDate(r.last),
+        conflict: !!r.conflict, cloudWarn: !!(r.error || r.pending || r.conflict) })
+      if (r.changed || this._start !== store.startTime()) {
+        this._start = store.startTime()
+        this._updateDeployment()
+        this._loadCache(true)
+      }
+    } catch (_) {
+      if (this._activeFarm() && account === this._farm) this.setData({ cloudText: '同步未完成，请检查本地空间与网络', cloudWarn: true })
+    } finally {
+      if (this._activeFarm() && this._farm === account) this.setData({ cloudBusy: false })
+    }
+  },
+
+  onBackupNow() {
+    if (!this._activeFarm()) return
+    if (this.data.cloudBusy || this.data.loading) return
+    const head = this._otherDeployment
+    const account = cloud.current()
+    const start = this._start
+    if (!account) return wx.showToast({ title: '请先登录', icon: 'none' })
+    if (!start) return this._syncCloud(true)
+    wx.showModal({
+      title: head ? '采用本机部署？' : '立即备份？',
+      content: head ? '本机和云端的部署时间不同。确认后按本机起点单独备份，其他部署不合并。' :
+        '手动备份可跳过 24 小时间隔。没有新增数据时不会上传。',
+      success: res => {
+        if (!res.confirm || this._unloaded || account !== cloud.current() || start !== store.startTime()) return
+        if (head) cloud.markDeployment(start, head)
+        this._syncCloud(true)
+      }
+    })
+  },
+
+  async onHistory() {
+    if (!this._activeFarm()) return
+    if (this.data.cloudBusy || this.data.loading) return
+    const id = cloud.current()
+    if (!id) return wx.showToast({ title: '请先登录', icon: 'none' })
+    this.setData({ cloudBusy: true })
+    try {
+      const records = await cloud.history()
+      if (this._unloaded || id !== cloud.current()) return
+      if (!records.length) return wx.showToast({ title: '暂无可用云备份', icon: 'none' })
+      wx.showActionSheet({
+        itemList: records.map(r => this._cloudDate(r.time) + ' · ' + r.count + ' 条'),
+        success: result => {
+          const record = records[result.tapIndex]
+          if (!record || this._unloaded || id !== cloud.current()) return
+          wx.showModal({
+            title: '恢复云端指纹？',
+            content: '部署起点 ' + this._fmtWallFull(record.start) + '。' +
+              (record.start === this._start ? '与本地指纹合并去重。' : '将切换本机部署，请先备份本机未同步的数据。'),
+            success: async choice => {
+              if (!choice.confirm || this._unloaded || id !== cloud.current() || this.data.cloudBusy) return
+              this.setData({ cloudBusy: true })
+              try {
+                const n = await cloud.restore(record)
+                if (this._unloaded || id !== cloud.current()) return
+                this._start = store.startTime()
+                this._otherDeployment = null
+                this._updateDeployment()
+                this.setData({ cloudText: '已恢复，本机 ' + n + ' 条指纹', cloudLast: '', conflict: false, cloudWarn: false })
+                this._loadCache(true)
+              } catch (_) {
+                wx.showToast({ title: '恢复失败，请检查连接或选择其他版本', icon: 'none' })
+              } finally {
+                if (this._activeFarm() && this._farm === id) this.setData({ cloudBusy: false })
+              }
+            }
+          })
+        }
+      })
+    } catch (_) {
+      wx.showToast({ title: '无法读取云备份，请检查网络与权限', icon: 'none' })
+    } finally {
+      if (this._activeFarm() && this._farm === id) this.setData({ cloudBusy: false })
+    }
   },
 
   _now() {
@@ -97,17 +225,86 @@ Page({
       editTime: s.slice(11, 16), today: this._fmtWallFull(this._now()).slice(0, 10).replace(/\//g, '-') })
   },
 
+  _loadRelays(model) {
+    const cuts = store.cutoffs(this._start)
+    const names = new Set(Object.keys(cuts))
+    for (const k of Object.keys(this._relaySet || {})) names.add(k)
+    if (model) for (const k of model.relayList) names.add(k)
+    else if (this._start) {
+      try {
+        for (const p of store.read(this._start)) for (const k of Object.keys(p.rx)) names.add(k)
+      } catch (_) { /* 由缓存加载流程显示错误 */ }
+    }
+    const change = model && model.changes && model.changes[0]
+    this._suggestion = change || null
+    const list = Array.from(names).sort()
+    const name = change ? change.name : list[0]
+    this.setData({ moveNames: list, moveIndex: Math.max(0, list.indexOf(name)), moving: false,
+      suspect: this._start && change ? change.name + ' 在多个地点信号持续变化，近期移动或更换过吗？' : '',
+      lastCut: name && cuts[name] ? this._fmtWallFull(cuts[name]).slice(0,16) : '' })
+  },
+
+  onMoveEdit(e) {
+    if (!this._activeFarm() || !this._start) return
+    const change = this._suggestion
+    const suggested = e && e.currentTarget && e.currentTarget.dataset.suggest
+    const idx = suggested && change ? this.data.moveNames.indexOf(change.name) : this.data.moveIndex
+    const t = this._fmtWallFull(change && this.data.moveNames[idx] === change.name ? change.ts : this._now())
+    this.setData({ moving: suggested ? true : !this.data.moving, editing: false, panelExpanded: true,
+      today: this._fmtWallFull(this._now()).slice(0,10).replace(/\//g,'-'),
+      editDate: t.slice(0,10).replace(/\//g,'-'), editTime: t.slice(11,16) })
+    this.onMoveRelay({ detail: { value: idx } })
+  },
+
+  onMoveRelay(e) {
+    const idx = Number(e.detail.value)
+    const name = this.data.moveNames[idx]
+    if (!name || !this._activeFarm()) return
+    const last = store.cutoffs(this._start)[name]
+    this.setData({ moveIndex: idx, lastCut: last ? this._fmtWallFull(last).slice(0,16) : '' })
+  },
+
+  onMoveNo() {
+    if (!this._activeFarm() || !this._suggestion) return
+    store.dismiss(this._start, this._suggestion.name, this._now())
+    this._loadCache(true)
+  },
+
+  onMoveSave() {
+    if (!this._activeFarm() || this.data.cloudBusy || this.data.loading) return
+    const key = this._farm, start = this._start
+    const name = this.data.moveNames[this.data.moveIndex]
+    const wall = this.data.editDate + ' ' + this.data.editTime
+    const ts = analysisCache.parseWallTime(wall)
+    if (!name || !start || ts <= Math.max(start, store.cutoffs(start)[name] || 0) || ts > this._now()) {
+      return wx.showToast({ title: '请选择上次变更之后、当前时间以内的就位时间', icon: 'none' })
+    }
+    wx.showModal({ title: '确认中继变更', content: name + ' 只采用 ' + wall +
+      ' 起的信号。此时间只能向后调整，其他中继保留原有记录。', success: res => {
+      if (!res.confirm || !this._activeFarm() || key !== this._farm || start !== store.startTime()) return
+      try { store.markChange(start, name, ts) } catch (_) {
+        return wx.showToast({ title: '未能保存，请重试', icon: 'none' })
+      }
+      this.setData({ moving: false })
+      this._loadCache()
+    } })
+  },
+
   onEditDeployment() {
+    if (!this._activeFarm()) return
     this._updateDeployment()
     if (!this.data.editing) {
       const now = this._fmtWallFull(this._now())
       this.setData({ editDate: now.slice(0, 10).replace(/\//g, '-'), editTime: now.slice(11, 16) })
     }
-    this.setData({ editing: !this.data.editing, panelExpanded: true })
+    this.setData({ moving: false, editing: !this.data.editing, panelExpanded: true })
   },
   onDate(e) { this.setData({ editDate: e.detail.value }) },
   onTime(e) { this.setData({ editTime: e.detail.value }) },
   onSetStart() {
+    if (!this._activeFarm()) return
+    const openingFarm = this._farm
+    if (this.data.cloudBusy) return wx.showToast({ title: '请等待同步完成', icon: 'none' })
     const s = this.data.editDate + ' ' + this.data.editTime
     const start = analysisCache.parseWallTime(s)
     if (!start || start > this._now()) return wx.showToast({ title: '请选择已过去的时间', icon: 'none' })
@@ -115,8 +312,11 @@ Page({
       title: '确认部署起点',
       content: '仅使用 ' + s + ' 起的记录。更改起点后重新积累指纹，原始缓存保留。请选中继就位后的时间。',
       success: res => {
-        if (!res.confirm || this._unloaded) return
-        try { store.setStart(start) } catch (err) {
+        if (!res.confirm || !this._activeFarm() || openingFarm !== this._farm) return
+        try {
+          store.setStart(start)
+          if (cloud.current()) cloud.markDeployment(start)
+        } catch (err) {
           wx.showToast({ title: '无法保存，请检查登录和本地空间', icon: 'none' })
           return
         }
@@ -170,13 +370,8 @@ Page({
     })
   },
 
-  onDayTap(e) {
-    const days = Number(e.currentTarget.dataset.days)
-    if (days === this.data.selectedDays && !this.data.noCache) return
-    this.setData({ selectedDays: days }, () => this._loadCache())
-  },
-
   onDeviceChange(e) {
+    if (!this._activeFarm()) return
     const idx = parseInt(e.detail.value, 10)
     if (isNaN(idx) || !this.data.deviceOptions[idx]) return
     const id = this.data.deviceOptions[idx].id
@@ -188,30 +383,59 @@ Page({
     wx.navigateBack()
   },
 
-  _loadCache() {
-    const days = this.data.selectedDays
+  // 自动选缓存：优先数据分析页带入的天数，其次 7 天 → 2 天 → 1 天
+  _cacheOrder() {
+    const order = []
+    if (this._preferredDays) order.push(this._preferredDays)
+    ;[7, 2, 1].forEach(d => { if (order.indexOf(d) < 0) order.push(d) })
+    return order
+  },
+
+  _loadCache(skipSync) {
+    if (!this._activeFarm()) return
     const account = store.owner()
     const seq = this._seq = (this._seq || 0) + 1
     this._model = null
+    this._suggestion = null
+    this.setData({ suspect: '', moving: false })
     this.setData({ loading: true, noCache: false, modelInfo: '', cacheInfo: '', error: '',
       circles: [], markers: [], result: null, deviceOptions: [], deviceLabels: [] })
+    this._tryLoadCache(this._cacheOrder(), 0, account, seq, skipSync)
+  },
+
+  _tryLoadCache(order, i, account, seq, skipSync) {
+    if (this._unloaded || seq !== this._seq) return
+    if (!this._activeFarm() || account !== this._farm) return
+    if (i >= order.length) {
+      this._loadRelays()
+      this.setData({ loading: false, noCache: true })
+      this._readyForSync = true
+      if (!skipSync && account === store.owner()) this._syncCloud(false)
+      return
+    }
+    const days = order[i]
     analysisCache.loadCache(days, (err, payload) => {
       if (this._unloaded || seq !== this._seq) return
-      if (account !== store.owner() || err || !payload || !Array.isArray(payload.rows)) {
-        this.setData({ loading: false, noCache: true })
+      if (!this._activeFarm() || account !== this._farm) return
+      if (err || !payload || payload.owner !== account || !Array.isArray(payload.rows)) {
+        this._tryLoadCache(order, i + 1, account, seq, skipSync)
         return
       }
       try {
         const start = this._start
         let previous = [], warning = ''
         try { previous = store.read(start) } catch (_) { warning = '历史指纹读取失败，本次只试算当前缓存。' }
+        if (start && !warning && (!store.hasPrimary() || (!previous.length && !Object.keys(store.cutoffs(start)).length))) cloud.markMissing(start)
         const model = positionConverge.train(payload, days, {
+          cuts: store.cutoffs(start), dismissed: store.dismissed(start),
           relaySet: this._relaySet, start, previous, until: this._now() + 120000
         })
         if (start && !warning && model.samples.length && JSON.stringify(previous) !== JSON.stringify(model.samples)) {
           try { store.save(start, model.samples) } catch (_) { warning = '指纹保存失败，请检查本地空间。' }
         }
         this._onModelReady(model, payload, warning)
+        this._readyForSync = !warning
+        if (!skipSync && !warning) this._syncCloud(false)
       } catch (err) {
         console.error('[范围估计]', err)
         this.setData({ loading: false, error: '缓存解析失败，请重新下载。' })
@@ -221,12 +445,13 @@ Page({
 
   _onModelReady(model, payload, warning) {
     this._model = model
+    this._loadRelays(model)
     const st = model.stats
     const options = Object.keys(model.lastEvent).sort().map(id => ({
       id, label: this._renameMap[id] ? id + '（' + this._renameMap[id] + '）' : id
     }))
-    const cacheInfo = '下载于 ' + (payload.fetchedAt || '—') + ' · ' + st.rows + ' 条原始记录' +
-      (st.rows >= 30000 ? '（已达下载上限）' : '')
+    const cacheInfo = '最近' + (model.days || '?') + '天缓存 · 下载于 ' + (payload.fetchedAt || '—') +
+      ' · ' + st.rows + ' 条原始记录' + (st.rows >= 30000 ? '（已达下载上限）' : '')
     const modelInfo = '合并后 ' + st.batches + ' 次上报 · ' + st.relayCount + ' 台中继 · ' +
       st.sampleCount + ' 条候选指纹' + (st.sampleCount >= 6000 ? '（已按区域抽样）' : '')
     const wantId = this._paramDeviceId || dataCache.getRangeSelectedDevice()
@@ -241,18 +466,22 @@ Page({
   },
 
   _applySelection() {
+    if (!this._activeFarm()) return
     const model = this._model, id = this.data.selectedId
     if (!model || !id) return
     const r = positionConverge.infer(model, id)
     if (!r) return
     const label = this.data.deviceLabels[this.data.selectedIndex]
     const sourceText = { gps: '本次 GPS', fingerprint: '信号匹配', reference: '仅历史点',
-      suspect: '待核实', none: '无法估计' }[r.source]
+      scheduled: '预搜参考', suspect: '待核实', none: '无法估计' }[r.source]
     const lastTime = this._fmtWallFull(r.lastTs)
     const main = r.areas[0]
     const result = {
       label, sourceText, sourceLevel: r.source === 'gps' ? 'ok' : 'warn',
-      lastTime, lastTypeText: { '1': '定位', '2': '对时', '5': '定位 / 跟踪' }[r.lastType],
+      lastTime, lastTypeText: r.reportLabel,
+      windowSummary: '近 7 天 ' + r.recent + ' 条 · 更早 ' + r.historical + ' 条',
+      oldest: r.oldest ? '最早样本 ' + this._fmtWallFull(r.oldest).slice(0, 10) : '',
+      sources: '类型 5 共 ' + r.type5 + ' 条 · 类型 1 共 ' + (r.accepted - r.type5) + ' 条',
       training: r.zoneCount + ' 区 · ' + r.accepted + ' 条',
       skipped: '待积累 ' + r.pending + ' · 信号异常 ' + r.rejected,
       radiusText: !main || !main.radius ? '—' : main.radius + ' 米' + (r.areas.length > 1 ? ' 等 ' + r.areas.length + ' 区' : ''),

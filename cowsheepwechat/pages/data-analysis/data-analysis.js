@@ -1,9 +1,10 @@
 // pages/data-analysis/data-analysis.js — 缓存云端数据 + 分析入口
 const analysisCache = require('../../utils/analysis-cache.js')
 
+const farm = require('../../utils/farm-scope.js')
 Page({
   data: {
-    days: 0,
+    farmLabel: '', days: 0,
     downloading: false,
     progress: '',
     errorMsg: '',
@@ -25,15 +26,27 @@ Page({
   },
 
   onShow() {
-    this._refreshCachedDays()
+    const ctx = farm.context()
+    const key = ctx ? ctx.key : ''
+    if (this._farm !== key) {
+      this._farm = key
+      this.setData({ farmLabel: ctx ? ctx.username : '', days: 0, result: null, progress: '',
+        downloading: false, errorMsg: ctx ? '' : '请先登录农场账号', cachedMap: {} })
+    }
+    if (ctx) this._refreshCachedDays()
   },
 
+  onUnload() { this._closed = true },
+
   _refreshCachedDays() {
+    const ctx = farm.context()
+    if (!ctx || this._closed) return
     const daysList = [1, 2, 7]
     const map = {}
     let done = 0
     daysList.forEach(d => {
       analysisCache.loadCache(d, (err, payload) => {
+        if (this._closed || !farm.same(ctx)) return
         map[d] = !!(payload && !err)
         if (++done === daysList.length) this.setData({ cachedMap: map })
       })
@@ -42,11 +55,14 @@ Page({
 
   // 命中有效缓存则直接跳过下载；否则拉取并缓存
   onDownloadTap(e) {
+    const ctx = farm.context()
+    if (!ctx || this._closed) return
     if (this.data.downloading) return
     const days = Number(e.currentTarget.dataset.days)
     this.setData({ days, downloading: true, progress: '', errorMsg: '', result: null })
     const that = this
     analysisCache.loadCache(days, (err, payload) => {
+      if (this._closed || !farm.same(ctx)) return
       if (!err && payload) {
         that.setData({
           downloading: false,
@@ -56,6 +72,7 @@ Page({
       }
       // 精确缓存没有 → 尝试从已覆盖的更长天数缓存派生（零网络请求）
       analysisCache.deriveCache(days, (errD, derived) => {
+        if (this._closed || !farm.same(ctx)) return
         if (!errD && derived) {
           that.setData({
             downloading: false,
@@ -66,8 +83,10 @@ Page({
         }
         // 无长缓存可派生 → 下载
         analysisCache.fetchAndCache(days, (count) => {
+          if (that._closed || !farm.same(ctx)) return
           that.setData({ progress: '（已读取 ' + count + ' 条）' })
         }, (err2, payload2) => {
+          if (that._closed || !farm.same(ctx)) return
           if (err2) {
             that.setData({ downloading: false, errorMsg: '下载失败，请重试' })
             return
@@ -80,10 +99,13 @@ Page({
   },
 
   onRefreshTap() {
+    const ctx = farm.context()
+    if (!ctx || this._closed) return
     if (this.data.downloading || !this.data.days) return
     const days = this.data.days
     this.setData({ downloading: true, progress: '', errorMsg: '', result: null })
-    analysisCache.fetchAndCache(days, n => this.setData({ progress: '（已读取 ' + n + ' 条）' }), (err, payload) => {
+    analysisCache.fetchAndCache(days, n => !this._closed && farm.same(ctx) && this.setData({ progress: '（已读取 ' + n + ' 条）' }), (err, payload) => {
+      if (this._closed || !farm.same(ctx)) return
       if (err) {
         this.setData({ downloading: false, errorMsg: '更新失败，请检查网络或稍后重试', progress: '' })
         return

@@ -127,7 +127,7 @@ check('留出样本匹配统计，区分单中继和多中继', () => {
 check('本地样本库账号隔离，写入失败仍可读上一版', () => {
   const values = {}, files = {}
   let who = 'a'
-  global.getApp = () => ({getWechatId: () => who})
+  global.getApp = () => ({getWechatId: () => who, isLoggedIn:()=>true,globalData:{loginInfo:{username:who}}})
   const fs = { accessSync(p){ if (!files[p]) throw Error() }, readFileSync: p => files[p],
     writeFileSync(p,v){ files[p] = v } }
   global.wx = {getStorageSync:k=>values[k], setStorageSync(k,v){values[k] = v},
@@ -190,15 +190,16 @@ check('页面读取选中天数、切换设备、时间与灰点区分、重设�
     env:{USER_DATA_PATH:'fake'},getStorageSync:k=>values[k],setStorageSync(k,v){values[k]=v},
     getFileSystemManager:()=>fs,showModal({success}){success({confirm:true})}
   }
-  global.getApp = () => ({getWechatId:()=> 'abc',globalData:{},formatTime:()=> '2026/11/2 00:00:00'})
+  global.getApp = () => ({getWechatId:()=> 'abc',isLoggedIn:()=>true,globalData:{loginInfo:{username:'test'}},formatTime:()=> '2026/11/2 00:00:00'})
   const original = cache.loadCache
   const data = library.concat(row(2500,sync('new',3),'A',-85),row(1,gps('old',placeA,1),'A',-85),row(61,sync('old',2),'B',-72))
   const calls = []
-  cache.loadCache = (days, cb) => { calls.push(days); cb(null,{rows:data,fetchedAt:'2026/11/2 00:00:00'}) }
+  cache.loadCache = (days, cb) => { calls.push(days); cb(null,{owner:store.owner(),rows:data,fetchedAt:'2026/11/2 00:00:00'}) }
   let page
   global.Page = p => { page = p }
   require('../pages/range-map/range-map.js')
   page.setData = (args,cb) => {Object.assign(page.data,args); if(cb)cb()}
+  page._syncCloud = () => {}
   page._makeIcons = cb => cb()
   page._refreshOverlays = () => {}
   page.onLoad({days:'1',deviceId:'new'})
@@ -225,7 +226,7 @@ check('页面读取选中天数、切换设备、时间与灰点区分、重设�
   cache.loadCache=(d,cb)=>{callbacks[d]=cb}
   page.onDayTap({currentTarget:{dataset:{days:2}}})
   page.onDayTap({currentTarget:{dataset:{days:1}}})
-  callbacks[1](null,{rows:data})
+  callbacks[1](null,{owner:store.owner(),rows:data})
   callbacks[2](null,null)
   assert.equal(page._model.days,1)
   assert.equal(page.data.noCache,false)
@@ -255,5 +256,215 @@ check('重新下载失败不覆盖缓存，入口沿用天数，缓存时间保�
   assert.ok(url.endsWith('days=2'))
   cache.saveCache(1, [], null, {fetchedAt:'2026/11/1 09:00:00',fetchedAtMs:123})
   assert.equal(writes[0].fetchedAtMs,123)
+})
+
+// 同一 GPS 在两个时刻发射；模拟后一次信号已对应另一个山头。
+check('P 只贡献一次定位，A 不混入 P 的中继值，最后一次信号决定候选', () => {
+  const p = gps('new',placeA,999,'P08')
+  const a = gps('new',placeA,1,'A08','1')
+  const m = model(library.concat(row(2500,p,'A',-85),row(2501,p,'B',-101),
+    row(2680,a,'A',-115),row(2681,a,'B',-76)))
+  const e = m.lastEvent.new, r = core.infer(m,'new')
+  assert.equal(e.reused,true)
+  assert.equal(e.fixReportTs,base+2500000)
+  assert.equal(core.sampleWeight(e),0)
+  assert.equal(m.samples.filter(x=>x.id==='new').length,1)
+  assert.equal(m.samples.find(x=>x.id==='new').rx.A.r,-85)
+  assert.equal(r.rx.A.r,-115)
+  assert.equal(r.source,'fingerprint')
+  assert.equal(r.areas[0].lat,+placeB)
+  assert.equal(r.lastTs,base+2680000)
+})
+check('相同坐标不等于复用，检查星数、耗时、周期和时间差', () => {
+  const p = row(0,gps('new',placeA,1,'P08'),'A',-80)
+  const a = gps('new',placeA,2,'A08','1')
+  for(const rows of [[row(240,a.replace('A08','A09'),'A',-75)],
+    [row(240,a.replace('|11|','|15|'),'A',-75)], [row(800,a,'A',-75)],
+    [row(100,sync('new',4),'A',-77),row(240,a,'A',-75)]]) {
+    const m = model([p,...rows])
+    assert.equal(m.samples.length,2)
+    assert.ok(!m.lastEvent.new.reused)
+  }
+})
+check('P 在另一天缓存且无匹配时，灰点时间不能冒充 A 的发送时间', () => {
+  const one = model([row(0,gps('new',placeA,22,'P08'),'A',-81)])
+  const m = model([row(220,gps('new',placeA,23,'A08','1'),'B',-70)],{start:base,previous:one.samples})
+  const r = core.infer(m,'new')
+  assert.equal(r.source,'reference')
+  assert.equal(r.referenceTs,base)
+  assert.equal(r.lastTs,base+220000)
+  assert.equal(r.reportLabel,'定时复用 · 1')
+})
+check('srch 上限保守调权，晚到的配置、其他设备配置不能影响过去', () => {
+  const raw = gps('new',placeA,2,'A08','1')
+  const run = (config, n) => model([row(0,config,'A',-70),row(500, raw.replace('|11|','|' + n + '|'),'A',-80),
+    row(600,'8|new|srch|600s|','B',-70)]).lastEvent.new
+  const early = run('8|new|srch|240s|',11)
+  const late = run('8|new|srch|4|',240)
+  const unknown = run('8|other|srch|240s|',11)
+  assert.equal(early.waitBound,233)
+  assert.equal(late.waitBound,4)
+  assert.equal(unknown.waitBound,undefined)
+  assert.ok(core.sampleWeight(early)<core.sampleWeight(unknown))
+  assert.ok(core.sampleWeight(unknown)<core.sampleWeight(late))
+  assert.equal(core.infer(model([row(0,'8|new|srch|4|','A',-73),row(500,raw.replace('|11|','|240|'),'A',-80)]),'new').source,'gps')
+  assert.equal(predict([row(500,raw,'A',-80)]).source,'scheduled')
+})
+check('四种类型 5 的长搜星耗时不等于坐标已陈旧，R 补报优先', () => {
+  const failure = '1|new|0.0,0.0|65|80.25K|243|E|V2.30|3|'
+  for(const tag of ['P08','T08','U08','R08']) {
+    const m = model([row(0,failure,'A',-102),row(50,gps('new',placeB,4,tag).replace('|11|','|278|'),'B',-65)])
+    assert.equal(m.samples.length,1)
+    assert.equal(core.sampleWeight(m.samples[0]),1)
+    assert.equal(core.infer(m,'new').source,'gps')
+  }
+})
+check('海量定时样本不能覆盖少量可靠的 5 帧，强度、SNR 和坐标同时加权', () => {
+  const rows = []
+  for (let i=0;i<103;i++) {
+    const fresh = i<3
+    const raw = fresh ? gps('new',placeA,i) : gps('new','26.12024',i,'A08','1')
+    rows.push(row(i*100,raw,'A',fresh?-78:-90,fresh?8:2))
+  }
+  const z = core.learn(model(rows).samples).zones[0]
+  assert.equal(z.lat,+placeA)
+  assert.equal(z.signals.A.r,-78)
+  assert.equal(z.signals.A.s,8)
+  assert.ok(z.support<=5.01)
+})
+check('只有类型 1 时仍可建库，但不把预搜坐标当回测真值', () => {
+  const rows = sampleSet({A:-88,B:-100},{A:-110,B:-65},40).map(r=>({...r,
+    lorastr:r.lorastr.replace(/^5/,'1').replace('T08','A08')}))
+  const r = predict(rows.concat(row(8500,sync('new',5),'A',-88)))
+  assert.equal(r.source,'fingerprint')
+  assert.equal(r.areas[0].lat,+placeA)
+  assert.equal(r.validation,null)
+  assert.equal(r.type5,0)
+})
+check('无状态旧版、低星与错误类型标签区别处理', () => {
+  const get = raw => model([row(0,raw,'A',-77)]).lastEvent.new
+  const legacy = get('5|new|26.12000,109.39001|71|12|5|')
+  const a = get('1|new|26.12000,109.39001|71|12|5|')
+  assert.ok(core.sampleWeight(legacy)>core.sampleWeight(a))
+  assert.equal(core.sampleWeight(get(gps('new',placeA,2,'P03'))),0)
+  assert.equal(core.sampleWeight(get(gps('new',placeA,2,'T09','1'))),0)
+})
+
+// 时间均采用分析缓存的墙钟毫秒。回放两次不连续的 7 天下载。
+const day = 86400000
+const dec = d => Date.UTC(2026,11,d,12)
+function dated(t, raw, rssi, name = 'A', snr = 5) {
+  return { _ts: t, lorastr: raw, upDateDevice: name, rssi, snr }
+}
+const farm = (rows, previous = [], start = dec(3)) =>
+  model(rows, { previous, start, until: dec(31) })
+check('12 月 3～10 日训练，12 月 18～25 日追加，旧山谷仍可匹配', () => {
+  const first = [], second = []
+  for (let i=0;i<8;i++) {
+    first.push(dated(dec(3+i),gps('cow',placeA,i),-78))
+    second.push(dated(dec(18+i)-(i === 7 ? 60000 : 0),gps('sheep',placeB,i),-115))
+  }
+  second.push(dated(dec(25),sync('new',17),-78))
+  const previous = JSON.parse(JSON.stringify(farm(first).samples))
+  const m = farm(second,previous)
+  const r = core.infer(m,'new')
+  assert.equal(m.samples.length,16)
+  assert.equal(r.historical,8)
+  assert.equal(r.recent,8)
+  assert.equal(r.oldest,dec(3))
+  assert.equal(r.source,'fingerprint')
+  assert.equal(r.areas[0].lat,+placeA)
+  assert.ok(r.tips.some(t=>t.includes('15 天')))
+  const again = farm(second,JSON.parse(JSON.stringify(m.samples)))
+  assert.deepEqual(core.infer(again,'new'),r)
+  assert.equal(again.samples.length,16)
+  assert.deepEqual(core.infer(farm(second,previous,dec(17)),'new').historical,0)
+})
+check('时间系数按原始时间重算，未来为零，21 天保留 55%，90 天退出', () => {
+  const t = dec(25)
+  const weights = [0,7,15,21,22,42,90,365].map(n=>core.timeFactor(t-n*day,t))
+  assert.equal(weights[0],1)
+  assert.equal(weights[3],0.55)
+  assert.equal(weights[6],0)
+  assert.equal(weights[7],0)
+  for(let i=1;i<weights.length-1;i++) assert.ok(weights[i]<weights[i-1])
+  assert.equal(core.timeFactor(t+1,t),0)
+  console.log('时间系数', weights.map(w=>(w*100).toFixed(1)).join(' / '))
+})
+check('重叠与倒序补录不改变权重，不按下载日期计算，旧报文不能读未来记录', () => {
+  const old = [], future = []
+  for(let i=0;i<6;i++) {
+    old.push(dated(dec(4+i),gps('a',placeA,i),-64))
+    future.push(dated(dec(19+i),gps('a',placeB,i+6),-78))
+  }
+  const query = dated(dec(10),sync('q',92),-78)
+  const m = farm(old.concat(query),farm(future).samples)
+  const before = JSON.stringify(m.samples)
+  const r = core.infer(m,'q')
+  assert.equal(r.accepted,6)
+  assert.equal(r.oldest,dec(4))
+  assert.equal(r.source,'none')
+  assert.equal(JSON.stringify(m.samples),before)
+  assert.equal(farm([...old,...future],m.samples).samples.length,12)
+  assert.deepEqual(core.infer(farm(old.concat(query)),'q'),r)
+})
+check('同质量较新指纹优先，历史量大也不会压过多次独立近期定位', () => {
+  const rows = []
+  for (let i=0;i<180;i++) {
+    rows.push(dated(dec(4)+i*60000,gps('cow',placeA,i),-81,'A',9))
+  }
+  for (let i=0;i<6;i++) {
+    rows.push(dated(dec(19+i),gps('cow','26.12010',200+i),-93,'A',2))
+  }
+  const points = farm(rows).samples
+  const {zones,accepted,historical} = core.learn(points,dec(25))
+  assert.equal(historical,180)
+  assert.equal(accepted,186)
+  assert.equal(zones[0].lat,26.12010)
+  assert.equal(zones[0].signals.A.r,-93)
+  assert.equal(zones[0].signals.A.s,2)
+  assert.equal(core.learn(points,dec(11)).zones[0].signals.A.r,-81)
+  // 两周后没有再去该地，不能回跳到 180 条老记录的信号中心。
+  assert.equal(core.learn(points,dec(25)+14*day).zones[0].signals.A.r,-93)
+})
+check('偶发一次新信号不能推翻旧区，多中继严重冲突的孤立点仍剔除', () => {
+  const rows = []
+  for(let i=0;i<10;i++) {
+    for(const k of ['A','B']) rows.push(dated(dec(4)+i*60000,gps('x',placeA,i),-79,k))
+  }
+  for(const k of ['A','B']) rows.push(dated(dec(24),gps('x',placeA,22),-119,k))
+  const z = core.learn(farm(rows).samples,dec(25))
+  assert.equal(z.rejected,1)
+  assert.equal(z.historical,10)
+  assert.equal(z.zones[0].signals.B.r,-79)
+})
+check('超过 6000 条后按时间和区域留样，重复导入稳定且保留稀有区域', () => {
+  const earlier=[],later=[]
+  for (let i=0;i<4000;i++) {
+    earlier.push(dated(dec(3)+i*60000,gps('old',placeA,i),-70))
+    later.push(dated(dec(20)+i*60000,gps('active',placeA,i),-74))
+  }
+  for(let i=0;i<5;i++) earlier.push(dated(dec(8)+i*60000,gps('rare',placeB,i),-110))
+  const m = farm(later, farm(earlier).samples)
+  assert.equal(m.samples.length,6000)
+  assert.equal(m.samples.filter(p=>p.id==='rare').length,5)
+  assert.ok(m.samples.filter(p=>p.id==='old').length>1000)
+  assert.equal(m.samples.filter(p=>p.id==='active').length,4000)
+  assert.deepEqual(farm(later,m.samples).samples,m.samples)
+})
+check('历史样本跨过本地文件读写，账号与部署起点继续隔离', () => {
+  const values={}, files={}
+  let id='farm'
+  global.getApp=()=>({getWechatId:()=>id,isLoggedIn:()=>true,globalData:{loginInfo:{username:id}}})
+  const fs={accessSync(p){if(!files[p]) throw Error()},readFileSync:p=>files[p],writeFileSync(p,v){files[p]=v}}
+  global.wx={getStorageSync:k=>values[k],setStorageSync(k,v){values[k]=v},env:{USER_DATA_PATH:'local'},getFileSystemManager:()=>fs}
+  store.setStart(dec(3))
+  const rows=[3,4,5,6].map(d=>dated(dec(d),gps('a',placeA,d),-70))
+  store.save(dec(3),farm(rows).samples)
+  const m=farm([dated(dec(25),sync('q',2),-70)],store.read(dec(3)))
+  assert.equal(core.infer(m,'q').historical,4)
+  assert.deepEqual(store.read(dec(18)),[])
+  id='farm2'
+  assert.deepEqual(store.read(dec(3)),[])
 })
 console.log(count + ' 项范围估计测试通过')

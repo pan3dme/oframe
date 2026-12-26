@@ -2,10 +2,12 @@
 // 下载页按 1/2/7 天把云端原始日志拉取并缓存到本地文件；
 // 分析页直接读缓存做统计，避免重复下载。
 
+const farm = require('./farm-scope.js')
+const changed = () => new Error('登录账号已切换，请重新下载')
 const PAGE_LIMIT = 100
 const MAX_PAGES = 300
 const CACHE_TTL_DAYS = 7     // 缓存有效期：超过 7 天视为过期并删除
-const CACHE_FILE_RE = /^analysis_cache_(\d+)d\.json$/
+const CACHE_FILE_RE = /^analysis_cache_(?:v2_.+_)?(\d+)d\.json$/
 
 function _app() {
   try { return (typeof getApp === 'function') ? getApp() : null } catch (e) { return null }
@@ -14,10 +16,7 @@ function _apiUrl() {
   const a = _app()
   return (a && a.globalData && a.globalData.api_device_Url) || ''
 }
-function _wechatId() {
-  const a = _app()
-  return (a && typeof a.getWechatId === 'function') ? a.getWechatId() : ''
-}
+
 function _now() {
   const a = _app()
   return (a && typeof a.formatTime === 'function') ? a.formatTime() : ''
@@ -30,14 +29,18 @@ function parseWallTime(s) {
   return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0))
 }
 
-function cachePath(days) {
-  return wx.env.USER_DATA_PATH + '/analysis_cache_' + days + 'd.json'
+function cachePath(days, owner = farm.owner()) {
+  return wx.env.USER_DATA_PATH + '/analysis_cache_v2_' + farm.filePart(owner) + '_' + days + 'd.json'
 }
 
-function saveCache(days, rows, cb, source) {
+function saveCache(days, rows, cb, source, ctx = farm.context()) {
+  if (!farm.same(ctx) || (source && source.owner && source.owner !== ctx.key)) {
+    if (cb) cb(changed())
+    return
+  }
   const payload = {
     days: days,
-    owner: _wechatId(),
+    owner: ctx.key,
     fetchedAt: source ? source.fetchedAt : _now(),
     fetchedAtMs: source ? source.fetchedAtMs : Date.now(),
     count: rows.length,
@@ -45,10 +48,10 @@ function saveCache(days, rows, cb, source) {
   }
   try {
     wx.getFileSystemManager().writeFile({
-      filePath: cachePath(days),
+      filePath: cachePath(days, ctx.key),
       data: JSON.stringify(payload),
       encoding: 'utf8',
-      success: () => cb && cb(null, payload),
+      success: () => cb && (farm.same(ctx) ? cb(null, payload) : cb(changed())),
       fail: (err) => cb && cb(err)
     })
   } catch (e) {
@@ -62,7 +65,8 @@ function isExpired(payload) {
   return (Date.now() - payload.fetchedAtMs) > CACHE_TTL_DAYS * 86400000
 }
 
-function deleteCache(days, cb) {
+function deleteCache(days, cb, ctx = farm.context()) {
+  if (!farm.same(ctx)) { if (cb) cb(changed()); return }
   try {
     wx.getFileSystemManager().unlink({
       filePath: cachePath(days),
@@ -76,21 +80,40 @@ function deleteCache(days, cb) {
 
 // 读取缓存；若超过 7 天则删除并当作无缓存
 function loadCache(days, cb) {
+  const ctx = farm.context()
+  if (!ctx) { if (cb) cb(changed()); return }
   try {
     wx.getFileSystemManager().readFile({
       filePath: cachePath(days),
       encoding: 'utf8',
       success: (res) => {
+        if (!farm.same(ctx)) { if (cb) cb(changed()); return }
         let payload
         try { payload = JSON.parse(res.data) } catch (e) { payload = null }
         if (!payload || !Array.isArray(payload.rows) || isExpired(payload)) {
           deleteCache(days, () => cb && cb(null))
           return
         }
-        if (payload.owner && String(payload.owner) !== String(_wechatId())) { cb && cb(null, null); return }
+        if (payload.owner !== ctx.key || payload.days !== days) { cb && cb(null, null); return }
         cb && cb(null, payload)
       },
-      fail: (err) => cb && cb(err)
+      fail: err => {
+        // 旧版以用户名和 wechatid 为联合键。仅从完全匹配的旧缓存接续，不改动原文件。
+        if (!farm.same(ctx) || !ctx.legacy) return cb && cb(err)
+        wx.getFileSystemManager().readFile({
+          filePath: cachePath(days, ctx.legacy), encoding: 'utf8',
+          success: res => {
+            if (!farm.same(ctx)) return cb && cb(changed())
+            let old
+            try { old = JSON.parse(res.data) } catch (_) {}
+            if (!old || old.owner !== ctx.legacy || old.days !== days || !Array.isArray(old.rows) || isExpired(old)) {
+              return cb && cb(null, null)
+            }
+            cb && cb(null, { ...old, owner: ctx.key })
+          },
+          fail: () => cb && cb(err)
+        })
+      }
     })
   } catch (e) {
     cb && cb(e)
@@ -103,7 +126,10 @@ function cleanExpiredCaches(cb) {
   try { fs = wx.getFileSystemManager() } catch (e) { cb && cb(); return }
   let files
   try { files = fs.readdirSync(wx.env.USER_DATA_PATH) } catch (e) { cb && cb(); return }
-  const targets = (files || []).filter(f => CACHE_FILE_RE.test(f))
+  const ctx = farm.context()
+  if (!ctx) { cb && cb(); return }
+  const prefix = 'analysis_cache_v2_' + farm.filePart(ctx.key) + '_'
+  const targets = (files || []).filter(f => CACHE_FILE_RE.test(f) && f.startsWith(prefix))
   let done = 0
   const finish = () => { if (++done >= targets.length) cb && cb() }
   if (!targets.length) { cb && cb(); return }
@@ -115,6 +141,7 @@ function cleanExpiredCaches(cb) {
       success: (res) => {
         let payload
         try { payload = JSON.parse(res.data) } catch (e) { payload = null }
+        if (!farm.same(ctx)) { finish(); return }
         if (!payload || isExpired(payload)) {
           fs.unlink({ filePath: full, success: finish, fail: finish })
         } else {
@@ -151,28 +178,32 @@ function flattenRow(record) {
 
 // 拉取最近 days 天全部云端数据并写入本地缓存；分页按最新在前，遇到整页早于截止时间即停
 function fetchAndCache(days, onProgress, cb) {
+  const ctx = farm.context()
+  if (!ctx) { if (cb) cb(changed()); return }
   const cutoff = parseWallTime(_now()) - days * 86400000
   const acc = []
-  _fetchPage(0, cutoff, acc, onProgress, (err) => {
+  _fetchPage(ctx, 0, cutoff, acc, onProgress, (err) => {
     if (err) { cb && cb(err); return }
     saveCache(days, acc, (err2, payload) => {
       if (err2) { cb && cb(err2); return }
       cb && cb(null, payload)
-    })
+    }, null, ctx)
   })
 }
 
-function _fetchPage(page, cutoff, acc, onProgress, cb) {
+function _fetchPage(ctx, page, cutoff, acc, onProgress, cb) {
+  if (!farm.same(ctx)) { cb(changed()); return }
   wx.request({
     url: _apiUrl(),
     method: 'POST',
     data: {
       action: 'getlastlog',
-      info: { page: page, limit: PAGE_LIMIT, wechatid: _wechatId() },
+      info: { page: page, limit: PAGE_LIMIT, wechatid: ctx.wid },
       time: _now()
     },
     timeout: 15000,
     success(res) {
+      if (!farm.same(ctx)) { cb(changed()); return }
       const rawList = Array.isArray(res.data) ? res.data : (res.data && res.data.data)
       if ((res.statusCode && res.statusCode !== 200) || !Array.isArray(rawList)) {
         cb && cb(new Error('日志接口未返回记录列表'))
@@ -182,7 +213,8 @@ function _fetchPage(page, cutoff, acc, onProgress, cb) {
       for (let i = 0; i < rawList.length; i++) {
         const row = flattenRow(rawList[i])
         if (!isNaN(row._ts)) pageMaxMs = Math.max(pageMaxMs, row._ts)
-        if (!isNaN(row._ts) && row._ts >= cutoff) acc.push(row)
+        const id = String(row.lorastr).split('|')[1] || row.deviceId
+        if (farm.accepts(ctx, id) && !isNaN(row._ts) && row._ts >= cutoff) acc.push(row)
       }
       const done = rawList.length < PAGE_LIMIT ||
         (pageMaxMs > -Infinity && pageMaxMs < cutoff) ||
@@ -191,7 +223,7 @@ function _fetchPage(page, cutoff, acc, onProgress, cb) {
         cb && cb(null)
       } else {
         onProgress && onProgress(acc.length)
-        _fetchPage(page + 1, cutoff, acc, onProgress, cb)
+        _fetchPage(ctx, page + 1, cutoff, acc, onProgress, cb)
       }
     },
     fail(err) {
@@ -208,6 +240,8 @@ function _fetchPage(page, cutoff, acc, onProgress, cb) {
 const DERIVE_FRESH_MS = 2 * 3600000   // 源缓存下载时刻超过 2 小时视为不够新，改走正常下载
 
 function deriveCache(targetDays, cb) {
+  const ctx = farm.context()
+  if (!ctx) { if (cb) cb(changed()); return }
   const cutoff = parseWallTime(_now()) - targetDays * 86400000
   const now = Date.now()
   let fs
@@ -216,11 +250,12 @@ function deriveCache(targetDays, cb) {
   try { files = fs.readdirSync(wx.env.USER_DATA_PATH) } catch (e) { cb && cb(null, null); return }
   const cands = (files || []).map(f => {
     const m = String(f).match(CACHE_FILE_RE)
-    return m ? { days: Number(m[1]), file: f } : null
+    return m && cachePath(Number(m[1]), ctx.key) === wx.env.USER_DATA_PATH + '/' + f ? { days: Number(m[1]), file: f } : null
   }).filter(x => x && x.days > targetDays).sort((a, b) => b.days - a.days)
 
   let idx = 0
   function tryNext() {
+    if (!farm.same(ctx)) { cb && cb(changed()); return }
     if (idx >= cands.length) { cb && cb(null, null); return }
     const c = cands[idx++]
     loadCache(c.days, (err, payload) => {
@@ -237,7 +272,7 @@ function deriveCache(targetDays, cb) {
       const sliced = payload.rows.filter(r => !isNaN(r._ts) && r._ts >= cutoff)
       saveCache(targetDays, sliced, (err2, saved) => {
         cb && cb(err2 || null, err2 ? null : saved)
-      }, payload)
+      }, payload, ctx)
     })
   }
   tryNext()

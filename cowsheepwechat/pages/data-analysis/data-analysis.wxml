@@ -5,6 +5,7 @@
   <!-- 下载并缓存云端数据 -->
   <view class="card">
     <view class="card-title">📥 下载并缓存云端数据</view>
+    <view class="card-desc" wx:if="{{farmLabel}}">当前农场账号　{{farmLabel}}</view>
     <view class="card-desc">选天数可复用缓存。需要最新上报时点「重新下载」。缓存保留 7 天。</view>
     <view class="dl-row">
       <view class="dl-btn {{days === 1 ? 'dl-btn-active' : ''}} {{downloading ? 'dl-btn-disabled' : ''}}" data-days="1" bindtap="onDownloadTap">

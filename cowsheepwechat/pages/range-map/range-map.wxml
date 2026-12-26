@@ -15,12 +15,8 @@
       <view class="handle-bar"></view>
     </view>
 
-    <!-- 天数 + 设备选择（始终可见） -->
+    <!-- 设备选择（始终可见） -->
     <view class="panel-row">
-      <view class="day-tabs">
-        <view class="day-tab {{selectedDays === item ? 'day-tab-active' : ''}}"
-          wx:for="{{dayOptions}}" wx:key="*this" data-days="{{item}}" bindtap="onDayTap">最近{{item}}天</view>
-      </view>
       <picker mode="selector" range="{{deviceLabels}}" value="{{selectedIndex}}" bindchange="onDeviceChange" wx:if="{{deviceOptions.length}}">
         <view class="picker-btn">切换设备 ▾</view>
       </picker>
@@ -40,28 +36,65 @@
     </view>
 
     <view class="context-line">
-      <text>{{deployment ? '已部署' : '共址测试'}}{{result ? ' · ' + result.lastTime : ''}}</text>
+      <text>{{farmLabel || '未登录'}} · {{deployment ? '已部署' : '共址测试'}}{{result ? ' · ' + result.lastTime : ''}}</text>
       <text class="action" bindtap="onEditDeployment">{{editing && panelExpanded ? '收起设置' : '设置部署起点'}}</text>
+    </view>
+    <view class="move-alert" wx:if="{{suspect}}">
+      <view>{{suspect}}</view>
+      <view class="cloud-links">
+        <view class="action" bindtap="onMoveNo">没有移动</view>
+        <view class="action" data-suggest="1" bindtap="onMoveEdit">确认时间</view>
+      </view>
     </view>
     <!-- 展开态：完整详情 -->
     <block wx:if="{{panelExpanded}}">
       <view wx:if="{{editing}}" class="deployment">
-        <view>选择中继就位后的时间。每次移位后重新设置，之前的数据将不再参与学习。</view>
+        <view>全场首次部署或重新布设时设置。只有一台变动，请用「中继变更」。</view>
         <view class="deploy-row">
           <picker mode="date" value="{{editDate}}" end="{{today}}" bindchange="onDate"><view class="pick">{{editDate}}</view></picker>
           <picker mode="time" value="{{editTime}}" bindchange="onTime"><view class="pick">{{editTime}}</view></picker>
           <view class="save" bindtap="onSetStart">确认起点</view>
         </view>
       </view>
-      <view class="deploy-info">{{deployment ? '学习起点 ' + deployment : '测试模式仅用当前缓存，不写入正式指纹库'}}</view>
+      <view class="deploy-info">{{deployment ? '学习起点 ' + deployment + ' · 同一部署自动合并历史样本' : '测试模式仅用当前缓存，不写入正式指纹库'}}</view>
+      <view wx:if="{{deployment && moveNames.length}}" class="move-panel">
+        <view class="cloud-row">
+          <text>单台移位、更换或调整天线</text>
+          <view class="action" bindtap="onMoveEdit">{{moving ? '收起' : '中继变更'}}</view>
+        </view>
+        <view wx:if="{{moving}}">
+          <picker range="{{moveNames}}" value="{{moveIndex}}" bindchange="onMoveRelay">
+            <view class="pick">中继　{{moveNames[moveIndex]}} ▾</view>
+          </picker>
+          <view wx:if="{{lastCut}}">当前起点 {{lastCut}}</view>
+          <view>选就位后的时间。系统建议的时间请核对后再保存。</view>
+          <view class="deploy-row">
+            <picker mode="date" value="{{editDate}}" end="{{today}}" bindchange="onDate"><view class="pick">{{editDate}}</view></picker>
+            <picker mode="time" value="{{editTime}}" bindchange="onTime"><view class="pick">{{editTime}}</view></picker>
+            <view class="save" bindtap="onMoveSave">{{cloudBusy ? '同步中' : '保存变更'}}</view>
+          </view>
+        </view>
+      </view>
+      <view class="cloud-box">
+        <view class="cloud-row">
+          <text class="cloud-title">指纹云备份</text>
+          <text>有变化时每 24 小时自动备份一次</text>
+        </view>
+        <view class="{{cloudWarn ? 'cloud-warn' : 'cloud-state'}}">{{cloudBusy ? '正在同步，请稍候…' : cloudText}}</view>
+        <view wx:if="{{cloudLast}}">最近备份 {{cloudLast}}</view>
+        <view class="cloud-links">
+          <view class="action" bindtap="onHistory">历史备份</view>
+          <view class="action" bindtap="onBackupNow">{{conflict ? '采用本机部署' : (deployment ? '立即备份' : '检查云端')}}</view>
+        </view>
+      </view>
       <view class="tip" wx:if="{{error}}">{{error}}</view>
       <view class="model-info" wx:if="{{modelInfo}}">{{modelInfo}}</view>
       <view class="cache-info" wx:if="{{cacheInfo}}">{{cacheInfo}}</view>
 
       <!-- 无缓存 -->
       <view class="empty" wx:if="{{noCache}}">
-        <view class="empty-title">暂无「最近 {{selectedDays}} 天」缓存</view>
-        <view class="empty-desc">请返回「数据分析」页下载对应天数，再回来查看。</view>
+        <view class="empty-title">暂无可用缓存</view>
+        <view class="empty-desc">请返回「数据分析」页下载最近 1/2/7 天数据，再回来查看。</view>
         <button class="go-btn" bindtap="onGoDownload">← 返回下载数据</button>
       </view>
       <view class="empty" wx:elif="{{loading}}">⏳ 正在分析上报记录…</view>
@@ -90,6 +123,9 @@
           <view class="res-cell">
             <text class="res-k">历史有效指纹</text>
             <text class="res-v">{{result.training}}</text>
+            <text class="res-sub">{{result.windowSummary}}</text>
+            <text class="res-sub" wx:if="{{result.oldest}}">{{result.oldest}}</text>
+            <text class="res-sub">{{result.sources}}</text>
             <text class="res-sub">{{result.skipped}}</text>
           </view>
         </view>
@@ -102,7 +138,7 @@
         <view class="tips">
           <view class="tip" wx:for="{{result.tips}}" wx:key="*this">· {{item}}</view>
         </view>
-        <view class="res-foot">只估计所选缓存内的最后一次上报。范围来自已采样地点，可能遗漏其他区域。</view>
+        <view class="res-foot">按上报时间计算权重，同等质量下越新越重要。仅使用本次上报前 90 天内的有效指纹。范围来自已采样地点，可能遗漏其他区域。</view>
       </block>
     </block>
   </view>

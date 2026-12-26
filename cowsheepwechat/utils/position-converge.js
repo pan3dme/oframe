@@ -1,6 +1,7 @@
 // 只解析已下载的日志。时间沿用 analysis-cache 的本地墙钟毫秒，不混用 Unix 秒。
 const { calcDistance, wgs84ToGcj02 } = require('./coord-transform.js')
 
+const relayChange = require('./relay-change.js')
 const SECOND = 1000, MINUTE = 60000
 const GROUP_MS = 3 * SECOND   // 固定首条锚点。历史正常到达差 0~2 秒，额外留一秒。
 const NEAR_MS = 4 * MINUTE
@@ -49,6 +50,8 @@ function parseRow(row, from, until, relaySet) {
         frame.lat = lat
         frame.lng = lng
         const status = /^([APRTU])(\d\d)$/.exec(parts[5] || '')
+        if (status && (type === '1') !== (status[1] === 'A')) frame.invalidSource = true
+        frame.searchSec = /^\d{1,4}$/.test(parts[4]) ? Number(parts[4]) : null
         frame.tag = status ? status[1] : ''
         frame.stars = status ? +status[2] : null
       }
@@ -73,7 +76,7 @@ function groupRows(rows, options = {}) {
     if (!b || f.ts - b.ts > GROUP_MS) {
       const prev = prior[f.id]
       b = { id: f.id, type: f.type, ts: f.ts, end: f.ts, lat: f.lat, lng: f.lng,
-        tag: f.tag, stars: f.stars, rx: dict(), ambiguous: false }
+        tag: f.tag, stars: f.stars, searchSec: f.searchSec, rx: dict(), ambiguous: !!f.invalidSource }
       // 相同对时内容短时重复可能是重启/重发，也可能是延迟补传，绝不拼成一个新指纹。
       if (open[f.raw] && f.ts - open[f.raw].ts <= 15000) {
         b.ambiguous = open[f.raw].ambiguous = true
@@ -88,21 +91,93 @@ function groupRows(rows, options = {}) {
     if (seen && seen.r != null && f.r != null && seen.r !== f.r) b.ambiguous = true
     if (!seen || seen.r == null) b.rx[f.relay] = { r: f.r, s: f.s }
   }
+  applySearchLimits(rows, events, from)
   return events
+}
+
+// 类型 5 的搜星耗时属于获取坐标之前；不能把它当作坐标年龄。
+// 类型 1 的时间是发送时间。收到过 srch 配置时，仅估计可能等待的上界。
+// 搜星窗口可因快速启动、时隙不足而缩短。不假定所有设备都用默认 4 分钟。
+function applySearchLimits(rows, events, start) {
+  const limits = []
+  for (const row of rows) {
+    const ts = Number(row._ts)
+    if (!(ts >= start)) continue
+    const m = /^8\|([^|]+)\|srch\|(\d+)(s?)\s*(?:\||$)/i.exec(String(row.lorastr || ''))
+    if (!m) continue
+    const seconds = Number(m[2]) * (m[3] ? 1 : 60)
+    if (seconds >= 120 && seconds <= 600 && seconds % 60 === 0) limits.push({ ts, id: m[1], seconds })
+  }
+  limits.sort((a, b) => a.ts - b.ts)
+  const latest = dict()
+  let i = 0
+  for (const e of events) {
+    while (i < limits.length && limits[i].ts < e.ts) {
+      const limit = limits[i++]
+      latest[limit.id] = limit
+    }
+    const info = latest[e.id]
+    if (e.type === '1' && info && e.tag === 'A' && e.searchSec > 0 &&
+        e.searchSec <= info.seconds + 5 && e.ts - info.ts > (info.seconds + 4) * SECOND) {
+      e.limitSec = info.seconds
+      e.waitBound = Math.max(0, info.seconds + 4 - e.searchSec)
+    }
+  }
+}
+
+// P 是预搜获得坐标后立即发出的类型 5，A 可复用其坐标，但两次发射的 RSSI 分开。
+// 只配同一设备紧接的下一轮定时上报。依固件允许的 2~10 分钟上限留出时钟余量。
+// 上一版库没有 searchSec，缺字段时仍可用来源、时间、坐标和星数配对。
+function linkFixes(events) {
+  const early = dict()
+  for (const e of events) {
+    if (e.type === '5' && e.tag === 'P' && !e.ambiguous && e.lat != null) {
+      early[e.id] = e
+      continue
+    }
+    if (e.type !== '1' && e.type !== '2') continue
+    const p = early[e.id]
+    if (!p) continue
+    delete early[e.id]
+    const dt = e.ts - p.ts
+    if (e.type !== '1' || e.tag !== 'A' || dt < 50 * SECOND || dt > 11 * MINUTE ||
+        e.lat !== p.lat || e.lng !== p.lng || e.stars !== p.stars ||
+        (e.searchSec != null && p.searchSec != null && e.searchSec !== p.searchSec)) continue
+    e.reused = true
+    e.fixReportTs = p.ts
+  }
+}
+
+function isPrompt(e) {
+  return e.type === '5' && ['P', 'T', 'U', 'R'].includes(e.tag)
+}
+
+// 相对样本权重，不代表概率。旧协议类型 5 缺少来源标识，保留中等权重。
+// 时间上界只能降低训练信任度，不能反推位置、速度或实际拿到坐标的时刻。
+function sampleWeight(e) {
+  if (!canTrain(e)) return 0
+  const stars = e.stars == null ? 0.85 : (e.stars < 6 ? 0.7 : 1)
+  if (isPrompt(e)) return stars
+  if (e.type === '5') return 0.8 * stars
+  if (e.waitBound != null) return stars * (0.18 + 0.62 / (1 + e.waitBound / 60))
+  return stars * (e.tag === 'A' ? 0.4 : 0.32)
+}
+
+function reportLabel(e) {
+  if (e.type === '2') return '对时 · 2'
+  if (e.lat == null) return '无有效坐标 · ' + e.type
+  if (e.type === '1') return e.reused ? '定时复用 · 1' : '定时定位 · 1'
+  const name = { P: '预搜早报', R: '续搜补报', U: '主动定位', T: '连续跟踪' }[e.tag]
+  return (name || '定位') + ' · 5'
 }
 
 // 活跃只从真实转发推断。静默、计划休眠、断网、仅有中继心跳均不当作漏收。
 // 原因无法从单条云记录确定。需要另一定位器前后都有转发，或此前有两台不同设备。
 function annotate(events) {
-  const history = dict(), early = dict(), last = dict(), known = new Set()
+  const history = dict(), last = dict(), known = new Set()
   for (const e of events) {
     last[e.id] = e
     for (const k of ids(e.rx)) known.add(k)
-    const p = early[e.id]
-    if (e.tag === 'P') early[e.id] = e
-    if (e.tag === 'A' && p && e.ts - p.ts <= 11 * MINUTE && p.lat === e.lat && p.lng === e.lng) {
-      e.reused = true
-    }
     if (!e.ambiguous) {
       for (const name of ids(e.rx)) {
         if (e.rx[name].r == null) continue
@@ -149,10 +224,12 @@ function canTrain(e) {
 
 // 重叠下载按设备、时间、类型和坐标合并。分区轮流保留，避免高频地点挤走稀有地点。
 function mergeSamples(previous, events, start) {
-  const all = previous.concat(events).filter(e => e.ts >= start && e.lat != null)
+  const all = previous.concat(events).filter(e => e.ts >= start && (e.lat != null || e.type === '1' || e.type === '2'))
     .sort((a, b) => a.ts - b.ts)
   const recent = dict(), list = []
   for (const e of all) {
+    // 对时或搜星失败也结束该轮预搜，不能跨过它们将相同坐标配到下一轮。
+    if (e.lat == null) { list.push(e); continue }
     const key = [e.id, e.type, e.lat, e.lng].join('|')
     const old = recent[key]
     if (old && e.ts - old.ts <= GROUP_MS) {
@@ -160,8 +237,12 @@ function mergeSamples(previous, events, start) {
         if (!old.rx[k] || old.rx[k].r == null) old.rx[k] = e.rx[k]
         else if (e.rx[k].r != null && e.rx[k].r !== old.rx[k].r) old.ambiguous = true
       }
+      // 旧本地库缺失的时序字段可由新下载的重叠记录补齐。
+      for (const field of ['searchSec', 'limitSec', 'waitBound', 'fixReportTs']) {
+        if (e[field] != null) old[field] = e[field]
+      }
       old.ambiguous = old.ambiguous || e.ambiguous
-      old.reused = old.reused || e.reused
+      if (e.reused) old.reused = true
       old.missing = Array.from(new Set(old.missing.concat(e.missing))).filter(k => !old.rx[k])
       continue
     }
@@ -170,28 +251,72 @@ function mergeSamples(previous, events, start) {
     list.push(copy)
   }
   // 1 天与 7 天缓存可能恰好在 P / A 之间切开，跨缓存再核对一次。
-  const pById = dict()
-  for (const e of list) {
-    if (e.tag === 'P') pById[e.id] = e
-    const p = pById[e.id]
-    if (e.tag === 'A' && p && e.ts - p.ts <= 11 * MINUTE && p.lat === e.lat && p.lng === e.lng) e.reused = true
-  }
-  const good = list.filter(canTrain)
+  linkFixes(list)
+  const newestTs = all.length ? all[all.length - 1].ts : 0
+  const good = list.filter(p => canTrain(p) && newestTs - p.ts < relayChange.MAX_AGE)
   if (good.length <= KEEP_SAMPLES) return good
+  // 以样本库中最新的定位为基准，按区域轮流取样。每区每四次给较早的周一次机会。
+  // 先保不同周、再保一周内不同日期，缓解同一地点持续跟踪对少见地点的挤占。
+  const newest = good[good.length - 1].ts
   const bins = dict()
   for (const e of good) {
     const k = Math.floor(e.lat * 2000) + ',' + Math.floor(e.lng * 2000)
-    if (!bins[k]) bins[k] = []
-    bins[k].push(e)
+    if (!bins[k]) bins[k] = { weeks: dict(), size: 0, latest: 0 }
+    const bin = bins[k]
+    const week = Math.max(0, Math.ceil((newest - e.ts) / WEEK) - 1)
+    if (!bin.weeks[week]) bin.weeks[week] = []
+    bin.weeks[week].push(e)
+    bin.size++
+    bin.latest = e.ts
   }
-  let keys = ids(bins).sort((a, b) => bins[b].length - bins[a].length)
+
+  function rankWeek(group) {
+    const days = dict()
+    for (const e of group) {
+      const day = Math.floor(e.ts / DAY)
+      if (!days[day]) days[day] = { prompt: [], periodic: [] }
+      days[day][e.type === '5' ? 'prompt' : 'periodic'].push(e)
+    }
+    const ranked = []
+    let dates = ids(days).map(Number).sort((a, b) => b - a)
+    for (let round = 0; dates.length; round++) {
+      for (const date of dates) {
+        const { prompt, periodic } = days[date]
+        const take5 = prompt.length && (round % 4 !== 3 || !periodic.length)
+        ranked.push((take5 ? prompt : periodic).pop())
+      }
+      dates = dates.filter(d => days[d].prompt.length + days[d].periodic.length)
+    }
+    return ranked.reverse()
+  }
+
+  for (const k of ids(bins)) {
+    const bin = bins[k]
+    const now = rankWeek(bin.weeks[0] || [])
+    const past = []
+    let weeks = ids(bin.weeks).map(Number).filter(w => w > 0).sort((a, b) => a - b)
+    for (const week of weeks) bin.weeks[week] = rankWeek(bin.weeks[week])
+    while (weeks.length) {
+      for (const week of weeks) past.push(bin.weeks[week].pop())
+      weeks = weeks.filter(w => bin.weeks[w].length)
+    }
+    past.reverse()
+    const order = []
+    while (now.length || past.length) {
+      const takeRecent = now.length && (order.length % 4 !== 3 || !past.length)
+      order.push((takeRecent ? now : past).pop())
+    }
+    bin.items = order.reverse()
+  }
+  let keys = ids(bins).sort((a, b) => Math.min(3, bins[b].size) - Math.min(3, bins[a].size) ||
+    bins[b].latest - bins[a].latest || a.localeCompare(b))
   const kept = []
   while (kept.length < KEEP_SAMPLES && keys.length) {
     for (const k of keys) {
-      kept.push(bins[k].pop())
+      kept.push(bins[k].items.pop())
       if (kept.length >= KEEP_SAMPLES) break
     }
-    keys = keys.filter(k => bins[k].length)
+    keys = keys.filter(k => bins[k].items.length)
   }
   return kept.sort((a, b) => a.ts - b.ts)
 }
@@ -228,28 +353,119 @@ function clusters(samples) {
   return groups
 }
 
-function profile(points) {
-  const byRelay = dict()
-  function entry(k) {
-    if (!byRelay[k]) byRelay[k] = { r: [], s: [], seen: 0, misses: 0 }
-    return byRelay[k]
-  }
-  for (const e of points) {
-    for (const k of ids(e.rx)) {
-      const a = entry(k), v = e.rx[k]
-      a.seen++
-      if (v.r != null) a.r.push(v.r)
-      if (v.s != null) a.s.push(v.s)
+// 只保存原始指纹，时间因子按待估的那次上报重新计算。重复打开页面不会重复衰减。
+// 21 天衰减一半的部分占 90%，第 60～90 天再逐步降为零。
+const DAY = 86400000, WEEK = 7 * DAY
+const HALF_DAYS = 21, BASE_SHARE = 0.1
+function timeFactor(ts, at) {
+  if (ts > at || at - ts >= relayChange.MAX_AGE) return 0
+  const fade = Math.min(1, (relayChange.MAX_AGE - (at - ts)) / (30 * DAY))
+  return fade * (BASE_SHARE + (1 - BASE_SHARE) * Math.pow(0.5, (at - ts) / (DAY * HALF_DAYS)))
+}
+
+// 相同地点短时间内的大量历史记录不能淹没稳定的新观测。
+// 同区内以最近一次可信观测为锚，避免一周没有新记录时旧分布突然重新占优。
+// 该窗口至少 5 次独立可靠观测才限制更早样本的总量。
+// 只采到定时帧的区域也允许更新，但不能靠定时帧覆盖历史上可靠的类型 5。
+function capHistory(entries) {
+  // 用满足独立观测门槛的最新一周。单条离群的新观测不能撤掉原有保护。
+  if (entries.length < 5) return
+  const hasPrompt = entries.some(a => a.primary)
+  const eligible = entries.filter(a => a.primary || !hasPrompt)
+  if (eligible.length < 5 || eligible[eligible.length - 1].ts - eligible[0].ts <= WEEK) return
+  const recentObs = new Map()
+  let from = null, left = 0
+  // 按时间推进七天窗口，以最后一个足够密集的窗口为锚。
+  for (const a of eligible) {
+    const boundary = a.ts - WEEK
+    while (eligible[left].ts < boundary) {
+      const key = eligible[left++].obs
+      const count = recentObs.get(key) - 1
+      if (count) recentObs.set(key, count)
+      else recentObs.delete(key)
     }
-    for (const k of e.missing) entry(k).misses++
+    recentObs.set(a.obs, (recentObs.get(a.obs) || 0) + 1)
+    if (recentObs.size >= 5) from = boundary
+  }
+  if (from == null) return
+  let recent = 0, older = 0
+  for (const a of entries) {
+    if (a.ts < from) older += a.w
+    else if (a.primary || !hasPrompt) recent += a.w
+  }
+  if (older <= 0) return
+  const factor = Math.min(1, (2 * recent) / (3 * older))
+  for (const a of entries) if (a.ts < from) a.w *= factor
+}
+
+// 少数高质量 5 帧不应被同一位置大量定时帧淹没。按本区域、每台中继分别计算。
+// 高质量样本至少有 3 次独立观测后，其他来源总权重上限为其 2/3。
+// 对从未收到过该地 5 帧的中继，依旧可以从 1 帧学习。
+function balance(entries) {
+  capHistory(entries)
+  let primary = 0, rest = 0
+  const independent = new Set()
+  for (const a of entries) {
+    if (a.primary) {
+      primary += a.w
+      independent.add(a.obs)
+    } else rest += a.w
+  }
+  if (independent.size >= 3 && rest > 0) {
+    const factor = Math.min(1, 2 * primary / (3 * rest))
+    for (const a of entries) if (!a.primary) a.w *= factor
+  }
+  return entries
+}
+
+function weighted(points, key, q = 0.5) {
+  if (!points.length) return 0
+  const sorted = points.slice().sort((a, b) => a[key] - b[key])
+  const target = q * sorted.reduce((s, a) => s + a.w, 0)
+  let sum = 0
+  for (let i = 0; i < sorted.length; i++) {
+    sum += sorted[i].w
+    if (Math.abs(sum - target) < 1e-9 && i + 1 < sorted.length) {
+      return (sorted[i][key] + sorted[i + 1][key]) / 2
+    }
+    if (sum >= target) return sorted[i][key]
+  }
+  return sorted[sorted.length - 1][key]
+}
+
+function evidence(e, at) {
+  return { w: sampleWeight(e) * timeFactor(e.ts, at), ts: e.ts, primary: isPrompt(e) && e.stars >= 6,
+    obs: e.id + '/' + Math.floor(e.ts / MINUTE) }
+}
+
+function profile(points, at) {
+  const byRelay = dict()
+  for (const e of points) {
+    const ev = evidence(e, at)
+    for (const k of ids(e.rx).concat(e.missing)) {
+      if (!byRelay[k]) byRelay[k] = []
+      const rx = e.rx[k]
+      byRelay[k].push({ ...ev, seen: !!rx, r: rx && rx.r, s: rx && rx.s })
+    }
   }
   const signals = dict()
   for (const k of ids(byRelay)) {
-    const a = byRelay[k], r = median(a.r)
+    const entries = byRelay[k]
+    // 接收率用所有有证据的尝试，强度和噪声仅依赖有效读数，分别限制权重。
+    const valid = balance(entries.filter(a => a.r != null).map(a => ({ ...a })))
+    const snr = balance(entries.filter(a => a.s != null && a.r != null).map(a => ({ ...a })))
+    const r = weighted(valid, 'r')
+    for (const a of valid) a.dev = Math.abs(a.r - r)
+    let seen = 0, trials = 0
+    for (const a of balance(entries)) {
+      trials += a.w
+      if (a.seen) seen += a.w
+    }
     signals[k] = {
-      n: a.r.length, r, s: a.s.length >= 3 ? median(a.s) : null,
-      spread: clamp(median(a.r.map(v => Math.abs(v - r))) * 1.4826, 5, 18),
-      trials: a.seen + a.misses, rate: (a.seen + 1) / (a.seen + a.misses + 2)
+      n: valid.length, support: valid.reduce((s, a) => s + a.w, 0),
+      r, s: snr.length >= 3 ? weighted(snr, 's') : null,
+      spread: clamp(weighted(valid, 'dev') * 1.4826, 5, 18),
+      trials, rate: (seen + 1) / (trials + 2)
     }
   }
   return signals
@@ -265,38 +481,37 @@ function conflict(e, signals) {
   return deviations.length >= 2 && median(deviations) > 3.2
 }
 
-function learn(points) {
+function learn(points, at) {
+  if (at == null) at = points.reduce((t, p) => Math.max(t, p.ts), 0)
   const zones = []
-  let accepted = 0, rejected = 0
-  for (const group of clusters(points)) {
+  let accepted = 0, rejected = 0, type5 = 0, historical = 0, oldest = null
+  for (const group of clusters(points.filter(p => p.ts <= at && at - p.ts < relayChange.MAX_AGE).sort((a, b) => a.ts - b.ts))) {
     if (group.length < 3) continue
-    // 有足够同期定位时优先用它们校验可能滞后的 A 帧。
-    const fresh = group.filter(p => p.tag && p.tag !== 'A')
-    const baseline = profile(fresh.length >= 5 ? fresh : group)
+    const baseline = profile(group, at)
     const good = group.filter(p => !conflict(p, baseline))
     rejected += group.length - good.length
-    if (good.length < 3 || good.length < group.length * 0.6) continue
-    // 同设备一次短时重复上报不构成独立观测。
-    if (new Set(good.map(p => p.id + '/' + Math.floor(p.ts / MINUTE))).size < 3) continue
-    const z = { lat: median(good.map(p => p.lat)), lng: median(good.map(p => p.lng)),
-      signals: profile(good), n: good.length }
-    const current = good.filter(p => p.tag && p.tag !== 'A')
-    if (current.length >= 5) {
-      const preferred = profile(current)
-      for (const k of ids(preferred)) {
-        if (preferred[k].n >= 5) {
-          z.signals[k].r = preferred[k].r
-          z.signals[k].spread = preferred[k].spread
-          z.signals[k].s = preferred[k].s
-        }
-      }
-    }
-    z.spread = quantile(good.map(p => distance(p, z)), 0.9)
+    if (good.length < 3) continue
+    // 大量失配的 A 帧不能把独立的 5 帧所在区域整体删掉。
+    if (good.length < group.length * 0.6 && good.filter(p => isPrompt(p) && p.stars >= 6).length < 3) continue
+    const coords = balance(good.map(p => ({ ...evidence(p, at), lat: p.lat, lng: p.lng })))
+    if (new Set(coords.map(c => c.obs)).size < 3) continue
+    const z = { lat: weighted(coords, 'lat'), lng: weighted(coords, 'lng'),
+      signals: profile(good, at), n: good.length, support: coords.reduce((s, c) => s + c.w, 0) }
+    for (const c of coords) c.d = distance(c, z)
+    z.spread = weighted(coords, 'd', 0.9)
     if (!ids(z.signals).some(k => z.signals[k].n >= 2)) continue
+    z.latest = 0
+    for (const p of good) {
+      if (p.ts < at - WEEK) historical++
+      if (oldest == null || p.ts < oldest) oldest = p.ts
+      z.latest = Math.max(z.latest, p.ts)
+    }
+    z.ageDays = Math.floor((at - z.latest) / DAY)
     zones.push(z)
     accepted += good.length
+    type5 += good.filter(p => p.type === '5').length
   }
-  return { zones, accepted, rejected, pending: points.length - accepted - rejected }
+  return { zones, accepted, rejected, type5, historical, oldest, pending: points.length - accepted - rejected }
 }
 
 // 绝对强度、去掉整体偏差后的相对强弱、SNR 和收到/未收到模式共同打分。
@@ -310,7 +525,7 @@ function scoreZone(e, z, observed) {
       continue
     }
     const d = x.r - a.r
-    const w = Math.min(1, a.n / 5) / (a.spread * a.spread)
+    const w = Math.min(1, a.support / 5) / (a.spread * a.spread)
     weight += w
     abs += w * d * d
     sum += w * d
@@ -329,12 +544,13 @@ function scoreZone(e, z, observed) {
     if (a && a.trials >= 5) missingLoss += a.rate * a.rate
   }
   const score = mismatch / 7 + loss / observed.length + Math.min(1.8, missingLoss) +
-    (1 - shared / observed.length) + 0.35 / Math.sqrt(z.n)
+    (1 - shared / observed.length) + 0.35 / Math.sqrt(z.support)
   return { z, score, shared }
 }
 
 function match(e, zones) {
-  const observed = usable(e)
+  // 新装或刚移动的中继还没有可比指纹时，不让它压低其他稳定中继的匹配分。
+  const observed = usable(e).filter(k => zones.some(z => z.signals[k] && z.signals[k].n >= 2))
   if (!observed.length || zones.length < 2 || e.ambiguous) return []
   const ranked = []
   for (const z of zones) {
@@ -353,7 +569,7 @@ function match(e, zones) {
       near.extent = Math.max(near.extent, distance(near, m.z) + m.z.spread)
       near.n += m.z.n
     } else {
-      areas.push({ lat: m.z.lat, lng: m.z.lng, extent: m.z.spread, n: m.z.n, shared: m.shared })
+      areas.push({ lat: m.z.lat, lng: m.z.lng, extent: m.z.spread, n: m.z.n, shared: m.shared, ageDays: m.z.ageDays })
       if (areas.length > 8) break
     }
   }
@@ -362,25 +578,27 @@ function match(e, zones) {
 
 // 时间留出回测：较早样本建库，后段隐藏坐标，仅用信号估计。分开统计单/双/多中继。
 // 前后留出 12 分钟，防止 P 与 A 共用同一次定位。此结果仅供估计尺度，不标称命中概率。
-function calibrate(points) {
+function calibrate(points, at) {
   const result = {}
   if (points.length < 30) return result
+  if (at == null) at = points[points.length - 1].ts
   const split = Math.floor(points.length * 0.72)
   const cutoff = points[split].ts
-  const zones = learn(points.filter(e => e.ts < cutoff - 12 * MINUTE)).zones
+  const zones = learn(points.filter(e => e.ts < cutoff - 12 * MINUTE), cutoff).zones
   if (zones.length < 2) return result
-  const tests = Math.min(120, points.length - split)
+  // 只用晚段有来源标识且星数充足的及时定位做误差对照，避免陈旧坐标校准圆圈。
+  const testSet = points.slice(split).filter(p => isPrompt(p) && p.stars >= 6)
+  const tests = Math.min(120, testSet.length)
   const errors = [[], [], [], []]
   for (let j = 0; j < tests; j++) {
-    const i = split + Math.floor(j * (points.length - split) / tests)
-    const p = points[i]
+    const p = testSet[Math.floor(j * testSet.length / tests)]
     const matches = match(p, zones)
     if (!matches.length || matches.length > 8) continue
     const d = distance(matches[0], p)
-    errors[Math.min(3, matches[0].shared)].push(d)
+    errors[Math.min(3, matches[0].shared)].push({ d, w: timeFactor(p.ts, at) })
   }
   errors.forEach((a, i) => {
-    if (a.length >= 12) result[i] = { count: a.length, q90: Math.ceil(quantile(a, 0.9)) }
+    if (a.length >= 12) result[i] = { count: a.length, q90: Math.ceil(weighted(a, 'd', 0.9)) }
   })
   return result
 }
@@ -390,22 +608,27 @@ function train(payload, days, options) {
   const start = options.start || 0
   const rows = payload.rows || []
   const events = groupRows(rows, options)
+  const previous = start ? (options.previous || []).filter(p => p.ts >= start) : []
+  // 缓存边界可能落在 P 与 A 之间。先把历史的 P 帧与本次缓存合起来判别。
+  const priorP = previous.filter(p => p.type === '5' && p.tag === 'P')
+  linkFixes(priorP.length ? priorP.concat(events).sort((a, b) => a.ts - b.ts) : events)
   const { last, names } = annotate(events)
-  const samples = mergeSamples(start ? (options.previous || []) : [], events, start)
-  if (start && options.previous && options.previous.length) {
-    const priorEarly = dict()
-    for (const p of options.previous) {
-      const e = last[p.id]
-      if (p.ts >= start && p.tag === 'P' && e && e.tag === 'A' && p.ts < e.ts && e.ts - p.ts <= 11 * MINUTE &&
-          p.lat === e.lat && p.lng === e.lng) priorEarly[e.id] = true
-    }
-    for (const id of ids(priorEarly)) last[id].reused = true
-  }
+  const cuts = relayChange.mergeCuts(options.cuts)
+  const dismissed = options.dismissed || {}
+  // 已确认移位的读数在抽样之前屏蔽，避免旧样本挤掉新样本。
+  const merged = mergeSamples(previous.map(p => relayChange.mask(p, cuts)),
+    events.map(e => relayChange.mask(e, cuts)), start)
+  const asOf = Math.max(events.length ? events[events.length - 1].ts : 0, merged.length ? merged[merged.length - 1].ts : 0)
+  const samples = relayChange.filter(merged, cuts, asOf)
+  const changes = relayChange.detect(clusters(samples), asOf, dismissed)
+  const relayList = new Set(names)
+  for (const p of merged) for (const k of Object.keys(p.rx)) relayList.add(k)
+  for (const k of Object.keys(cuts)) relayList.add(k)
   const lastGps = dict()
   for (const e of events) {
     if (e.lat != null && !e.ambiguous && !e.reused && (e.stars == null || e.stars >= 4)) lastGps[e.id] = e
   }
-  return { days, start, lastEvent: last, lastGps, relayList: names, samples,
+  return { days, start, lastEvent: last, lastGps, relayList: Array.from(relayList).sort(), samples, cuts, dismissed, changes,
     stats: { rows: rows.length, batches: events.length, gpsCount: events.filter(e => e.lat != null).length,
       relayCount: names.length, sampleCount: samples.length } }
 }
@@ -416,53 +639,80 @@ function area(lat, lng, radius) {
 }
 
 function infer(model, deviceId) {
-  const e = model.lastEvent[deviceId]
-  if (!e) return null
-  // 历史库可能比当前选择的缓存更新，任何未来样本都不能反向参与本次定位。
-  const points = model.samples.filter(p => p.ts < e.ts - GROUP_MS)
-  const { zones, accepted, rejected, pending } = learn(points)
+  const raw = model.lastEvent[deviceId]
+  if (!raw) return null
+  const e = relayChange.mask(raw, model.cuts)
+  const history = model.samples.filter(p => p.ts < e.ts - GROUP_MS && e.ts - p.ts < relayChange.MAX_AGE)
+  // 只看待估上报之前的定位；疑似移动时临时隔离旧值，不从持久库永久删除。
+  const changes = relayChange.detect(clusters(history), e.ts, model.dismissed)
+  const temporary = dict()
+  for (const c of changes) temporary[c.name] = c.ts
+  const points = changes.length ? relayChange.filter(history, temporary, e.ts) : history
+  const { zones, accepted, rejected, pending, type5, historical, oldest } = learn(points, e.ts)
   const heard = ids(e.rx).sort()
   const allRelays = new Set(model.relayList)
   for (const z of zones) for (const k of ids(z.signals)) allRelays.add(k)
   const quiet = Array.from(allRelays).filter(k => !e.rx[k] && e.missing.indexOf(k) < 0)
   const tips = [], areas = []
   const out = { deviceId, lastTs: e.ts, lastType: e.type, source: 'none',
-    hasGps: e.lat != null, heard, rx: e.rx, missing: e.missing, quiet, tips, areas,
+    historical, oldest, recent: accepted - historical,
+    reportLabel: reportLabel(e), type5, hasGps: e.lat != null, heard, rx: e.rx, missing: e.missing, quiet, tips, areas,
     accepted, rejected, pending, zoneCount: zones.length, used: usable(e).length }
+  if (changes.length) tips.push('信号分布有变化，已暂时停用 ' + changes.map(c=>c.name).join('、') + ' 较早的信号。')
   if (!model.start) tips.push('共址测试数据仅供检查，移开中继后请设置部署起点。')
   if (e.ambiguous) tips.push('帧内容重复或接收值冲突，无法可靠拆分此次发送。')
   if (e.stars != null && e.stars < 4) tips.push('参与定位卫星不足 4 颗，本条不加入样本库。')
-  if (e.reused) tips.push('定时帧复用提前定位坐标，已排除重复样本。')
+  if (e.reused) {
+    tips.push('本帧复用了约 ' + Math.round((e.ts - e.fixReportTs) / SECOND) + ' 秒前的早报坐标，只用本次信号估计范围。')
+  } else if (e.type === '1' && e.lat != null) {
+    tips.push(e.waitBound != null
+      ? '根据先前搜星配置，取到坐标后可能等待约 0～' + e.waitBound + ' 秒。实际等待取决于时隙。'
+      : '定时帧可能使用预搜坐标，缺少实际取点时间，降低训练权重。')
+  }
   if (e.type !== '2' && e.lat == null) tips.push('本次未取得有效坐标，保留无线接收信息。')
   const gpsConflict = e.lat != null && zones.some(z => distance(z, e) < ZONE_M && conflict(e, z.signals))
   if (gpsConflict) tips.push('本次 GPS 与该地历史信号差异明显，需核实。')
-  if (e.lat != null && !e.ambiguous && !gpsConflict && !e.reused && (e.stars == null || e.stars >= 4)) {
+  const validFix = e.lat != null && !e.ambiguous && !gpsConflict && !e.reused && (e.stars == null || e.stars >= 4)
+  // 定时定位有可能已存放数分钟。未确认接近发送时间的，优先用最后这次无线观测。
+  if (validFix && (e.type === '5' || (e.waitBound != null && e.waitBound <= 15))) {
     out.source = 'gps'
     areas.push(area(e.lat, e.lng, 0))
-    tips.push(e.tag === 'A' ? '定时定位可能使用预搜坐标，标记表示报文坐标。' : '本次报文带有 GPS 坐标，直接标点。')
+    tips.push('显示本次报文的 GPS 坐标。')
     return out
   }
   const matches = match(e, zones)
   if (matches.length && matches.length <= 8) {
     out.source = 'fingerprint'
     const band = Math.min(3, matches[0].shared)
-    const test = calibrate(points)[band]
+    const test = calibrate(points, e.ts)[band]
     out.validation = test || null
     for (const m of matches) {
       const floor = m.shared === 1 ? 150 : (m.shared === 2 ? 90 : 55)
       const empirical = test && Math.min(3, m.shared) === band ? test.q90 : floor
       areas.push(area(m.lat, m.lng, Math.max(Math.ceil(floor / 2), m.extent + 15, empirical)))
     }
+    if (matches[0].ageDays >= 7) tips.push('首选区域最近的有效样本距本次上报 ' +
+      matches[0].ageDays + ' 天，保留历史参考，建议补采该区域。')
     if (band === 1) tips.push('仅一个可比中继，多个地点可能有相似信号，可信度较低。')
     if (areas.length > 1) tips.push('存在多个相似地点，橙色为首选，蓝色为其他候选。')
-    tips.push(test ? '历史留出回测 ' + test.count + ' 次匹配，首选中心误差第 90 百分位为 ' + test.q90 + ' 米。' :
+    tips.push(test ? '类型 5 留出回测 ' + test.count + ' 次匹配，首选中心误差加权第 90 百分位为 ' + test.q90 + ' 米。' :
       '尚无足够独立回测，半径仅供参考。')
   } else {
     tips.push(e.ambiguous ? '未用冲突帧定位。' : !out.used ? '无有效中继信号。' : zones.length < 2 ?
       '至少需要两个可区分的采样区域，每区需多次独立定位。' : matches.length > 8 ?
         '相似地点过多，暂时无法缩小范围。' : '本次信号未找到可靠匹配。')
-    const ref = model.lastGps[deviceId]
-    if (ref && ref.ts < e.ts) {
+    const lastFix = model.lastGps[deviceId]
+    const ref = lastFix && e.ts - lastFix.ts < relayChange.MAX_AGE ? lastFix : null
+    if (e.reused && !e.ambiguous && e.fixReportTs && e.stars >= 4) {
+      out.referenceTs = e.fixReportTs
+      areas.push(area(e.lat, e.lng, 0))
+      out.source = 'reference'
+      tips.push('灰点为提前定位时的坐标，气泡显示早报时间。')
+    } else if (validFix && e.type === '1') {
+      out.source = 'scheduled'
+      areas.push(area(e.lat, e.lng, 0))
+      tips.push('灰点为定时报文携带的坐标，气泡时间是上报时间。')
+    } else if (ref && ref.ts < e.ts) {
       out.referenceTs = ref.ts
       areas.push(area(ref.lat, ref.lng, 0))
       out.source = 'reference'
@@ -476,4 +726,4 @@ function infer(model, deviceId) {
   return out
 }
 
-module.exports = { train, infer, groupRows, annotate, learn, match, mergeSamples, calibrate }
+module.exports = { timeFactor, sampleWeight, train, infer, groupRows, annotate, learn, match, mergeSamples, calibrate }
