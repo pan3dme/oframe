@@ -495,25 +495,37 @@ function conflict(e, signals) {
   return deviations.length >= 2 && median(deviations) > 3.2
 }
 
-function learn(points, at) {
+function learn(points, at, onSite) {
   if (at == null) at = points.reduce((t, p) => Math.max(t, p.ts), 0)
   const zones = []
   let accepted = 0, rejected = 0, type5 = 0, historical = 0, oldest = null
   for (const group of clusters(points.filter(p => p.ts <= at && at - p.ts < relayChange.MAX_AGE).sort((a, b) => a.ts - b.ts))) {
-    if (group.length < 3) continue
+    if (group.length < 3) {
+      if (onSite) onSite(null, group)
+      continue
+    }
     const baseline = profile(group, at)
     const good = group.filter(p => !conflict(p, baseline))
     rejected += group.length - good.length
-    if (good.length < 3) continue
+    if (good.length < 3) {
+      if (onSite && good.length) onSite(null, good)
+      continue
+    }
     // 大量失配的 A 帧不能把独立的 5 帧所在区域整体删掉。
     if (good.length < group.length * 0.6 && good.filter(p => isPrompt(p) && p.stars >= 6).length < 3) continue
     const coords = balance(good.map(p => ({ ...evidence(p, at), lat: p.lat, lng: p.lng })))
-    if (new Set(coords.map(c => c.obs)).size < 3) continue
+    if (new Set(coords.map(c => c.obs)).size < 3) {
+      if (onSite) onSite(null, good)
+      continue
+    }
     const z = { lat: weighted(coords, 'lat'), lng: weighted(coords, 'lng'),
       signals: profile(good, at), n: good.length, support: coords.reduce((s, c) => s + c.w, 0) }
     for (const c of coords) c.d = distance(c, z)
     z.spread = weighted(coords, 'd', 0.9)
-    if (!ids(z.signals).some(k => z.signals[k].n >= 2)) continue
+    if (!ids(z.signals).some(k => z.signals[k].n >= 2)) {
+      if (onSite) onSite(null, good)
+      continue
+    }
     z.latest = 0
     for (const p of good) {
       if (p.ts < at - WEEK) historical++
@@ -521,6 +533,7 @@ function learn(points, at) {
       z.latest = Math.max(z.latest, p.ts)
     }
     z.ageDays = Math.floor((at - z.latest) / DAY)
+    if (onSite) onSite(z, good)
     zones.push(z)
     accepted += good.length
     type5 += good.filter(p => p.type === '5').length
@@ -640,6 +653,15 @@ function assessRelays(samples, at, dismissed) {
   const changes = relayChange.detect(groups, at, dismissed)
     .filter(c => !motion[c.name] || c.ts > motion[c.name])
   return { motion, changes }
+}
+
+// 地图使用全场最近一批记录，不受当前选中的定位器或其最后一次上报时间限制。
+function visitSites(model, now, onSite) {
+  const at = Math.max(now, model.samples.length ? model.samples[model.samples.length-1].ts : 0)
+  const temporary = Object.assign(dict(), model.cuts, model.motion)
+  for (const c of model.changes) temporary[c.name] = c.ts
+  const samples = relayChange.filter(model.samples, temporary, at)
+  return learn(samples, at, onSite)
 }
 
 function train(payload, days, options) {
@@ -799,4 +821,4 @@ function estimate(model, raw, evaluating) {
   return out
 }
 
-module.exports = { timeFactor, sampleWeight, train, infer, evaluate, groupRows, annotate, learn, match, mergeSamples, calibrate }
+module.exports = { timeFactor, sampleWeight, train, infer, evaluate, visitSites, groupRows, annotate, learn, match, mergeSamples, calibrate }

@@ -294,3 +294,28 @@ page {
 .cloud-box .cloud-links { gap: 12rpx; justify-content: space-between; flex-wrap: wrap; }
 .cloud-box .action { padding: 16rpx 2rpx; font-size: 23rpx; }
 .cloud-state, .cloud-warn { overflow-wrap: anywhere; word-break: break-all; }
+.backup-badge { min-width: 0; }
+.fp-badge-text, .fp-count, .fp-relay-name {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.fp-entry, .fp-return {
+  flex-shrink: 0;
+  padding: 12rpx 18rpx;
+  border-radius: 10rpx;
+  background: #eaf7f1;
+  font-size: 23rpx;
+  color: #08784e;
+  font-weight: 600;
+}
+.fp-entry:active, .fp-return:active { background: #d4f1e2; }
+.fp-panel { padding: 20rpx 28rpx calc(20rpx + env(safe-area-inset-bottom)); }
+.fp-head, .fp-legend, .fp-key { display: flex; align-items: center; }
+.fp-head { gap: 20rpx; }
+.fp-title { color: #163c30; padding: 12rpx 0; font-size: 29rpx; font-weight: 700; white-space: nowrap; }
+.fp-caret { color: #08784e; }
+.fp-count, .fp-relay { min-width: 0; flex: 1; font-size: 23rpx; color: #687871; }
+.fp-relay-name { color: #08784e; font-weight: 600; padding: 12rpx 0; }
+.fp-legend { gap: 10rpx 22rpx; flex-wrap: wrap; padding: 15rpx 0 10rpx; }
+.fp-key { font-size: 22rpx; color: #324b42; gap: 9rpx; }
+.fp-swatch { width: 17rpx; height: 17rpx; border-radius: 50%; }
+.fp-note { color: #65766d; font-size: 22rpx; line-height: 1.5; }

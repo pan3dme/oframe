@@ -7,8 +7,26 @@
     bindmarkertap="onMarkerTap" bindcallouttap="onCalloutTap"
     bindregionchange="onRegionChange" />
 
-  <!-- 底部悬浮面板（默认收起，点击抓手/摘要展开） -->
-  <view class="panel {{panelExpanded ? 'panel-expanded' : ''}}">
+  <!-- 指纹图与设备范围共用底部位置，避免两套图例重叠 -->
+  <view wx:if="{{layerOpen}}" class="panel fp-panel">
+    <view class="fp-head">
+      <picker range="{{layerModes}}" value="{{layerIndex}}" bindchange="onLayerMode">
+        <view class="fp-title">{{layerModes[layerIndex]}} <text class="fp-caret">▾</text></view>
+      </picker>
+      <picker wx:if="{{layerIndex === 3}}" class="fp-relay" range="{{layerRelays}}" value="{{layerRelay}}" bindchange="onLayerRelay">
+        <view class="fp-relay-name">{{layerRelays[layerRelay]}} ▾</view>
+      </picker>
+      <text wx:else class="fp-count">{{layerCount}}</text>
+      <view class="fp-return" bindtap="onCloseLayer">返回设备</view>
+    </view>
+    <view class="fp-legend">
+      <view class="fp-key" wx:for="{{layerLegend}}" wx:key="label">
+        <view class="fp-swatch" style="background-color:{{item.color}}"></view>{{item.label}}
+      </view>
+    </view>
+    <view class="fp-note">{{layerNote}}</view>
+  </view>
+  <view wx:else class="panel {{panelExpanded ? 'panel-expanded' : ''}}">
     <view class="panel-handle" bindtap="onTogglePanel">
       <view class="handle-bar"></view>
     </view>
@@ -17,8 +35,9 @@
     <view class="panel-row">
       <view class="backup-badge {{cloudWarn ? 'backup-warn' : ''}}" bindtap="onTogglePanel">
         <text class="backup-led"></text>
-        <text>{{cloudBusy ? (cloudOp || '正在检查云端') : ('云端 · ' + cloudBadge)}}</text>
+        <text class="fp-badge-text">{{cloudBusy ? (cloudOp || '正在检查云端') : ('云端 · ' + cloudBadge)}}</text>
       </view>
+      <view wx:if="{{!loading && (deviceOptions.length || deployment)}}" class="fp-entry" bindtap="onOpenLayer">{{layerBusy ? '读取中' : '指纹图'}}</view>
       <picker mode="selector" range="{{deviceLabels}}" value="{{selectedIndex}}" bindchange="onDeviceChange" wx:if="{{deviceOptions.length}}">
         <view class="picker-btn">切换设备 ▾</view>
       </picker>

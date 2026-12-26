@@ -9,6 +9,7 @@ const cloud = require('../../utils/range-cloud.js')
 const farm = require('../../utils/farm-scope.js')
 const preview = require('../../utils/range-preview.js')
 const rangeBle = require('../../utils/range-ble.js')
+const layer = require('../../utils/range-layer.js')
 const DAY_OPTIONS = [1, 2, 7]
 
 Page({
@@ -30,6 +31,8 @@ Page({
     scale: 14,
     circles: [],           // 主范围圆圈
     markers: [],           // 当前设备的候选点
+    layerOpen: false, layerBusy: false, layerModes: layer.modes, layerIndex: 0,
+    layerRelays: [], layerRelay: 0, layerLegend: [], layerNote: '', layerCount: '',
     // 结果说明
     result: null,          // 仅保存展示字段
     deployment: '', editing: false, editDate: '', editTime: '', today: '', error: '',
@@ -45,6 +48,14 @@ Page({
   // 点击设备 marker：气泡未显示时恢复显示（已显示则不做任何事）
   onMarkerTap(e) {
     const markerId = e && e.detail ? e.detail.markerId : -1
+    if (this.data.layerOpen) {
+      const site = this._layer && this._layer.sites[Number(markerId)-1000]
+      if (!site || !this._activeFarm()) return
+      const relay = this.data.layerIndex === 3 ? this._layer.relays[this.data.layerRelay] : ''
+      wx.showModal({ title:'采样区域', content:layer.details(site, relay, this._fmtWallFull),
+        showCancel:false, confirmText:'关闭' })
+      return
+    }
     if (markerId !== 1) return
     // 部分平台点击气泡会连带触发 markertap，隐藏后短暂忽略，避免"刚隐藏又显示"
     if (Date.now() - (this._lastCalloutHideTs || 0) < 350) return
@@ -86,6 +97,7 @@ Page({
   },
 
   _enterFarm() {
+    this._resetLayer()
     const ctx = farm.context()
     if (this._farm !== undefined || !ctx || this._openingOwner !== ctx.key) this._paramDeviceId = ''
     this._farm = ctx ? ctx.key : ''
@@ -125,6 +137,12 @@ Page({
   onShow() {
     if (!this._iconsReady) return
     if (this._farm !== store.owner()) { this._enterFarm(); return }
+    if (this._activeFarm() && (this._start !== store.startTime() || this._layerRevision !== store.revision())) {
+      this._start = store.startTime()
+      this._updateDeployment()
+      this._loadCache()
+      return
+    }
     if (this._reloadOnShow || (!this.data.loading && this._ble && this._ble.token !== this._readBle().token)) {
       this._reloadOnShow = false
       this._loadCache()
@@ -460,10 +478,12 @@ Page({
 
   _loadCache(skipSync) {
     if (!this._activeFarm()) return
+    this._resetLayer()
     const account = store.owner()
     this._perf = { begin: this._opened || Date.now(), mode: '重新分析', train: 0, read: 0 }
     this._opened = 0
     this._preview = null
+    this._layerRevision = store.revision()
     this._ble = this._readBle()
     const seq = this._seq = (this._seq || 0) + 1
     this._model = null
@@ -540,6 +560,7 @@ Page({
 
   _onModelReady(model, payload, warning, skipSync) {
     this._model = model
+    this._layerRevision = store.revision()
     this._loadRelays(model)
     const st = model.stats
     const options = Object.keys(model.lastEvent).sort().map(id => ({
@@ -635,7 +656,7 @@ Page({
       centerLat: main ? main.gcjLat - visualOffset : this.data.centerLat,
       centerLng: main ? main.gcjLng : this.data.centerLng
     }, () => {
-      if (!main || this._unloaded || model !== this._model || id !== this.data.selectedId) return
+      if (!main || this._unloaded || model !== this._model || id !== this.data.selectedId || this.data.layerOpen) return
       if (markers.length > 1 || main.radius > 1000) {
         const points = []
         for (const a of r.areas) {
@@ -644,6 +665,145 @@ Page({
         }
         wx.createMapContext('rangeMap', this).includePoints({ points, padding: [95, 32, 175, 32] })
       } else this._refreshOverlays(this.data.centerLat, this.data.centerLng, scale + 1)
+    })
+  },
+
+  _resetLayer() {
+    this._layer = this._layerView = this._savedMap = null
+    this._stopChecks()
+    if (this.data.layerOpen || this.data.layerBusy || this.data.layerRelays.length) {
+      this.setData({ layerOpen:false, layerBusy:false, layerRelays:[], layerNote:'', layerCount:'' })
+    }
+  },
+
+  _stopChecks() {
+    if (this._layerTimer) clearTimeout(this._layerTimer)
+    this._layerTimer = null
+  },
+
+  // 日常看设备仍走小摘要。只有打开指纹图时才按需读取完整的本场样本。
+  onOpenLayer() {
+    if (!this._activeFarm() || this.data.loading || this.data.layerBusy || this.data.layerOpen) return
+    const seq = this._seq
+    const current = () => this._activeFarm() && seq === this._seq && this.data.layerBusy
+    this.setData({layerBusy:true})
+    const fail = message => {
+      if (!current()) return
+      this.setData({layerBusy:false})
+      wx.showToast({title:message,icon:'none'})
+    }
+    const show = model => {
+      if (!current()) return
+      try {
+        if (!this._layer) this._layer = layer.build(model,this._now())
+        if (!this._layer.sites.length) return fail('暂无可用的指纹采样')
+        this._savedMap = { markers:this.data.markers, circles:this.data.circles,
+          centerLat:this.data.centerLat, centerLng:this.data.centerLng, scale:this.data.scale }
+        this._layerView = null
+        this.setData({layerBusy:false, layerOpen:true, layerIndex:0, layerRelay:0, panelExpanded:false,
+          editing:false, moving:false, layerRelays:this._layer.relays, circles:[], markers:[]},
+          () => this._drawLayer(true))
+      } catch (_) { fail('指纹读取失败，请重新打开地图') }
+    }
+    if (this._layer || (this._model && this._model.samples)) return show(this._model)
+    const days = this._model && this._model.days
+    const restore = (err, payload) => {
+      if (!current()) return
+      try {
+        const start = this._start
+        const previous = store.read(start)
+        const rows = !err && payload && payload.owner === this._farm ? payload.rows : []
+        const combined = rows.concat(this._ble.rows)
+        if (!combined.length && !previous.length) return fail('请先同步蓝牙或下载上报记录')
+        show(positionConverge.train({rows:combined}, days || 0, {
+          start, previous, cuts:store.cutoffs(start), dismissed:store.dismissed(start),
+          relaySet:this._relaySet, until:this._now()+120000
+        }))
+      } catch (_) { fail('读取本场指纹失败') }
+    }
+    if (days) analysisCache.loadCache(days, restore)
+    else restore(null,null)
+  },
+
+  onCloseLayer() {
+    if (!this._savedMap || !this._activeFarm()) return
+    this._stopChecks()
+    const saved = this._savedMap
+    this._savedMap = this._layerView = null
+    this.setData({ ...saved, layerOpen:false, layerNote:'', layerCount:'' }, () => {
+      if (!this._activeFarm() || this.data.layerOpen) return
+      // 多候选时按原来的所有范围重新取景，单点时恢复设备中心。
+      if (saved.markers.length > 1 || saved.circles.some(c=>c.radius > 1000)) this._applySelection()
+      else this._refreshOverlays(saved.centerLat, saved.centerLng, saved.scale+1)
+    })
+  },
+
+  onLayerMode(e) {
+    const index = Number(e.detail.value)
+    if (!this.data.layerOpen || !layer.modes[index] || !this._activeFarm()) return
+    this._stopChecks()
+    this.setData({layerIndex:index}, () => {
+      this._drawLayer(true)
+      if (index === 1 || index === 2) this._runChecks()
+    })
+  },
+
+  onLayerRelay(e) {
+    const index = Number(e.detail.value)
+    if (!this.data.layerOpen || !this.data.layerRelays[index] || !this._activeFarm()) return
+    this.setData({layerRelay:index}, () => this._drawLayer(true))
+  },
+
+  _runChecks() {
+    const view = this._layer
+    if (!view || !this.data.layerOpen || !this._activeFarm()) return
+    const total = layer.targets(view).length
+    if (view.done >= total) return
+    const batch = () => {
+      if (view !== this._layer || !this.data.layerOpen || !this._activeFarm() ||
+          ![1,2].includes(this.data.layerIndex)) return
+      const began = Date.now()
+      try {
+        do { layer.checkNext(view) } while (view.done < total && Date.now()-began < 24)
+      } catch (_) {
+        this.setData({layerNote:'本次回测未完成，请重新打开地图'})
+        return
+      }
+      if (view.done === total || !view.painted || Date.now()-view.painted >= 450) {
+        view.painted = Date.now()
+        this._drawLayer(false)
+      }
+      if (view.done < total) this._layerTimer = setTimeout(batch, 20)
+    }
+    this._layerTimer = setTimeout(batch, 30)
+  },
+
+  _drawLayer(fit) {
+    const view = this._layer
+    if (!this.data.layerOpen || !view || !this._activeFarm()) return
+    if (fit) this._layerView = null
+    const index = this.data.layerIndex
+    const result = layer.render(view,index,view.relays[this.data.layerRelay],this._layerView)
+    const data = { markers:result.markers, layerLegend:layer.legends[index],
+      layerCount:(this._start ? '全场' : '共址测试') + ' · ' + result.total + ' 区' }
+    const hint = result.visible > result.markers.length ? '放大查看更多' : '点色斑看详情'
+    data.layerNote = index === 3 ? '实测 RSSI 中位数（dBm） · ' + hint : '按采样条数着色 · ' + hint
+    if (index === 1 || index === 2) {
+      const total = layer.targets(view).length
+      data.layerNote = view.done < total ? '正在回测 ' + view.done + '/' + total + ' · 暂为部分结果' :
+        (index === 1 ? '任一圈命中率' : '首选点90分位偏差') + ' · 灰色为未成区或不足 ' + layer.CHECK_MIN +
+        (index === 1 ? ' 次核对' : ' 次匹配')
+    }
+    if (fit && result.box) {
+      const sw = result.box.southwest, ne = result.box.northeast
+      data.centerLat = (sw.latitude + ne.latitude)/2
+      data.centerLng = (sw.longitude + ne.longitude)/2
+      data.scale = 16
+    }
+    this.setData(data, () => {
+      if (!fit || !result.box || !this.data.layerOpen || this._layer !== view || !this._activeFarm()) return
+      const ctx = wx.createMapContext('rangeMap',this)
+      ctx.includePoints({points:[result.box.southwest,result.box.northeast],padding:[50,32,185,32]})
     })
   },
 
@@ -804,8 +964,19 @@ Page({
 
   // 手势缩放/拖动 → 以新的地图中心刷新高清瓦片
   onRegionChange(e) {
-    if (!this.data.hdTiles || this._unloaded) return
+    if (this._unloaded) return
     if (e.type !== 'end') return
+    if (this.data.layerOpen && this._layer && e.causedBy !== 'update') {
+      const view = this._layer
+      wx.createMapContext('rangeMap',this).getRegion({success:region => {
+        if (!this.data.layerOpen || this._layer !== view || !this._activeFarm()) return
+        if (!region.southwest || !region.northeast) return
+        if (this._layerView && JSON.stringify(this._layerView) === JSON.stringify(region)) return
+        this._layerView = region
+        this._drawLayer(false)
+      }})
+    }
+    if (!this.data.hdTiles) return
     if (e.causedBy === 'update') return
     if (this._refreshingTiles) return
     const mapCtx = wx.createMapContext('rangeMap')
@@ -825,6 +996,8 @@ Page({
 
   onUnload() {
     this._unloaded = true
+    this._stopChecks()
+    this._layer = this._savedMap = null
     this._clearAllOverlays()
     if (this._refreshTimeout) clearTimeout(this._refreshTimeout)
   }
