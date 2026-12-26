@@ -5,6 +5,7 @@
 // 拉取方式：action=getDeviceLogbyId，每页 100 条翻页，直到凑够目标电量点数或没有更多数据
 
 const dataCache = require('../../config/data-cache.js')
+const bleManager = require('../../utils/ble-manager.js')
 
 const LIMIT_OPTIONS = [10, 30, 50, 200, 400, 800] // 可选展示点数
 const CONFIRM_LIMIT = 800                // 该档位需要二次确认（无需密码）
@@ -68,6 +69,7 @@ Page({
     loading: false,
     errorMsg: '',
     scannedRaw: 0,           // 扫描到的原始记录条数
+    dataSource: '',          // 数据来源提示：'蓝牙缓存' / '网络+蓝牙' / ''
 
     // ---- 图表数据 ----
     points: [],              // [{ t, pct, timeStr }] 时间升序
@@ -183,24 +185,69 @@ Page({
       wx.showToast({ title: '请选择设备', icon: 'none' })
       return
     }
+    const need = this.data.selectedLimit
+    // 先读蓝牙缓存（[LORA RX] 已接收、尚未上传服务器的电量点），离网/弱网时兜底
+    const blePts = this._extractBlePoints(deviceId)
+    this._blePoints = blePts
     this.setData({
-      loading: true,
+      loading: false,
       errorMsg: '',
       points: [],
       summary: null,
       hoverText: '',
       hoverIndex: -1,
-      scannedRaw: 0
+      scannedRaw: 0,
+      dataSource: ''
     })
-    wx.showLoading({ title: '加载中...' })
-    this._fetchPages(deviceId, this.data.selectedLimit, 0, [], 0)
+    // 首屏先用蓝牙缓存秒显，再静默拉网络刷新合并（无需 loading 遮罩，避免闪烁）
+    if (blePts.length) {
+      this._finish(blePts, blePts.length, need, '蓝牙缓存')
+    } else {
+      wx.showLoading({ title: '加载中...' })
+    }
+    this._fetchPages(deviceId, need, 0, [], 0)
+  },
+
+  // 从 bleManager 的 [LORA RX] 持久化缓存中提取本设备电量点，时间口径与网络点一致
+  // 行格式："[LORA RX] 2|v3-5|1797033601|99|1 dev=v3-5 t=1797033601 rssi=-78 snr=8"
+  // 电量在 parts[3]（对时2 / 定位1 / 跟踪5），时间用墙面时间串 → Date.UTC 口径，与 _extractPoints 对齐
+  _extractBlePoints(deviceId) {
+    const out = []
+    let list = []
+    try { list = bleManager.getLoraRxList() || [] } catch (e) { list = [] }
+    list.forEach((item) => {
+      const text = (item && item.text !== undefined)
+        ? item.text
+        : (typeof item === 'string' ? item : '')
+      const prefix = bleManager.loraBizPrefix(text)
+      if (!prefix) return
+      let body = String(text).substring(text.indexOf(prefix) + prefix.length).trim()
+      body = body.replace(/\s+\w+=[^\s]+/g, '').trim()
+      const parts = body.split('|')
+      const type = (parts[0] || '').trim()
+      if (type !== '1' && type !== '2' && type !== '5') return
+      // 实际设备ID在 parts[1]（中继转发时设备名以下发为准）
+      const innerDevice = (parts[1] || '').trim()
+      if (deviceId && innerDevice && innerDevice !== deviceId) return
+      const b = parts.length >= 4 ? parseBatteryValue(parts[3]) : null
+      if (b === null || b < MIN_VALID) return
+      // 与网络点统一用「墙面时间作 UTC」口径：蓝牙行 rawTime 已是墙面时间串
+      const rawTime = (typeof bleManager.getLoraRxEffectiveRawTime === 'function')
+        ? bleManager.getLoraRxEffectiveRawTime(item) : ''
+      const t = this._parseWallTime(rawTime)
+      if (!t) return
+      out.push({ t: t, pct: Math.round(b * 1000) / 10, delta: 0, fromBle: true })
+    })
+    return out
   },
 
   // 翻页拉取，直到凑够 need 个电量点 / 无更多数据 / 达到页数上限
   _fetchPages(deviceId, need, page, acc, rawCount) {
     const that = this
+    that._netAcc = acc
+    that._netRaw = rawCount
     if (page >= MAX_PAGES) {
-      that._finish(acc, rawCount, need)
+      that._finishWithBle(acc, rawCount, need, false)
       return
     }
     // 每次请求条数跟着目标点数走：选 10 就只拉 10 条原始记录，减少服务器压力；
@@ -230,7 +277,7 @@ Page({
 
         const noMore = raw.length < limit
         if (noMore || merged.length >= need || page + 1 >= MAX_PAGES) {
-          that._finish(merged, totalRaw, need)
+          that._finishWithBle(merged, totalRaw, need, false)
         } else {
           that._fetchPages(deviceId, need, page + 1, merged, totalRaw)
         }
@@ -238,9 +285,26 @@ Page({
       fail: (err) => {
         console.error('[电量走势] 请求失败:', err)
         wx.hideLoading()
-        that.setData({ loading: false, errorMsg: '网络请求失败，请点击刷新重试' })
+        const blePts = that._blePoints || []
+        const accPts = that._netAcc || []
+        if (blePts.length || accPts.length) {
+          // 离网/请求失败：用已拉到的网络点 + 蓝牙缓存兜底渲染
+          that._finishWithBle(accPts, that._netRaw || 0, need, true)
+          wx.showToast({ title: '离线：已显示蓝牙缓存数据', icon: 'none', duration: 2000 })
+        } else {
+          that.setData({ loading: false, errorMsg: '网络请求失败，且无蓝牙缓存数据' })
+        }
       }
     })
+  },
+
+  // 合并网络点与蓝牙缓存点（按时间去重，网络优先）后统一收尾
+  _finishWithBle(netPoints, netRaw, need, offline) {
+    const blePts = this._blePoints || []
+    const source = blePts.length
+      ? (offline ? '蓝牙缓存 · 离线' : (netPoints.length ? '网络 + 蓝牙' : '蓝牙缓存'))
+      : '网络'
+    this._finish(netPoints.concat(blePts), netRaw + blePts.length, need, source)
   },
 
   // 从原始记录中提取电量点（对时2 / 定位1 / 跟踪5，电量都在 parts[3]）
@@ -293,7 +357,7 @@ Page({
   },
 
   // 收尾：去重 → 升序 → 取最新 need 条 → 汇总 → 绘图
-  _finish(allPoints, rawCount, need) {
+  _finish(allPoints, rawCount, need, source) {
     wx.hideLoading()
     const seen = {}
     let pts = []
@@ -333,6 +397,7 @@ Page({
         points: [],
         summary: null,
         scannedRaw: rawCount,
+        dataSource: '',
         errorMsg: '未找到该设备的电量记录（已扫描 ' + rawCount + ' 条）'
       })
       return
@@ -381,7 +446,8 @@ Page({
       errorMsg: '',
       points: pts,
       summary: summary,
-      scannedRaw: rawCount
+      scannedRaw: rawCount,
+      dataSource: source || ''
     }, () => {
       // 等布局完成后再取 canvas 尺寸
       setTimeout(() => {

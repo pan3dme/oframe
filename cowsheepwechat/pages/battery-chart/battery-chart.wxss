@@ -129,6 +129,10 @@ page {
   color: #999;
 }
 
+.source-tag {
+  color: #07c160;
+}
+
 .chart-hover {
   margin: 0 8rpx 8rpx;
   padding: 8rpx 16rpx;

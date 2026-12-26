@@ -1,5 +1,6 @@
 // road/record/record.js - 路径录制页
 const { gcj02ToWgs84, calcDistance, encodeRoadPoints } = require('../../../utils/coord-transform.js')
+const hdMap = require('../../../utils/hd-map.js')
 const app = getApp()
 
 Page({
@@ -17,6 +18,7 @@ Page({
 
   // ========== 生命周期 ==========
   onLoad() {
+    hdMap.install(this, 'recordMap')
     this._recordedWgs = []        // WGS-84 坐标（用于返回）
     this._recordedGcj = []        // GCJ-02 坐标（用于地图显示）
     this._lastRecordLng = null
@@ -52,6 +54,7 @@ Page({
     if (e.type === 'end' && e.detail && e.detail.scale) {
       this.setData({ scale: e.detail.scale })
     }
+    if (e.type === 'end') this._hdRefreshRegion()
   },
 
   // ========== 开始记录 ==========

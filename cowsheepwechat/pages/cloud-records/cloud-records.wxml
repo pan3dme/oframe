@@ -9,7 +9,7 @@
       <text class="recv-filter-btn {{filterType === 'gps' ? 'recv-filter-on' : ''}}" bindtap="onFilterTap" data-type="gps">📍 GPS</text>
       <text class="recv-filter-btn {{filterType === 'sync' ? 'recv-filter-on' : ''}}" bindtap="onFilterTap" data-type="sync">🕐 对时</text>
     </view>
-    <text class="recv-count">{{filteredRecords.length}} 条</text>
+    <text class="recv-count">{{filteredRecords.length}} 条<text wx:if="{{dataSource}}" class="source-tag"> · {{dataSource}}</text></text>
   </view>
 
   <!-- 错误状态 -->
@@ -36,6 +36,7 @@
       <view class="record-item {{item.msgType === '1' || item.msgType === '5' ? 'record-item-tap' : ''}}" wx:for="{{filteredRecords}}" wx:key="_key" style="background-color:{{item.bgColor}}" bindtap="onRecordTap" data-index="{{index}}">
         <view class="rec-row rec-row-time">
           <text class="rec-val rec-val-time">{{item.date}} {{item.time_part}}</text>
+          <view class="rec-ble-badge" wx:if="{{item.fromBle}}" aria-label="蓝牙来源"></view>
           <text class="rec-val rec-val-update" style="color:{{item.deviceColor}}" wx:if="{{item.upDateDevice && item.upDateDevice !== '-'}}">| {{item.upDateDevice}}<text wx:if="{{item.upDateDeviceAlias}}" class="rec-val-alias">({{item.upDateDeviceAlias}})</text></text>
         </view>
         <view class="rec-row rec-row-content">

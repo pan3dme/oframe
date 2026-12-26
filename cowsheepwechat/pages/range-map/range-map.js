@@ -10,12 +10,13 @@ const farm = require('../../utils/farm-scope.js')
 const preview = require('../../utils/range-preview.js')
 const rangeBle = require('../../utils/range-ble.js')
 const layer = require('../../utils/range-layer.js')
+const hdMap = require('../../utils/hd-map.js')
 const DAY_OPTIONS = [1, 2, 7]
 
 Page({
   data: {
     farmLabel: '', moveNames: [], moveIndex: 0, moving: false, suspect: '', lastCut: '',
-    timing: '', cloudBadge: '待检查', cloudCount: 0, cloudNext: '', verifyText: '', cloudOp: '', hdTiles: false,
+    timing: '', cloudBadge: '待检查', cloudCount: 0, cloudNext: '', verifyText: '', cloudOp: '',
     loading: false,
     cloudText: '登录后可同步指纹', cloudLast: '', cloudBusy: false, cloudWarn: false, conflict: false,
     noCache: false,
@@ -84,6 +85,7 @@ Page({
   },
 
   onLoad(options) {
+    hdMap.install(this, 'rangeMap')
     this._opened = Date.now()
     this._paramDeviceId = options && options.deviceId ? decodeURIComponent(options.deviceId) : ''
     const days = Number(options && options.days)
@@ -110,7 +112,7 @@ Page({
     this._relaySet = Object.create(null)
     if (this._tileCache) this._clearAllOverlays()
     this._lastOverlayKey = ''
-    this.setData({ cloudBadge: ctx ? '待检查' : '未登录', cloudOp: '', hdTiles: false, cloudNext: '',
+    this.setData({ cloudBadge: ctx ? '待检查' : '未登录', cloudOp: '', cloudNext: '',
       cloudCount: 0, verifyText: '', timing: '', farmLabel: ctx ? ctx.username : '', selectedId: '', selectedIndex: 0,
       deviceOptions: [], deviceLabels: [], markers: [], circles: [], result: null,
       centerLat: 26.529950, centerLng: 109.390224, scale: 14,
@@ -429,18 +431,6 @@ Page({
         this._loadCache()
       }
     })
-  },
-
-  onToggleHD() {
-    const enabled = !this.data.hdTiles
-    this.setData({ hdTiles: enabled })
-    if (enabled) this.onRegionChange({ type: 'end' })
-    else {
-      this._tileSeq = (this._tileSeq || 0) + 1
-      this._refreshingTiles = false
-      this._lastOverlayKey = ''
-      this._clearAllOverlays()
-    }
   },
 
   onDeviceChange(e) {
@@ -814,154 +804,6 @@ Page({
       ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds())
   },
 
-  // ==================== 高德卫星瓦片叠加（参考 location-map.js / map.js） ====================
-  // 以地图中心为基准加载高德高清卫星瓦片；放大超过 16 级时用 16 级瓦片放大替代
-  _latLngToTile(lat, lng, zoom) {
-    const n = Math.pow(2, zoom)
-    const x = Math.floor((lng + 180) / 360 * n)
-    const latRad = lat * Math.PI / 180
-    const y = Math.floor((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * n)
-    return { x, y }
-  },
-
-  _tileToBounds(tx, ty, zoom) {
-    const n = Math.pow(2, zoom)
-    return {
-      southwest: { longitude: tx / n * 360 - 180, latitude: Math.atan(Math.sinh(Math.PI * (1 - 2 * (ty + 1) / n))) * 180 / Math.PI },
-      northeast: { longitude: (tx + 1) / n * 360 - 180, latitude: Math.atan(Math.sinh(Math.PI * (1 - 2 * ty / n))) * 180 / Math.PI }
-    }
-  },
-
-  _buildAmapUrl(x, y, z) {
-    const s = ((x + y) % 4) + 1
-    return 'https://webst0' + s + '.is.autonavi.com/appmaptile?style=6&x=' + x + '&y=' + y + '&z=' + z
-  },
-
-  _tileOverlayId(EZ, x, y) {
-    return 9000 + ((EZ * 1000000 + x * 10000 + y) % 98000)
-  },
-
-  _tileKey(EZ, x, y) {
-    return EZ + '_' + x + '_' + y
-  },
-
-  // 加载以 (lat,lng) 为中心的一圈高德卫星瓦片，增量更新（已显示的不动）
-  _loadOverlayTile(lat, lng, zoom) {
-    const EZ = Math.max(8, Math.min(16, Math.floor(zoom)))
-    const center = this._latLngToTile(lat, lng, EZ)
-    const range = EZ <= 9 ? 1 : (EZ <= 12 ? 2 : 3)
-    const newTiles = []
-    const newKeySet = {}
-    for (let dx = -range; dx <= range; dx++) {
-      for (let dy = -range; dy <= range; dy++) {
-        const tx = center.x + dx
-        const ty = center.y + dy
-        const key = this._tileKey(EZ, tx, ty)
-        newTiles.push({ x: tx, y: ty, key: key })
-        newKeySet[key] = true
-      }
-    }
-
-    const tileSeq = this._tileSeq = (this._tileSeq || 0) + 1
-    this._refreshingTiles = true
-    if (this._refreshTimeout) clearTimeout(this._refreshTimeout)
-    this._refreshTimeout = setTimeout(() => { this._refreshingTiles = false }, 30000)
-
-    const that = this
-    const mapCtx = wx.createMapContext('rangeMap')
-    if (!this._tileCache) this._tileCache = {}
-
-    // 1. 删除不在新范围内的旧瓦片
-    for (const oldKey in this._tileCache) {
-      if (!newKeySet[oldKey]) {
-        mapCtx.removeGroundOverlay({ id: this._tileCache[oldKey].id })
-        delete this._tileCache[oldKey]
-      }
-    }
-
-    // 2. 过滤已缓存的瓦片
-    const toDownload = newTiles.filter(t => !that._tileCache[t.key])
-    if (toDownload.length === 0) {
-      that._refreshingTiles = false
-      return
-    }
-
-    let loaded = 0
-    let failed = 0
-    let firstErr = ''
-    const total = toDownload.length
-    console.log('[overlay] 加载高德瓦片 EZ=' + EZ + ' 需下载 ' + total + ' 片，中心 ' +
-      lat.toFixed(5) + ',' + lng.toFixed(5))
-    toDownload.forEach(function(t) {
-      const bounds = that._tileToBounds(t.x, t.y, EZ)
-      const url = that._buildAmapUrl(t.x, t.y, EZ)
-      const overlayId = that._tileOverlayId(EZ, t.x, t.y)
-      wx.downloadFile({
-        url: url,
-        success: function(res) {
-          if (that._unloaded || tileSeq !== that._tileSeq || !that.data.hdTiles) return
-          if (res.statusCode !== 200) {
-            failed++
-            if (!firstErr) firstErr = 'HTTP ' + res.statusCode + ' ' + url
-            checkTileDone(); return
-          }
-          mapCtx.addGroundOverlay({
-            id: overlayId,
-            src: res.tempFilePath,
-            bounds: bounds,
-            opacity: 1,
-            zIndex: 1000 + (t.x + t.y) % 100,
-            success: function() { that._tileCache[t.key] = { id: overlayId, bounds: bounds } },
-            fail: function(err) {
-              failed++
-              if (!firstErr) firstErr = 'addGroundOverlay: ' + JSON.stringify(err)
-            }
-          })
-          checkTileDone()
-        },
-        fail: function(err) {
-          failed++
-          if (!firstErr) firstErr = 'downloadFile: ' + (err && err.errMsg)
-          checkTileDone()
-        }
-      })
-    })
-
-    function checkTileDone() {
-      if (that._unloaded || tileSeq !== that._tileSeq) return
-      loaded++
-      if (loaded < total) return
-      that._refreshingTiles = false
-      if (that._refreshTimeout) { clearTimeout(that._refreshTimeout); that._refreshTimeout = null }
-      if (failed > 0) {
-        console.warn('[overlay] 瓦片加载完成：成功 ' + (total - failed) + '/' + total +
-          '，失败 ' + failed + '。首错：' + firstErr)
-        if (failed >= total) {
-          wx.showToast({ title: '瓦片下载失败：请检查 downloadFile 合法域名', icon: 'none', duration: 3000 })
-        }
-      } else {
-        console.log('[overlay] 瓦片全部加载成功：' + total + ' 片')
-      }
-    }
-  },
-
-  _refreshOverlays(lat, lng, zoom) {
-    if (!this.data.hdTiles || this._unloaded) return
-    const key = lat.toFixed(4) + ',' + lng.toFixed(4) + ',' + zoom
-    if (this._lastOverlayKey === key) return
-    this._lastOverlayKey = key
-    // 放大超过 16 级时 EZ 钳在 16，用 16 级瓦片放大替代（高德卫星最高 16 级）
-    this._loadOverlayTile(lat, lng, zoom)
-  },
-
-  _clearAllOverlays() {
-    const mapCtx = wx.createMapContext('rangeMap')
-    if (this._tileCache) {
-      for (const key in this._tileCache) mapCtx.removeGroundOverlay({ id: this._tileCache[key].id })
-      this._tileCache = {}
-    }
-  },
-
   // 手势缩放/拖动 → 以新的地图中心刷新高清瓦片
   onRegionChange(e) {
     if (this._unloaded) return
@@ -976,7 +818,7 @@ Page({
         this._drawLayer(false)
       }})
     }
-    if (!this.data.hdTiles) return
+    if (!hdMap.enabled()) return
     if (e.causedBy === 'update') return
     if (this._refreshingTiles) return
     const mapCtx = wx.createMapContext('rangeMap')

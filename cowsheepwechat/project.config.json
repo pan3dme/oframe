@@ -27,7 +27,14 @@
   "compileType": "miniprogram",
   "simulatorPluginLibVersion": {},
   "packOptions": {
-    "ignore": [],
+    "ignore": [
+      { "type": "folder", "value": "scripts" },
+      { "type": "file", "value": "test-battery-swap.js" },
+      { "type": "file", "value": "test-report-interval.js" },
+      { "type": "suffix", "value": ".test.js" },
+      { "type": "file", "value": "jest.config.js" },
+      { "type": "file", "value": ".eslintrc.js" }
+    ],
     "include": []
   },
   "appid": "wx79b4850cc231b951",

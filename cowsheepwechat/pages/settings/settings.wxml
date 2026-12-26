@@ -30,6 +30,24 @@
       <switch checked="{{showConverted}}" bindchange="onShowConvertedChange" color="#07c160" />
     </view>
 
+    <view class="setting-row">
+      <view class="setting-left">
+        <text class="setting-icon">🛰️</text>
+        <text class="setting-label">高清地图</text>
+      </view>
+      <switch checked="{{hdMap}}" bindchange="onHdMapChange" color="#07c160" />
+    </view>
+
+    <view class="setting-row" bindtap="onFarmTileCacheTap">
+      <view class="setting-left">
+        <text class="setting-icon">🗂️</text>
+        <text class="setting-label">农场瓦片缓存</text>
+      </view>
+      <view class="setting-right">
+        <text class="setting-value link">{{tileCacheText}}</text>
+      </view>
+    </view>
+
     <!-- 农场坐标（登录返回的 mapcenter，点击整行打开地图查看）+ 下发所有中继小按钮：仅 level<=1 显示 -->
     <view class="setting-row" wx:if="{{showFarmCoord}}" bindtap="onMapCenterTap">
       <view class="setting-left">

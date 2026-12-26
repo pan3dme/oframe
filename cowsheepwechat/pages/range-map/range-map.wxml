@@ -114,7 +114,6 @@
       <view class="tip" wx:if="{{error}}">{{error}}</view>
       <view class="perf-row">
         <text>{{timing}}</text>
-        <view class="action" bindtap="onToggleHD">{{hdTiles ? '关闭高清叠图' : '高清叠图'}}</view>
       </view>
       <view class="model-info" wx:if="{{modelInfo}}">{{modelInfo}}</view>
       <view class="cache-info" wx:if="{{cacheInfo}}">{{cacheInfo}}</view>

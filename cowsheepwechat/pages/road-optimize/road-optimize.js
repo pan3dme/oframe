@@ -1,6 +1,7 @@
 // road-optimize.js - 道路优化（两条道路对比 + 合并）
 const dataCache = require('../../config/data-cache.js')
 const { wgs84ToGcj02, gcj02ToWgs84, parseRoadPoints, encodeRoadPoints, calcDistance } = require('../../utils/coord-transform.js')
+const hdMap = require('../../utils/hd-map.js')
 const app = getApp()
 const API_URL = app.globalData.api_route_place_Url
 
@@ -28,6 +29,7 @@ Page({
   },
 
   onLoad() {
+    hdMap.install(this, 'optimizeMap')
     this._loadRoadData()
   },
 
@@ -373,6 +375,7 @@ Page({
     if (e.type === 'end' && e.detail && e.detail.scale) {
       this.setData({ scale: e.detail.scale })
     }
+    if (e.type === 'end') this._hdRefreshRegion()
   },
 
   // ========== 提交合并道路到服务器 ==========

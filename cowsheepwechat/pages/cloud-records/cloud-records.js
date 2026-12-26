@@ -1,6 +1,7 @@
 // cloud-records.js — 云端记录查看，数据列表排版参照设备详情页
 const API_URL = getApp().globalData.api_device_Url
 const dataCache = require('../../config/data-cache.js')
+const bleManager = require('../../utils/ble-manager.js')
 
 // 各筛选项对应的 getlastlog type 参数：GPS记录 type=2，对时记录 type=1，全部不带 type 属性
 const FILTER_TYPE_PARAMS = {
@@ -13,6 +14,7 @@ Page({
   data: {
     loading: true,
     errorMsg: '',
+    dataSource: '',       // 数据来源提示：'蓝牙缓存 · 离线'
     refreshing: false,
     // 当前筛选选项：'all'=全部, 'gps'=GPS记录, 'sync'=对时记录
     filterType: 'all',
@@ -134,7 +136,8 @@ Page({
         const patch = {
           ['recordsByType.' + tabKey]: { list: newList, page: page, hasMore: hasMore, loaded: true },
           refreshing: false,
-          loadingMore: false
+          loadingMore: false,
+          dataSource: ''
         }
         // 请求返回时若用户已切换到其它选项，仅更新该选项缓存，不改动当前显示
         if (tabKey === this.data.filterType) {
@@ -152,12 +155,29 @@ Page({
           refreshing: false,
           loadingMore: false
         })
+        // 离网/请求失败：用蓝牙 [LORA RX] 缓存兜底渲染当前筛选项（与设备详情页同款）
+        const bleRecords = this._parseBleRxRecords(tabKey)
+        if (!append && bleRecords.length) {
+          const patch = {
+            ['recordsByType.' + tabKey]: { list: bleRecords, page: 0, hasMore: false, loaded: true },
+            tabLoaded: true,
+            hasMore: false,
+            errorMsg: '',
+            dataSource: '蓝牙缓存 · 离线'
+          }
+          if (tabKey === this.data.filterType) {
+            patch.filteredRecords = bleRecords
+          }
+          this.setData(patch)
+          wx.showToast({ title: '离线：已显示蓝牙缓存 ' + bleRecords.length + ' 条', icon: 'none', duration: 2000 })
+          return
+        }
         if (append) {
           wx.showToast({ title: '加载失败', icon: 'none' })
         } else if (silent && this.data.recordsByType[tabKey].loaded) {
           wx.showToast({ title: '刷新失败', icon: 'none' })
         } else {
-          this.setData({ tabLoaded: true, errorMsg: '网络请求失败，请下拉重试' })
+          this.setData({ tabLoaded: true, errorMsg: '网络请求失败，请下拉重试', dataSource: '' })
         }
       }
     })
@@ -244,6 +264,77 @@ Page({
       return tb - ta
     })
     return records
+  },
+
+  // ========== 离网兜底：从 bleManager 的 [LORA RX] 缓存解析当前筛选项的记录 ==========
+  // 行格式："[LORA RX] 2|v3-5|1797033601|99|1 dev=v3-5 t=1797033601 rssi=-78 snr=8"
+  // 结构对齐 parseRecordList，带 fromBle 标记；按当前筛选类型（all/gps/sync）过滤。
+  _parseBleRxRecords(tabKey) {
+    let list = []
+    try { list = bleManager.getLoraRxList() || [] } catch (e) { list = [] }
+    const typeParam = FILTER_TYPE_PARAMS[tabKey]
+    const out = []
+    list.forEach((item) => {
+      const text = (item && item.text !== undefined)
+        ? item.text
+        : (typeof item === 'string' ? item : '')
+      const prefix = bleManager.loraBizPrefix(text)
+      if (!prefix) return
+      let body = String(text).substring(text.indexOf(prefix) + prefix.length).trim()
+      let rssi = '', snr = '', dev = ''
+      const m = body.match(/\brssi=(-?\d+)/i)
+      const ms = body.match(/\bsnr=(-?\d+)/i)
+      const md = body.match(/\bdev=([^\s]+)/i)
+      if (m) rssi = m[1]
+      if (ms) snr = ms[1]
+      if (md) dev = md[1]
+      body = body.replace(/\s+\w+=[^\s]+/g, '').trim()
+      const lorastr = body
+      const parts = lorastr.split('|')
+      if (parts.length < 2) return
+      const msgType = parts[0] || '-'
+      // 按筛选类型过滤：gps=1 / sync=2（与 FILTER_TYPE_PARAMS 的服务端 type 口径一致）
+      if (typeParam != null && String(msgType) !== String(typeParam)) return
+      const deviceId = (parts[1] || '').trim() || dev || '-'
+      const upDateDevice = dev || bleManager.getState().connectedDeviceName || deviceId
+      const rawTime = bleManager.getLoraRxEffectiveRawTime(item) || '-'
+      const [date, time_part] = rawTime.includes(' ') ? rawTime.split(' ') : [rawTime, '']
+      if (lorastr && lorastr !== '-') {
+        const lp = lorastr.split('|')
+        if (lp.length >= 2) {
+          const lastPart = lp[lp.length - 1]
+          const secLastPart = lp[lp.length - 2]
+          if (rssi === '' && /^-?\d+$/.test(lastPart)) rssi = lastPart
+          if (snr === '' && /^-?\d+(\.\d+)?$/.test(secLastPart)) snr = secLastPart
+        }
+      }
+      out.push({
+        _key: 'ble_' + (bleManager.getLoraRxEffectiveTs(item) || 0) + '_' + out.length + '_' + rawTime,
+        deviceId: deviceId,
+        upDateDevice: upDateDevice,
+        upDateDeviceAlias: (this._deviceRenameMap && this._deviceRenameMap[upDateDevice]) || '',
+        lorastr: lorastr,
+        displayLorastr: lorastr,
+        msgType: msgType,
+        rssi: rssi,
+        snr: snr,
+        date: date || '-',
+        time_part: time_part || '',
+        rawTime: rawTime,
+        bgColor: this._devicePastel(upDateDevice),
+        deviceColor: this._deviceColor(upDateDevice),
+        fromBle: true
+      })
+    })
+    out.sort((a, b) => {
+      const ta = new Date(a.rawTime).getTime()
+      const tb = new Date(b.rawTime).getTime()
+      if (isNaN(ta) && isNaN(tb)) return 0
+      if (isNaN(ta)) return 1
+      if (isNaN(tb)) return -1
+      return tb - ta
+    })
+    return out
   },
 
   // 按设备名生成稳定的浅色背景色：同一设备始终同色，不同设备不同色（与设备详情一致）
