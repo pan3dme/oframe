@@ -3,32 +3,39 @@
 const farm = require('./farm-scope.js')
 const logs = require('./analysis-cache.js')
 const store = require('./range-store.js')
-const VERSION = 1
+const VERSION = 4
 let hot = null
 
 function pathFor(owner, days) {
   return wx.env.USER_DATA_PATH + '/range_view_' + farm.filePart(owner) + '_' + days + '.json'
 }
-function stamp(days, start, relays) {
+function stamp(days, start, relays, bleToken = '') {
   const ctx = farm.context()
   if (!ctx || start !== store.startTime()) return ''
   try {
     const fs = wx.getFileSystemManager()
     if (!fs.statSync || (start && store.revision() && !store.hasPrimary())) return ''
-    let path = logs.cachePath(days, ctx.key), info
-    try { info = fs.statSync(path) } catch (_) {
-      path = logs.cachePath(days, ctx.legacy)
-      info = fs.statSync(path)
+    let path = '', size = 0, modified = 0
+    if (days) {
+      path = logs.cachePath(days, ctx.key)
+      let info
+      try { info = fs.statSync(path) } catch (_) {
+        path = logs.cachePath(days, ctx.legacy)
+        info = fs.statSync(path)
+      }
+      info = info.stats || info
+      size = info.size
+      modified = info.lastModifiedTime || info.mtimeMs || info.mtime || logs.generation(days)
+      if (!size || !modified) return ''
+    } else if (!bleToken) {
+      return ''
     }
-    info = info.stats || info
-    const modified = info.lastModifiedTime || info.mtimeMs || info.mtime || logs.generation(days)
-    if (!info.size || !modified) return ''
-    return JSON.stringify([VERSION, ctx.key, days, path, info.size, modified, logs.generation(days),
+    return JSON.stringify([VERSION, ctx.key, days, path, size, modified, logs.generation(days), bleToken,
       start, store.revision(), store.cutoffs(start), store.dismissed(start), Object.keys(relays).sort()])
   } catch (_) { return '' }
 }
 function sameLog(a,b) {
-  return JSON.stringify(JSON.parse(a).slice(0,8)) === JSON.stringify(JSON.parse(b).slice(0,8))
+  return JSON.stringify(JSON.parse(a).slice(0,9)) === JSON.stringify(JSON.parse(b).slice(0,9))
 }
 function available(header, token) {
   return header && header.token === token && header.fetchedAtMs > 0 &&

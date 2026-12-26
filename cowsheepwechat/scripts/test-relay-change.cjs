@@ -78,6 +78,93 @@ test('只在后来的记录中出现变化，历史位置推算不得使用未�
   const r=core.infer(train(rows),'other')
   assert.ok(!r.tips.some(t=>t.includes('暂时停用')))
 })
+function roaming({single=false, all=false, isolated=false, drift=false, recover=0, scheduled=false, weak=false}={}) {
+  const rows = []
+  for (let z=0; z<2; z++) {
+    for (let i=0; i<10+recover; i++) {
+      const id = 'v3-' + (z+1)
+      const stamp = at + (i*360+z*12)*1000
+      const tag = scheduled ? 'A09' : (weak ? 'T04' : 'T09')
+      const raw = [scheduled?'1':'5', id, (z?'26.20000':'26.10000')+',109.39001',90,12,tag,i].join('|')
+      for (const k of isolated?['A']:['A','B']) {
+        const moving = (k==='A' || all) && (!single || z===0) && i < 10
+        const shift = drift ? 7*i : (i%2 ? 20 : -20)
+        const rssi = moving ? (drift ? -136 : -90) + shift : (z?-110:-74) + i%3
+        rows.push({_ts:stamp,lorastr:raw,upDateDevice:k,rssi,snr:5})
+      }
+    }
+  }
+  return rows
+}
+function query(rows, names=['A','B'], time=at+2*day) {
+  const msg = '2|v3-90|123456|99|1'
+  return rows.concat(names.map(k=>({_ts:time,lorastr:msg,upDateDevice:k,rssi:k==='A'?-110:-74,snr:4})))
+}
+test('持续移动或逐步漂移时屏蔽 A，B 单独匹配，原始库不变',()=>{
+  for (const drift of [false,true]) {
+    const rows=query(roaming({drift}))
+    const m=train(rows)
+    const before=JSON.stringify(m.samples)
+    const r=core.infer(m,'v3-90')
+    assert.deepEqual(r.heard,['B'])
+    assert.equal(r.source,'fingerprint')
+    assert.equal(r.areas[0].lat,26.1)
+    assert.ok(!r.quiet.includes('A') && r.tips.some(t=>t.includes('可能正在移动')))
+    assert.equal(JSON.stringify(m.samples),before)
+    assert.equal(m.lastEvent['v3-90'].rx.A.r,-110)
+    assert.equal(m.samples.length,20)
+    m.lastEvent['v3-90'].missing=['A']
+    delete m.lastEvent['v3-90'].rx.A
+    assert.deepEqual(core.infer(m,'v3-90').missing,[])
+  }
+})
+test('只有疑似移动中继时不画匹配圈，不影响当次可信 GPS',()=>{
+  const rows=roaming({isolated:true})
+  const m=train(query(rows,['A']))
+  const r=core.infer(m,'v3-90')
+  assert.equal(r.used,0)
+  assert.equal(r.source,'none')
+  assert.equal(r.areas.length,0)
+  assert.equal(r.accepted,0)
+  const gps=core.infer(m,'v3-1')
+  assert.equal(gps.source,'gps')
+  assert.equal(gps.used,0)
+})
+test('移动后短时停留不恢复，重新稳定后只用新段，旧样本仍能用于 B',()=>{
+  const paused=train(query(roaming({recover:3})))
+  assert.equal(paused.motion.A,Infinity)
+  const m=train(query(roaming({recover:10})))
+  assert.ok(Number.isFinite(m.motion.A) && m.motion.A>=at+10*360000)
+  const r=core.infer(m,'v3-90')
+  assert.equal(r.used,2)
+  assert.ok(r.tips.some(t=>t.includes('恢复稳定')))
+  const kept=change.filter(m.samples,m.motion,at+2*day)
+  assert.equal(kept.length,40)
+  assert.equal(kept.filter(p=>p.rx.B).length,40)
+  assert.ok(kept.filter(p=>p.rx.A).length>=6)
+  assert.ok(kept.filter(p=>p.rx.A).every(p=>p.ts>=at+10*360000))
+})
+test('单点、共同波动、星数不足、定时帧、单次搬迁均不当作持续移动',()=>{
+  for (const rows of [roaming({single:true}),roaming({all:true}),roaming({scheduled:true}),roaming({weak:true}),data()]) {
+    assert.deepEqual(Object.keys(train(rows).motion),[])
+  }
+})
+test('中继移动判断不能使用以后才到的观测，已确认新起点优先',()=>{
+  const rows=query(roaming(),['A','B'],at+3*360000+30000)
+  const m=train(rows)
+  assert.equal(m.motion.A,Infinity)
+  assert.equal(core.infer(m,'v3-90').used,2)
+  assert.deepEqual(Object.keys(train(rows,{cuts:{A:at+8*360000}}).motion),[])
+  assert.deepEqual(Object.keys(train(rows,{dismissed:{A:at+9*360000}}).motion),[])
+})
+test('蓝牙与下载记录分批到达，历史指纹重载后仍隔离移动时段',()=>{
+  const rows=roaming()
+  const prior=train(rows.filter(p=>p.upDateDevice==='A'))
+  const m=train(query(rows.filter(p=>p.upDateDevice==='B')),{previous:JSON.parse(JSON.stringify(prior.samples))})
+  assert.deepEqual(core.infer(m,'v3-90').heard,['B'])
+  const missed=train(query(rows,['A'],at+6*day))
+  assert.equal(core.infer(missed,'v3-90').source,'none')
+})
 let wid='v3'
 const storage={},files={}
 const app={isLoggedIn:()=>true,getWechatId:()=>wid,globalData:{loginInfo:{username:'north'}},formatTime:()=> '2026/11/12 12:00:00'}

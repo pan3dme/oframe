@@ -1,0 +1,125 @@
+<!--pages/location-eval/location-eval.wxml — 定位评估核对：上报 GPS 与指纹模型预估位置逐条对比-->
+<navigation-bar title="定位评估核对" back="{{true}}" color="black" background="#FFF"></navigation-bar>
+
+<scroll-view class="page-body" scroll-y>
+  <!-- 设备选择 + 说明 -->
+  <view class="card">
+    <view class="card-title">📶 定位评估核对</view>
+    <view class="card-desc">隐藏每次类型 5 上报的 GPS，用此前的指纹和本次信号画圈，再用上报坐标核对范围。</view>
+    <picker mode="selector" range="{{deviceLabels}}" value="{{selectedIndex}}" bindchange="onDeviceChange" wx:if="{{deviceOptions.length}}">
+      <view class="device-pick">定位器　{{deviceLabels[selectedIndex]}} ▾</view>
+    </picker>
+    <view class="cache-info" wx:if="{{cacheInfo}}">{{cacheInfo}}</view>
+    <view class="cache-info" wx:if="{{modelInfo}}">{{modelInfo}}</view>
+  </view>
+
+  <!-- 无缓存 / 无数据 -->
+  <view class="card empty-card" wx:if="{{noCache}}">
+    <view class="empty-icon">📭</view>
+    <view class="empty-title">暂无可用缓存</view>
+    <view class="empty-desc">请同步蓝牙或下载当前农场的上报数据，再回来核对。</view>
+    <button class="go-btn" bindtap="onGoDownload">← 返回下载数据</button>
+  </view>
+  <view class="card empty-card" wx:elif="{{loading && !summary}}">
+    <view class="empty-desc">{{progress || '正在分析缓存…'}}</view>
+  </view>
+  <view class="card empty-card" wx:elif="{{error}}">
+    <view class="empty-desc">{{error}}</view>
+    <button class="go-btn" bindtap="onGoDownload">← 返回下载数据</button>
+  </view>
+
+  <block wx:elif="{{summary}}">
+    <!-- 模型状态汇总 -->
+    <view class="card">
+      <view class="card-head">
+        <view class="card-title">模型状态概览</view>
+        <view class="sort-btn" bindtap="onSort">⇅ {{sortLabel}}</view>
+      </view>
+      <view class="progress" wx:if="{{progress}}">{{progress}}</view>
+      <view class="ov-grid">
+        <view class="ov-item">
+          <view class="ov-val">{{summary.total}}</view>
+          <view class="ov-label">有效 5 上报</view>
+        </view>
+        <view class="ov-item">
+          <view class="ov-val ov-green">{{summary.matched}}</view>
+          <view class="ov-label">成功匹配</view>
+        </view>
+        <view class="ov-item">
+          <view class="ov-val {{summary.matched ? 'ov-green' : ''}}">{{summary.rate}}%</view>
+          <view class="ov-label">匹配率</view>
+        </view>
+        <view class="ov-item">
+          <view class="ov-val">{{summary.avg}}</view>
+          <view class="ov-label">平均偏差</view>
+        </view>
+      </view>
+      <view class="ov-grid ov-grid-2">
+        <view class="ov-item">
+          <view class="ov-val ov-mini">{{summary.median}}</view>
+          <view class="ov-label">中位偏差</view>
+        </view>
+        <view class="ov-item">
+          <view class="ov-val ov-mini">{{summary.q90}}</view>
+          <view class="ov-label">90 分位偏差</view>
+        </view>
+        <view class="ov-item">
+          <view class="ov-val ov-mini">{{summary.max}}</view>
+          <view class="ov-label">最大偏差</view>
+        </view>
+      </view>
+      <view class="coverage">
+        <view>首选圈命中 <text>{{summary.firstRate}}%</text>（{{summary.first}}/{{summary.total}}）</view>
+        <view>任一圈命中 <text>{{summary.anyRate}}%</text>（{{summary.any}}/{{summary.total}}）</view>
+      </view>
+      <view class="learn-state">最近一次核对 · {{summary.zones}} 个有效区域</view>
+      <view class="learn-state">{{summary.adaptation}}</view>
+      <view class="cache-info">本页有 {{summary.adapted}} 条使用自适应权重。未匹配也计入命中率，偏差只统计已匹配的首选点。</view>
+      <view class="dist-row">
+        <text class="dist-ok">小于50米 {{summary.near}}</text>
+        <text class="dist-warn">50~150m {{summary.mid}}</text>
+        <text class="dist-bad">超过150米 {{summary.far}}</text>
+        <text class="dist-none">未匹配 {{summary.unmatched}}</text>
+      </view>
+      <view class="cap-note" wx:if="{{summary.capped}}">共 {{summary.totalTargets}} 条有效 5 上报，仅核对最近 {{summary.total}} 条（避免卡顿）。</view>
+    </view>
+
+    <!-- 逐条核对表 -->
+    <view class="card">
+      <view class="card-head">
+        <view class="card-title">逐条对比</view>
+        <view class="sort-btn" bindtap="onToggleUnmatched">{{showUnmatched ? '隐藏未匹配' : '显示未匹配'}}</view>
+      </view>
+      <view class="tbl-head">
+        <view class="th th-time">时间 / 类型</view>
+        <view class="th th-coord">上报原始坐标</view>
+        <view class="th th-coord">指纹预估坐标</view>
+      </view>
+      <view class="tbl-row" wx:for="{{rows}}" wx:key="ts">
+        <view class="td td-time">
+          <view class="td-ts">{{item.time}}</view>
+          <view class="td-label">{{item.label}}</view>
+        </view>
+        <view class="td td-coord">
+          <view class="coord-main">{{item.gpsLat}}</view>
+          <view class="coord-sub">{{item.gpsLng}}</view>
+        </view>
+        <view class="td td-coord">
+          <block wx:if="{{item.error != null}}">
+            <view class="coord-main coord-est">{{item.estLat}}</view>
+            <view class="coord-sub">{{item.estLng}}</view>
+          </block>
+          <view class="coord-na" wx:else>未匹配</view>
+        </view>
+        <view class="td td-dev">
+          <view class="dev-tag dev-{{item.level}}">{{item.errorText}}</view>
+          <view class="dev-sub" wx:if="{{item.error != null}}">{{item.hitText}} · {{item.shared}} 台中继 · 首选半径 {{item.radius}} 米 · {{item.candidates}} 个圈</view>
+          <view class="dev-sub" wx:else>收到 {{item.heard}} 中继 · 库区 {{item.zones}}</view>
+        </view>
+      </view>
+      <view class="empty-desc tbl-empty" wx:if="{{!rows.length}}">当前筛选下没有记录。</view>
+    </view>
+
+    <view class="foot-note">学习时只用来源明确、至少 6 星的类型 5 定位作对照。先学习各中继在不同地点的权重，再用较晚的记录验证。样本不足或验证未通过时沿用基础权重。上报 GPS 自身也可能有偏差。</view>
+  </block>
+</scroll-view>

@@ -8,6 +8,7 @@ const cloud = require('../../utils/range-cloud.js')
 
 const farm = require('../../utils/farm-scope.js')
 const preview = require('../../utils/range-preview.js')
+const rangeBle = require('../../utils/range-ble.js')
 const DAY_OPTIONS = [1, 2, 7]
 
 Page({
@@ -124,7 +125,7 @@ Page({
   onShow() {
     if (!this._iconsReady) return
     if (this._farm !== store.owner()) { this._enterFarm(); return }
-    if (this._reloadOnShow) {
+    if (this._reloadOnShow || (!this.data.loading && this._ble && this._ble.token !== this._readBle().token)) {
       this._reloadOnShow = false
       this._loadCache()
       return
@@ -449,7 +450,12 @@ Page({
     const order = []
     if (this._preferredDays) order.push(this._preferredDays)
     ;[7, 2, 1].forEach(d => { if (order.indexOf(d) < 0) order.push(d) })
+    if (this._ble.rows.length) order.push(0) // 下载缓存都不可用时，仅用蓝牙。
     return order
+  },
+
+  _readBle() {
+    return rangeBle.snapshot(this._now(), this._preferredDays || 7, this._start, this._relaySet)
   },
 
   _loadCache(skipSync) {
@@ -458,6 +464,7 @@ Page({
     this._perf = { begin: this._opened || Date.now(), mode: '重新分析', train: 0, read: 0 }
     this._opened = 0
     this._preview = null
+    this._ble = this._readBle()
     const seq = this._seq = (this._seq || 0) + 1
     this._model = null
     this._suggestion = null
@@ -480,7 +487,8 @@ Page({
     }
     const days = order[i]
     const wantId = this._paramDeviceId || dataCache.getRangeSelectedDevice()
-    const token = preview.stamp(days, this._start, this._relaySet)
+    const ble = this._ble
+    const token = preview.stamp(days, this._start, this._relaySet, ble.token)
     const entry = preview.find(days, token, wantId)
     if (entry) {
       this._preview = entry
@@ -489,7 +497,7 @@ Page({
       this._onModelReady(entry.model, entry.header, '', skipSync)
       return
     }
-    analysisCache.loadCache(days, (err, payload) => {
+    const analyze = (err, payload) => {
       if (this._unloaded || seq !== this._seq) return
       if (!this._activeFarm() || account !== this._farm) return
       if (err || !payload || payload.owner !== account || !Array.isArray(payload.rows)) {
@@ -497,6 +505,11 @@ Page({
         return
       }
       try {
+        if (ble.rows.length) {
+          // 合并仅发生在范围页，电量、上报统计仍按原下载日志计算。
+          payload = { ...payload, rows: payload.rows.concat(ble.rows),
+            bleCount: ble.rows.length, forwarded: ble.forwarded }
+        }
         const start = this._start
         const readStart = Date.now()
         this._perf.read = readStart - this._perf.begin
@@ -512,15 +525,17 @@ Page({
         }
         this._perf.train = Date.now() - readStart
         if (!warning && token) {
-          const after = preview.stamp(days, start, this._relaySet)
+          const after = preview.stamp(days, start, this._relaySet, ble.token)
           if (after && preview.sameLog(token, after)) this._preview = preview.remember(model, payload, after)
         }
         this._onModelReady(model, payload, warning, skipSync)
       } catch (err) {
         console.error('[范围估计]', err)
-        this.setData({ loading: false, error: '缓存解析失败，请重新下载。' })
+        this.setData({ loading: false, error: '缓存解析失败，请重新同步蓝牙或下载日志。' })
       }
-    })
+    }
+    if (days) analysisCache.loadCache(days, analyze)
+    else analyze(null, { owner: account, fetchedAtMs: Date.now(), rows: [] })
   },
 
   _onModelReady(model, payload, warning, skipSync) {
@@ -530,8 +545,14 @@ Page({
     const options = Object.keys(model.lastEvent).sort().map(id => ({
       id, label: this._renameMap[id] ? id + '（' + this._renameMap[id] + '）' : id
     }))
-    const cacheInfo = '最近' + (model.days || '?') + '天缓存 · 下载于 ' + (payload.fetchedAt || '—') +
-      ' · ' + st.rows + ' 条原始记录' + (st.rows >= 30000 ? '（已达下载上限）' : '')
+    const net = st.rows - st.ble
+    const sources = []
+    if (model.days) sources.push('近' + model.days + '天下载 ' + net + ' 条' +
+      (net >= 30000 ? '（已达下载上限）' : '') + '（' + (payload.fetchedAt || '—') + '）')
+    if (st.ble) sources.push('近' + (this._preferredDays || 7) + '天蓝牙 ' + st.ble + ' 条')
+    if (st.repeated) sources.push('合并同中继重复记录 ' + st.repeated + ' 条')
+    if (st.forwarded) sources.push('蓝牙转发 ' + st.forwarded + ' 条不使用中继间信号')
+    const cacheInfo = sources.join(' · ')
     const modelInfo = '合并后 ' + st.batches + ' 次上报 · ' + st.relayCount + ' 台中继 · ' +
       st.sampleCount + ' 条候选指纹' + (st.sampleCount >= 6000 ? '（已按区域抽样）' : '')
     const wantId = this._paramDeviceId || dataCache.getRangeSelectedDevice()

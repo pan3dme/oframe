@@ -1,7 +1,8 @@
-// 只解析已下载的日志。时间沿用 analysis-cache 的本地墙钟毫秒，不混用 Unix 秒。
+// 下载日志和蓝牙缓存均使用 analysis-cache 的本地墙钟毫秒，不混用 Unix 秒。
 const { calcDistance, wgs84ToGcj02 } = require('./coord-transform.js')
 
 const relayChange = require('./relay-change.js')
+const adapt = require('./range-adapt.js')
 const SECOND = 1000, MINUTE = 60000
 const GROUP_MS = 3 * SECOND   // 固定首条锚点。历史正常到达差 0~2 秒，额外留一秒。
 const NEAR_MS = 4 * MINUTE
@@ -90,7 +91,9 @@ function groupRows(rows, options = {}) {
     if (!f.relay) continue
     const seen = b.rx[f.relay]
     if (seen && seen.r != null && f.r != null && seen.r !== f.r) b.ambiguous = true
-    if (!seen || seen.r == null) b.rx[f.relay] = { r: f.r, s: f.s }
+    else if (seen && options.stats) options.stats.repeated++
+    if (!seen || (seen.r == null && f.r != null)) b.rx[f.relay] = { r: f.r, s: f.s }
+    else if (seen.s == null && seen.r === f.r && f.s != null) seen.s = f.s
   }
   applySearchLimits(rows, events, from)
   return events
@@ -191,6 +194,7 @@ function annotate(events) {
   const cursor = dict()
   for (const e of events) {
     e.missing = []
+    delete e.laterEvidence
     for (const name of names) {
       if (e.rx[name] || !history[name]) continue
       const log = history[name]
@@ -206,7 +210,12 @@ function annotate(events) {
       if (!before) continue
       if (!supported) {
         for (let j = i; j < log.length && log[j].ts <= e.ts + NEAR_MS; j++) {
-          if (log[j].id !== e.id) { supported = true; break }
+          if (log[j].id !== e.id) {
+            // 事后才证实活跃的中继只供页面说明，不参与当时的预测或学习。
+            if (!e.laterEvidence) e.laterEvidence = []
+            e.laterEvidence.push(name)
+            break
+          }
         }
       }
       if (supported) e.missing.push(name)
@@ -237,6 +246,9 @@ function mergeSamples(previous, events, start) {
       for (const k of ids(e.rx)) {
         if (!old.rx[k] || old.rx[k].r == null) old.rx[k] = e.rx[k]
         else if (e.rx[k].r != null && e.rx[k].r !== old.rx[k].r) old.ambiguous = true
+        else if (old.rx[k].s == null && e.rx[k].r === old.rx[k].r && e.rx[k].s != null) {
+          old.rx[k] = { r: old.rx[k].r, s: e.rx[k].s }
+        }
       }
       // 旧本地库缺失的时序字段可由新下载的重叠记录补齐。
       for (const field of ['searchSec', 'limitSec', 'waitBound', 'fixReportTs']) {
@@ -248,6 +260,7 @@ function mergeSamples(previous, events, start) {
       continue
     }
     const copy = Object.assign({}, e, { rx: Object.assign(dict(), e.rx) })
+    delete copy.laterEvidence
     recent[key] = copy
     list.push(copy)
   }
@@ -517,22 +530,23 @@ function learn(points, at) {
 
 // 绝对强度、去掉整体偏差后的相对强弱、SNR 和收到/未收到模式共同打分。
 // 未见转发且缺少独立活跃证据的中继完全跳过，绝不填入一个虚构的低 RSSI。
-function scoreZone(e, z, observed) {
+function scoreZone(e, z, observed, factors) {
   let weight = 0, abs = 0, sum = 0, loss = 0, shared = 0
   for (const k of observed) {
+    const f = factors && factors[k] || 1
     const a = z.signals[k], x = e.rx[k]
     if (!a || a.n < 2) {
-      loss += a && a.trials >= 5 ? 2 * (1 - a.rate) : 0.75
+      loss += f * (a && a.trials >= 5 ? 2 * (1 - a.rate) : 0.75)
       continue
     }
     const d = x.r - a.r
-    const w = Math.min(1, a.support / 5) / (a.spread * a.spread)
+    const w = f * Math.min(1, a.support / 5) / (a.spread * a.spread)
     weight += w
     abs += w * d * d
     sum += w * d
     shared++
-    if (x.s != null && a.s != null) loss += 0.18 * Math.min(4, Math.abs(x.s - a.s) / 5)
-    if (a.trials >= 5) loss += 0.6 * (1 - a.rate)
+    if (x.s != null && a.s != null) loss += f * 0.18 * Math.min(4, Math.abs(x.s - a.s) / 5)
+    if (a.trials >= 5) loss += f * 0.6 * (1 - a.rate)
   }
   if (!shared || shared * 2 < observed.length) return null
   const rms = Math.sqrt(abs / weight)
@@ -542,20 +556,20 @@ function scoreZone(e, z, observed) {
   let missingLoss = 0
   for (const k of e.missing) {
     const a = z.signals[k]
-    if (a && a.trials >= 5) missingLoss += a.rate * a.rate
+    if (a && a.trials >= 5) missingLoss += (factors && factors[k] || 1) * a.rate * a.rate
   }
   const score = mismatch / 7 + loss / observed.length + Math.min(1.8, missingLoss) +
     (1 - shared / observed.length) + 0.35 / Math.sqrt(z.support)
   return { z, score, shared }
 }
 
-function match(e, zones) {
+function match(e, zones, weights, omit) {
   // 新装或刚移动的中继还没有可比指纹时，不让它压低其他稳定中继的匹配分。
-  const observed = usable(e).filter(k => zones.some(z => z.signals[k] && z.signals[k].n >= 2))
+  const observed = usable(e).filter(k => k !== omit && zones.some(z => z.signals[k] && z.signals[k].n >= 2))
   if (!observed.length || zones.length < 2 || e.ambiguous) return []
   const ranked = []
   for (const z of zones) {
-    const m = scoreZone(e, z, observed)
+    const m = scoreZone(e, z, observed, weights && weights.get(z))
     if (m) ranked.push(m)
   }
   ranked.sort((a, b) => a.score - b.score)
@@ -588,27 +602,52 @@ function calibrate(points, at) {
   const zones = learn(points.filter(e => e.ts < cutoff - 12 * MINUTE), cutoff).zones
   if (zones.length < 2) return result
   // 只用晚段有来源标识且星数充足的及时定位做误差对照，避免陈旧坐标校准圆圈。
-  const testSet = points.slice(split).filter(p => isPrompt(p) && p.stars >= 6)
-  const tests = Math.min(120, testSet.length)
-  const errors = [[], [], [], []]
-  for (let j = 0; j < tests; j++) {
-    const p = testSet[Math.floor(j * testSet.length / tests)]
-    const matches = match(p, zones)
-    if (!matches.length || matches.length > 8) continue
-    const d = distance(matches[0], p)
-    errors[Math.min(3, matches[0].shared)].push({ d, w: timeFactor(p.ts, at) })
-  }
-  errors.forEach((a, i) => {
-    if (a.length >= 12) result[i] = { count: a.length, q90: Math.ceil(weighted(a, 'd', 0.9)) }
-  })
-  return result
+  const rows = adapt.references(points.slice(split), 120).map(p => ({
+    p, matches:match({rx:p.rx, missing:p.missing, ambiguous:p.ambiguous}, zones)
+  }))
+  return adapt.calibrate(rows, feedbackApi, at)
+}
+
+const feedbackApi = { learn, match, distance, timeFactor, weighted }
+
+// 每积累一批样本时重算，页内回放相邻上报可复用同一份权重。
+// 缓存属于单个模型，不跨账号、日志或部署。移动隔离变化时必须重新验证。
+const feedbackCache = new WeakMap()
+function feedback(model, points, temporary) {
+  if (!model.start) return { active:false, status:'trial' }
+  const n = Math.floor(points.length / 24) * 24
+  if (n < 72) return { active:false, status:'collect', eligible:points.length }
+  const key = JSON.stringify([n, points[0].ts, points[n-1].ts,
+    ids(temporary).sort().map(k => [k, temporary[k]])])
+  const last = feedbackCache.get(model)
+  if (last && last.key === key) return last.value
+  const value = adapt.optimize(points.slice(0,n), points[n-1].ts, feedbackApi)
+  feedbackCache.set(model, {key, value})
+  return value
+}
+
+function feedbackText(a) {
+  if (a.active) return '已采用自适应权重 · 独立验证 ' + a.checks + ' 条 · 命中 ' + a.beforeHits + ' → ' + a.afterHits + ' 条'
+  if (a.status === 'trial') return '共址测试，暂用基础权重'
+  if (a.status === 'collect') return '正在积累独立定位样本，暂用基础权重'
+  if (a.status === 'rejected') return '新权重未通过独立验证，保留基础权重'
+  return '暂无足够证据调整中继权重，保留基础权重'
+}
+
+function assessRelays(samples, at, dismissed) {
+  const groups = clusters(samples)
+  const motion = relayChange.motionCuts(groups, dismissed)
+  const changes = relayChange.detect(groups, at, dismissed)
+    .filter(c => !motion[c.name] || c.ts > motion[c.name])
+  return { motion, changes }
 }
 
 function train(payload, days, options) {
   options = options || {}
   const start = options.start || 0
   const rows = payload.rows || []
-  const events = groupRows(rows, options)
+  const stats = { repeated: 0 }
+  const events = groupRows(rows, { ...options, stats })
   const previous = start ? (options.previous || []).filter(p => p.ts >= start) : []
   // 缓存边界可能落在 P 与 A 之间。先把历史的 P 帧与本次缓存合起来判别。
   const priorP = previous.filter(p => p.type === '5' && p.tag === 'P')
@@ -621,7 +660,7 @@ function train(payload, days, options) {
     events.map(e => relayChange.mask(e, cuts)), start)
   const asOf = Math.max(events.length ? events[events.length - 1].ts : 0, merged.length ? merged[merged.length - 1].ts : 0)
   const samples = relayChange.filter(merged, cuts, asOf)
-  const changes = relayChange.detect(clusters(samples), asOf, dismissed)
+  const { changes, motion } = assessRelays(samples, asOf, dismissed)
   const relayList = new Set(names)
   for (const p of merged) for (const k of Object.keys(p.rx)) relayList.add(k)
   for (const k of Object.keys(cuts)) relayList.add(k)
@@ -629,8 +668,10 @@ function train(payload, days, options) {
   for (const e of events) {
     if (e.lat != null && !e.ambiguous && !e.reused && (e.stars == null || e.stars >= 4)) lastGps[e.id] = e
   }
-  return { days, start, lastEvent: last, lastGps, relayList: Array.from(relayList).sort(), samples, cuts, dismissed, changes,
-    stats: { rows: rows.length, batches: events.length, gpsCount: events.filter(e => e.lat != null).length,
+  return { days, start, lastEvent: last, lastGps, relayList: Array.from(relayList).sort(), samples, cuts, dismissed, changes, motion,
+    events: options.includeEvents ? events : undefined,
+    stats: { rows: rows.length, repeated: stats.repeated, ble: payload.bleCount || 0,
+      forwarded: payload.forwarded || 0, batches: events.length, gpsCount: events.filter(e => e.lat != null).length,
       relayCount: names.length, sampleCount: samples.length } }
 }
 
@@ -642,26 +683,45 @@ function area(lat, lng, radius) {
 function infer(model, deviceId) {
   const raw = model.lastEvent[deviceId]
   if (!raw) return null
-  const e = relayChange.mask(raw, model.cuts)
-  const history = model.samples.filter(p => p.ts < e.ts - GROUP_MS && e.ts - p.ts < relayChange.MAX_AGE)
+  return estimate(model, raw, false)
+}
+
+// 与地图使用同一条推理路径。评估时抹掉本次定位，且不允许回退到历史坐标。
+function evaluate(model, event) {
+  const r = estimate(model, { ...event, lat:undefined, lng:undefined }, true)
+  const errors = r.areas.map(a => distance(event, a))
+  const hit = errors.findIndex((d,i) => d <= r.areas[i].radius)
+  return { ...r, error:errors.length ? errors[0] : null, firstHit:hit === 0, anyHit:hit >= 0 }
+}
+
+function estimate(model, raw, evaluating) {
+  const deviceId = raw.id
+  const history = model.samples.filter(p => p.ts < raw.ts - GROUP_MS && raw.ts - p.ts < relayChange.MAX_AGE)
   // 只看待估上报之前的定位；疑似移动时临时隔离旧值，不从持久库永久删除。
   // 全部样本早于本次上报时，训练阶段已完成相同的中继变化检查。
-  const changes = history.length === model.samples.length ? model.changes :
-    relayChange.detect(clusters(history), e.ts, model.dismissed)
-  const temporary = dict()
+  const { changes, motion = {} } = history.length === model.samples.length ? model :
+    assessRelays(history, raw.ts, model.dismissed)
+  const temporary = Object.assign(dict(), motion)
   for (const c of changes) temporary[c.name] = c.ts
-  const points = changes.length ? relayChange.filter(history, temporary, e.ts) : history
+  const blocked = ids(motion).filter(k => motion[k] === Infinity)
+  const recovered = ids(motion).filter(k => Number.isFinite(motion[k]))
+  const e = relayChange.mask(relayChange.mask(raw, model.cuts), temporary)
+  const points = ids(temporary).length ? relayChange.filter(history, temporary, e.ts) : history
   const { zones, accepted, rejected, pending, type5, historical, oldest } = learn(points, e.ts)
   const heard = ids(e.rx).sort()
   const allRelays = new Set(model.relayList)
   for (const z of zones) for (const k of ids(z.signals)) allRelays.add(k)
-  const quiet = Array.from(allRelays).filter(k => !e.rx[k] && e.missing.indexOf(k) < 0)
+  const missing = e.missing.concat((e.laterEvidence || []).filter(k =>
+    e.ts >= (model.cuts[k] || 0) && e.ts >= (temporary[k] || 0)))
+  const quiet = Array.from(allRelays).filter(k => motion[k] !== Infinity && !e.rx[k] && missing.indexOf(k) < 0)
   const tips = [], areas = []
   const out = { deviceId, lastTs: e.ts, lastType: e.type, source: 'none',
     historical, oldest, recent: accepted - historical,
-    reportLabel: reportLabel(e), type5, hasGps: e.lat != null, heard, rx: e.rx, missing: e.missing, quiet, tips, areas,
+    reportLabel: reportLabel(e), type5, hasGps: e.lat != null, heard, rx: e.rx, missing, quiet, tips, areas,
     accepted, rejected, pending, zoneCount: zones.length, used: usable(e).length }
   if (changes.length) tips.push('信号分布有变化，已暂时停用 ' + changes.map(c=>c.name).join('、') + ' 较早的信号。')
+  if (blocked.length) tips.push(blocked.join('、') + ' 在多个地点信号持续波动，可能正在移动。已排除其信号，稳定后自动恢复。')
+  if (recovered.length) tips.push(recovered.join('、') + ' 信号已恢复稳定，只采用稳定后的记录。')
   if (!model.start) tips.push('共址测试数据仅供检查，移开中继后请设置部署起点。')
   if (e.ambiguous) tips.push('帧内容重复或接收值冲突，无法可靠拆分此次发送。')
   if (e.stars != null && e.stars < 4) tips.push('参与定位卫星不足 4 颗，本条不加入样本库。')
@@ -683,16 +743,25 @@ function infer(model, deviceId) {
     tips.push('显示本次报文的 GPS 坐标。')
     return out
   }
-  const matches = match(e, zones)
+  let adjustment = feedback(model, points, temporary)
+  let matches = match(e, zones, adapt.bind(adjustment.policy, zones, distance))
+  if (adjustment.active && (!matches.length || matches.length > 8 ||
+      !adjustment.verified.includes(Math.min(3, matches[0].shared)))) {
+    adjustment = { active:false, status:'baseline' }
+    matches = match(e, zones)
+  }
+  out.adaptation = feedbackText(adjustment)
+  out.adapted = adjustment.active
+  tips.push(out.adaptation)
   if (matches.length && matches.length <= 8) {
     out.source = 'fingerprint'
+    out.shared = matches[0].shared
     const band = Math.min(3, matches[0].shared)
-    const test = calibrate(points, e.ts)[band]
+    const bands = adjustment.bands || calibrate(points, e.ts)
+    const test = bands[band]
     out.validation = test || null
     for (const m of matches) {
-      const floor = m.shared === 1 ? 150 : (m.shared === 2 ? 90 : 55)
-      const empirical = test && Math.min(3, m.shared) === band ? test.q90 : floor
-      areas.push(area(m.lat, m.lng, Math.max(Math.ceil(floor / 2), m.extent + 15, empirical)))
+      areas.push(area(m.lat, m.lng, adapt.radius(m, bands)))
     }
     if (matches[0].ageDays >= 7) tips.push('首选区域最近的有效样本距本次上报 ' +
       matches[0].ageDays + ' 天，保留历史参考，建议补采该区域。')
@@ -704,6 +773,7 @@ function infer(model, deviceId) {
     tips.push(e.ambiguous ? '未用冲突帧定位。' : !out.used ? '无有效中继信号。' : zones.length < 2 ?
       '至少需要两个可区分的采样区域，每区需多次独立定位。' : matches.length > 8 ?
         '相似地点过多，暂时无法缩小范围。' : '本次信号未找到可靠匹配。')
+    if (evaluating) return out
     const lastFix = model.lastGps[deviceId]
     const ref = lastFix && e.ts - lastFix.ts < relayChange.MAX_AGE ? lastFix : null
     if (e.reused && !e.ambiguous && e.fixReportTs && e.stars >= 4) {
@@ -729,4 +799,4 @@ function infer(model, deviceId) {
   return out
 }
 
-module.exports = { timeFactor, sampleWeight, train, infer, groupRows, annotate, learn, match, mergeSamples, calibrate }
+module.exports = { timeFactor, sampleWeight, train, infer, evaluate, groupRows, annotate, learn, match, mergeSamples, calibrate }

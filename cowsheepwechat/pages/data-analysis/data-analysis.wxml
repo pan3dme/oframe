@@ -34,7 +34,7 @@
     <view class="card-title">📊 数据分析</view>
     <view class="card-desc">读取本地缓存数据进行分析；若尚未缓存，请先点上方按钮下载对应天数。</view>
     <view class="extra-grid">
-      <view class="extra-btn {{item.id > 3 ? 'extra-btn-placeholder' : ''}}" wx:for="{{extraBtns}}" wx:key="id" data-id="{{item.id}}" bindtap="onExtraTap">
+      <view class="extra-btn {{item.id > 4 ? 'extra-btn-placeholder' : ''}}" wx:for="{{extraBtns}}" wx:key="id" data-id="{{item.id}}" bindtap="onExtraTap">
         <text class="extra-icon">{{item.icon}}</text>
         <text class="extra-label">{{item.label}}</text>
       </view>

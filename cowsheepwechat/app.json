@@ -26,7 +26,8 @@
     "pages/data-analysis/data-analysis",
     "pages/battery-health/battery-health",
     "pages/report-status/report-status",
-    "pages/range-map/range-map"
+    "pages/range-map/range-map",
+    "pages/location-eval/location-eval"
   ],
   "tabBar": {
     "custom": true,

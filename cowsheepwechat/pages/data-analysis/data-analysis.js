@@ -14,7 +14,7 @@ Page({
       { id: 1, icon: '🔋', label: '电池健康分析' },
       { id: 2, icon: '📡', label: '上报状态分析' },
       { id: 3, icon: '🗺️', label: '设备范围估计' },
-      { id: 4, icon: '📶', label: '预留分析 4' },
+      { id: 4, icon: '📶', label: '定位评估核对' },
       { id: 5, icon: '⏱️', label: '预留分析 5' },
       { id: 6, icon: '📋', label: '预留分析 6' }
     ]
@@ -154,6 +154,10 @@ Page({
       }
       const days = this.data.days || [7, 2, 1].find(d => this.data.cachedMap[d]) || 7
       wx.navigateTo({ url: '/pages/range-map/range-map?days=' + days })
+      return
+    }
+    if (id === 4) {
+      wx.navigateTo({ url: '/pages/location-eval/location-eval' })
       return
     }
     const btn = this.data.extraBtns.find(b => b.id === id)

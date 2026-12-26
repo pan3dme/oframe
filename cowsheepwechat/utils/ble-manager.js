@@ -9,6 +9,7 @@ const STORAGE_KEY_SOUND = 'setting_ble_sound'
 const STORAGE_KEY_LAST_DEVICE = 'bt_last_device'
 const STORAGE_KEY_AUTO_UPLOAD = 'bt_auto_upload'
 const dataCache = require('../config/data-cache.js')
+const farm = require('./farm-scope.js')
 
 // LoRa 业务数据行前缀：中心收到的 [LORA RX] 与中继转发的 [RELAY] 待遇完全一致。
 // 统一识别，供声音/缓存/解析/下游复用。
@@ -111,7 +112,7 @@ function loadLoraRxCache() {
       // 兼容旧格式（纯字符串数组）：统一转成 { text, ts }
       state.loraRxList = saved.map(it => {
         if (it && typeof it === 'object' && it.text !== undefined) {
-          return { text: String(it.text), ts: it.ts || Date.now() }
+          return { text: String(it.text), ts: it.ts || Date.now(), owner: it.owner || '' }
         }
         return { text: String(it), ts: Date.now() }
       }).slice(0, LORA_RX_MAX)
@@ -244,13 +245,14 @@ function showDisconnectNotice() {
 }
 
 function connect(deviceId, deviceName, onSuccess, onFail) {
+  const owner = farm.owner ? farm.owner() : ''
   wx.openBluetoothAdapter({
     success() {
       wx.createBLEConnection({
         deviceId,
         success() {
           pendingDisconnect = null
-          activeSession = { deviceId, closing: false }
+          activeSession = { deviceId, closing: false, owner }
           state.writeDeviceInfo = null
           state.connected = true
           state.connectedDeviceName = deviceName || '已连接设备'
@@ -388,7 +390,8 @@ function collectLoraRx(msg) {
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].trim()
     if (isLoraBizText(t)) {
-      picked.push({ text: t, ts: Date.now() })
+      // 连接跨越账号切换时仍归原农场。旧缓存不补写当前登录人。
+      picked.push({ text: t, ts: Date.now(), owner: activeSession ? activeSession.owner : farm.owner() })
     }
   }
   if (!picked.length) return
@@ -810,6 +813,7 @@ function clearCache() {
 // 返回 { deviceId: { ts(毫秒), rawTime, type } }；无可用数据时返回 {}
 // 取 [LORA RX] 缓存（最新在前），返回 [{ text, ts }]
 function getLoraRxList() {
+  if (!_inited && !state.loraRxList.length) loadLoraRxCache()
   return state.loraRxList.slice()
 }
 
