@@ -1122,34 +1122,17 @@ Page({
     })
   },
 
-  // ========== 中继设置坐标 ==========
-  // 仅中继设备（有 ProductKey）可用：打开地图选坐标页（复用地名选取页），
-  // 选点确定返回后在 onShow 中读取 globalData._placePickedGps，确认后提交 insertlog
+  // ========== 中继坐标 ==========
+  // 仅中继设备（有 ProductKey）可用：进入「中继坐标」页查看由数据分析估算的大致范围与中心点
+  // （手动校正入口保留在该页内）
   onSetCoordTap() {
     const info = this.data.deviceInfo
     if (!info || !info.ProductKey) {
-      wx.showToast({ title: '仅中继设备可设置坐标', icon: 'none' })
+      wx.showToast({ title: '仅中继设备可查看坐标', icon: 'none' })
       return
     }
-    // 注册回调：选点页确定后直接回调提交，避免依赖 onShow 时机
-    getApp().globalData._onPlacePicked = (gps) => { this._confirmRelayGps(gps) }
-    // 已有该中继的坐标（最新记录 lorastr 第3段 lat,lng）时作为初始中心
-    let url = '/pages/places/picker/picker'
-    let lat = null, lng = null
-    if (info.lorastr && info.lorastr !== '-') {
-      const segs = String(info.lorastr).split(/[｜|]/)
-      if (segs.length >= 3 && segs[2]) {
-        const parts = segs[2].split(/[,，]\s*/)
-        if (parts.length >= 2) {
-          lat = parseFloat(parts[0])
-          lng = parseFloat(parts[1])
-        }
-      }
-    }
-    if (!isNaN(lat) && !isNaN(lng) && !(lat === 0 && lng === 0)) {
-      url += '?lat=' + lat + '&lng=' + lng
-    }
-    wx.navigateTo({ url: url })
+    const id = this.data.deviceId || this.data.selectedDeviceId
+    wx.navigateTo({ url: '/pages/relay-coord/relay-coord?relayId=' + encodeURIComponent(id || '') })
   },
 
   // 选点返回：弹确认框，确认后提交服务器

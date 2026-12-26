@@ -1034,16 +1034,12 @@ Page({
   onSetCoordTap() {
     const info = this.data.deviceInfo
     if (!info || !info.ProductKey) {
-      wx.showToast({ title: '仅中继设备可设置坐标', icon: 'none' })
+      wx.showToast({ title: '仅中继设备可查看坐标', icon: 'none' })
       return
     }
-    // 注册回调：选点页确定后直接回调提交，避免依赖 onShow 时机
-    getApp().globalData._onPlacePicked = (gps) => { this._confirmRelayGps(gps) }
-    // 已有该中继的坐标（最新记录 lorastr 第3段 lat,lng）时作为初始中心
-    let url = '/pages/places/picker/picker'
-    const coord = this._parseCoordFromLora(info.lorastr)
-    if (coord) url += '?lat=' + coord.lat + '&lng=' + coord.lng
-    wx.navigateTo({ url: url })
+    // 点击进入「中继坐标」页：由数据分析估算中继大致范围与中心点（手动校正入口保留在页内）
+    const id = this.data.selectedDeviceId
+    wx.navigateTo({ url: '/pages/relay-coord/relay-coord?relayId=' + encodeURIComponent(id || '') })
   },
 
   // 选点返回：弹确认框，确认后提交服务器

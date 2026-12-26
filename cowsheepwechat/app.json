@@ -27,7 +27,8 @@
     "pages/battery-health/battery-health",
     "pages/report-status/report-status",
     "pages/range-map/range-map",
-    "pages/location-eval/location-eval"
+    "pages/location-eval/location-eval",
+    "pages/relay-coord/relay-coord"
   ],
   "tabBar": {
     "custom": true,

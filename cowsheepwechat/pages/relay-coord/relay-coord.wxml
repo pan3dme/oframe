@@ -1,0 +1,53 @@
+<!--pages/relay-coord/relay-coord.wxml-->
+<navigation-bar title="中继坐标" back="{{true}}" color="black" background="#FFF"></navigation-bar>
+
+<view class="page-body">
+  <map id="relayCoordMap" class="map"
+    latitude="{{centerLat}}" longitude="{{centerLng}}" scale="{{scale}}"
+    circles="{{circles}}" markers="{{markers}}" enable-satellite="{{true}}" show-location="{{false}}"
+    bindregionchange="onRegionChange" />
+
+  <view class="panel {{panelExpanded ? 'panel-expanded' : ''}}">
+    <view class="panel-handle" bindtap="onTogglePanel">
+      <view class="handle-bar"></view>
+    </view>
+
+    <view wx:if="{{loading}}" class="msg">⏳ 正在分析转发定位数据…</view>
+    <view wx:elif="{{error}}" class="msg msg-err">{{error}}</view>
+    <block wx:elif="{{info}}">
+      <!-- 收起态：一行简要信息 -->
+      <view class="summary" bindtap="onTogglePanel">
+        <text class="summary-name">📌 {{relayLabel}} · 中继大致位置</text>
+        <text class="summary-radius">{{info.radiusText}}</text>
+        <text class="summary-arrow">{{panelExpanded ? '收起 ▾' : '展开 ▴'}}</text>
+      </view>
+      <view class="summary-sub" wx:if="{{!panelExpanded}}" bindtap="onTogglePanel">
+        <text class="summary-coord">中心 {{info.coordText}}</text>
+        <text wx:if="{{info.checkBrief}}" class="summary-check check-brief-{{info.checkStatus}}">{{info.checkBrief}}</text>
+      </view>
+
+      <!-- 展开态：详细说明 -->
+      <block wx:if="{{panelExpanded}}">
+        <view class="divider"></view>
+        <view class="row"><text class="k">估算中心</text><text class="v">{{info.coordText}}</text></view>
+        <view class="row"><text class="k">大致范围</text><text class="v v-hi">半径约 {{info.radiusText}}</text></view>
+        <view class="row"><text class="k">数据依据</text><text class="v">{{info.deviceCount}} 台设备 · {{info.count}} 条定位</text></view>
+        <view class="row"><text class="k">最近上报</text><text class="v">{{info.latestText}}</text></view>
+        <view class="row"><text class="k">信号中位</text><text class="v">{{info.rssiText}}</text></view>
+        <view class="legend">
+          <text class="lg-dot lg-green"></text><text class="lg-txt">分析中心</text>
+          <text class="lg-dot lg-gray"></text><text class="lg-txt">手动上报</text>
+        </view>
+        <view wx:if="{{info.reportedCoord}}" class="row"><text class="k">手动上报</text><text class="v">{{info.reportedCoord}}</text></view>
+        <view class="check check-{{info.checkStatus}}">
+          <view class="check-title">坐标核对</view>
+          <view class="check-text">{{info.checkText}}</view>
+          <view wx:if="{{info.checkAdvice}}" class="check-advice">{{info.checkAdvice}}</view>
+        </view>
+        <view class="note">橙色圆圈为中继覆盖范围内设备定位的中位中心与范围，供参考；中继无 GPS，实际位置以现场为准。</view>
+        <view class="cache">{{info.cacheInfo}}</view>
+        <button class="manual-btn" bindtap="onManualSet">手动校正坐标</button>
+      </block>
+    </block>
+  </view>
+</view>
