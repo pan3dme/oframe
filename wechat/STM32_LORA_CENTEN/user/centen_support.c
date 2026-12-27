@@ -306,6 +306,17 @@ static int frame_field_valid(const char *str, int identifier)
     return 1;
 }
 
+/* raw 明文允许含 '|' 的任意可打印 ASCII（不含控制字符），供原样广播。 */
+static int frame_text_valid(const char *str)
+{
+    const unsigned char *p = (const unsigned char *)str;
+    while (*p) {
+        if (*p < 0x20u || *p > 0x7eu) return 0;
+        p++;
+    }
+    return 1;
+}
+
 int centen_parse_command(const char *json, CentenCommand *command)
 {
     /* Single main-loop consumer; keep the outer decoded payload off the stack. */
@@ -321,8 +332,13 @@ int centen_parse_command(const char *json, CentenCommand *command)
     if (result < 0) return 0;
     result = json_field(inner, "time", time, sizeof(time), 0);
     if (result < 0 || (result && !centen_parse_uint(time, 0, 120, &command->timeMin))) return 0;
+    result = json_field(inner, "fwd", time, sizeof(time), 0);
+    if (result < 0) return 0;
+    command->fwd = (result == 1 && strcmp(time, "1") == 0) ? 1u : 0u;
     return frame_field_valid(command->cmd, 1) &&
-           frame_field_valid(command->deviceId, 1) && frame_field_valid(command->value, 0);
+           frame_field_valid(command->deviceId, 1) &&
+           (strcmp(command->cmd, "raw") == 0 ? frame_text_valid(command->value)
+                                             : frame_field_valid(command->value, 0));
 }
 
 int centen_json_escape(const char *input, char *output, size_t size)

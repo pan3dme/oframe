@@ -40,6 +40,10 @@ Page({
     showActionModal: false,
     actionValue: '1',
 
+    // 明文广播弹框（借当前中继把任意明文原样发到 LoRa：{"cmd":"raw","value":...}）
+    showRawModal: false,
+    rawText: '',
+
     // WiFi 配网弹框（仅 ESP32 中继）
     showWifiModal: false,
     wifiSsid: '',
@@ -216,7 +220,8 @@ Page({
     if (this.data.scanning || this.data.sending || this.data.waiting) return
     this._resetRoute({ remoteName: '', nearby: [] })
     this._seq = ble.getState().relayListSeq
-    this._sendBle({ cmd: 'scan', value: 0, time: 0 }, '搜索中继', () => {
+    // 用明文广播协议发 "find"：本机中继发 find 并开 7s 窗口收集 name|，回传 rlist
+    this._sendBle({ cmd: 'raw', value: 'find', time: 0 }, '搜索中继', () => {
       this.setData({ scanning: true })
       clearTimeout(this._scanTimer)
       this._scanTimer = setTimeout(() => {
@@ -242,6 +247,26 @@ Page({
     catch (e) { return fail('请输入正确的指令 JSON') }
     if (!input || typeof input.cmd !== 'string' || !['string','number'].includes(typeof input.value)) return fail('请检查指令和参数')
     const op = input.cmd
+    // 明文广播：借当前蓝牙中继把任意明文原样发到 LoRa，不执行、不再走 D| 转发。
+    if (op === 'raw') {
+      if (!local) return fail('明文广播仅支持当前蓝牙中继')
+      if (read) return fail('明文广播不能用于读取')
+      const text = typeof input.value === 'string' ? input.value : String(input.value)
+      if (!text || !/^[\x20-\x7e]+$/.test(text) || text.length > 31) {
+        return fail('明文仅支持可打印 ASCII，最多 31 字节')
+      }
+      const obj = { cmd: 'raw', value: text, time: 0 }
+      const generation = this._generation
+      const preview = this.data.cmdText
+      const send = () => {
+        if (preview !== this.data.cmdText) return fail('指令已变化，请重新确认')
+        if (generation !== this._generation || !this.data.useBle || !local) return fail('目标已变化，请重新确认')
+        this._sendBle(obj, '明文广播 · ' + text, null)
+      }
+      wx.showModal({ title: '确认明文广播', content: '将通过「' + target + '」把以下明文发到 LoRa 空口:\n' + text,
+        success: res => { if (res.confirm) send() } })
+      return
+    }
     let v = String(input.value).trim()
     if (!v || !/^[a-zA-Z0-9_=,.-]+$/.test(v) || v.length > 31) return fail('参数为空、过长或含无效字符')
     const common = ['pwr','cent','cfg','cache','dbg','reset']
@@ -463,6 +488,33 @@ Page({
 
   onQuickAction() {
     this.setData({ showActionModal: true, quickSelected: 14 })
+  },
+  // ========== 明文广播（借当前中继把任意明文原样发到 LoRa） ==========
+  onQuickRaw() {
+    this.setData({ showRawModal: true, rawText: '', quickSelected: 30 })
+  },
+  onRawTextInput(e) {
+    this.setData({ rawText: e.detail.value })
+  },
+  onRawCancel() {
+    this.setData({ showRawModal: false })
+  },
+  onRawConfirm() {
+    const text = String(this.data.rawText || '')
+    if (!text) {
+      wx.showToast({ title: '请输入要广播的明文', icon: 'none' })
+      return
+    }
+    // 可打印 ASCII（含 | 等），最多 31 字节（CentenCommand.value[32] 限制）
+    if (!/^[\x20-\x7e]+$/.test(text) || text.length > 31) {
+      wx.showToast({ title: '仅支持可打印 ASCII，最多 31 字节', icon: 'none' })
+      return
+    }
+    this.setData({
+      cmdText: JSON.stringify({ cmd: 'raw', value: text, time: 0 }),
+      showRawModal: false
+    })
+    this.addLog('info', '已生成明文广播指令: ' + text)
   },
   _pickBle(cmd, quickSelected, values, labels) {
     const generation = this._generation

@@ -2059,8 +2059,15 @@ static void handle_relay_cmd_frame(const char *frame, int16_t rssi, int8_t snr) 
 static char manageTx[34];
 static uint32_t manageDue;
 static bool manageSending, manageLocal;
+
+/* raw 明文广播发射队列：把小程序写好的明文单帧发到 LoRa，本机不执行。
+ * 忙互斥与 TXDONE/超时清理复用本队列。 */
+static char dtuCmdTx[34];
+static uint32_t dtuCmdDue;
+static bool dtuCmdSending;
 static void execute_command(CentenCommand *, bool, bool);
 static void report_relay_item(unsigned item, bool cache);
+static void process_command_frame(char *buf, bool from_ble);
 static bool valid_management(char *line, RelayMgmt *m) {
     if (!rm_parse(line, m, max_tx_power())) return false;
     if (!strcmp(m->op, "cfg")) return config_valid(m->value) && config_windows_valid(m->value);
@@ -2142,6 +2149,104 @@ static void service_management(void) {
     send_lora_now(manageTx);
 }
 
+/* raw: 把小程序写好的明文原样单帧广播到 LoRa，本机不执行、接收端解析以后再定。
+ * 复用 dtuCmdTx 的忙互斥与 TXDONE/超时清理。 */
+static void schedule_raw_broadcast(const char *text) {
+    if (!gLoraSw) {
+        centen_debug_printf("[RAW] off\r\n");
+        queue_ble_reply("[RAW] off");
+        return;
+    }
+    size_t len = text ? strlen(text) : 0;
+    if (!len || len > FWD_TEXT_MAX || len >= sizeof(dtuCmdTx)) {
+        centen_debug_printf("[RAW] bad len %u\r\n", (unsigned)len);
+        queue_ble_reply("[RAW] invalid");
+        return;
+    }
+    if (manageTx[0] || dtuCmdTx[0] || gOneByOneActive || gCallnameSendPending || gGetAllInfoActive) {
+        queue_ble_reply("[RAW] busy");
+        return;
+    }
+    strcpy(dtuCmdTx, text);
+    dtuCmdDue = millis();
+    if (!strcmp(text, "find")) {
+        /* 明文广播扫描帧：发出 find 后开 7s 窗口，收集其它中继的 name| 应答，
+         * 窗口关闭由 service_getallinfo 经 BLE 回传 rlist。 */
+        gGetAllInfoActive = 1;
+        gGetAllInfoUntil = millis() + 7000UL;
+        gFoundCount = 0;
+        centen_debug_printf("[RAW] scan window 7s\r\n");
+    }
+    centen_debug_printf("[RAW] queued %s\r\n", dtuCmdTx);
+    queue_ble_reply("[RAW] queued");
+}
+
+static void service_raw_broadcast(void) {
+    if (!dtuCmdTx[0] || dtuCmdSending) return;
+    uint32_t now = millis();
+    if (!gLoraSw || now - dtuCmdDue >= 30000u) {
+        dtuCmdTx[0] = 0;
+        centen_debug_printf("[RAW] expired\r\n");
+        return;
+    }
+    if (gRadioTxActive || gOneByOneActive || (gProtectRx && now - gUplinkMs < 4000u)) return;
+    dtuCmdSending = true;
+    send_lora_now(dtuCmdTx);
+}
+
+/* 空口明文帧统一分派入口：以后扩展协议只在此处按帧格式追加分支。
+ * 非 "<1..9>|..." / "R|" / "3|" 的明文帧都进这里，本机不执行、不缓存、不转发。
+ * 当前识别：
+ *   "find"        -> 随机 2~5s 后回 "name|<本机名>"
+ *   "name|<dev>"  -> gGetAllInfoActive 窗口内去重收集，窗口关闭回传 rlist
+ * 其余明文仅 [RAW RX] 留痕。 */
+static void handle_raw_rx_frame(const char *frame, int16_t rssi, int8_t snr) {
+    centen_debug_printf("[RAW RX] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
+    if (!strcmp(frame, "find")) {
+        gCallnamePending = 1;
+        gCallnameDue = millis() + 2000UL + (esp_random() % 3001UL);
+        centen_debug_printf("[RXDBG] find -> reply in %lus\r\n",
+                            (unsigned long)((gCallnameDue - millis()) / 1000UL));
+        return;
+    }
+    if (gGetAllInfoActive && !strncmp(frame, "name|", 5)) {
+        const char *nm = frame + 5;
+        int16_t slot = -1;
+        for (uint8_t i = 0; i < gFoundCount; ++i) {
+            if (strcmp(gFoundNames[i], nm) == 0) { slot = (int16_t)i; break; }
+        }
+        if (slot < 0 && gFoundCount < FOUND_NAME_MAX) {
+            slot = (int16_t)gFoundCount;
+            strncpy(gFoundNames[gFoundCount], nm, sizeof(gFoundNames[0]) - 1);
+            gFoundNames[gFoundCount][sizeof(gFoundNames[0]) - 1] = 0;
+            ++gFoundCount;
+        }
+        if (slot >= 0) {
+            gFoundRssi[slot] = (int16_t)rssi;
+            gFoundSnr[slot] = (int8_t)snr;
+        }
+        centen_debug_printf("[ALLINFO] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
+        return;
+    }
+    /* "<本机名>|pull[|125]"：点名回放本中继缓存（明文广播点名帧）。
+     * 只认本机名，命中后启动 ONEBYONE 逐条回放，不再转发。 */
+    const char *pullBar = strchr(frame, '|');
+    if (pullBar && (size_t)(pullBar - frame) == strlen(gName) &&
+        !strncmp(frame, gName, (size_t)(pullBar - frame)) &&
+        (!strcmp(pullBar, "|pull") || !strcmp(pullBar, "|pull|125"))) {
+        if (!gOneByOneActive) {
+            gPullImportant = !strcmp(pullBar, "|pull|125");
+            gOneByOneActive = 1;
+            gOneByOneDue = millis();
+            gRelaySid = (uint8_t)((gRelaySid + 1u) % 36u);
+            gRelaySendRec = gRelaySendIdx = 0;
+            centen_debug_printf("[ONE] newest first sid=%c filter=%s\r\n",
+                                (char)relay_code(gRelaySid), gPullImportant ? "125" : "all");
+        }
+        return;
+    }
+}
+
 void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr) {
     if (!size || size >= CENTEN_LORA_RX_MAX) return;
     /* Software CRC16 (trailing 2 bytes, low first). Drop frame on mismatch. */
@@ -2172,54 +2277,6 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
         handle_relay_cmd_frame(frame, rssi, snr);
         return;
     }
-    /* 整帧就是 "callname"：不做 "<1..9>|<dev>|..." 解析，
-     * 重新随机 2~5s 后回发 "name|<device>"。 */
-    if (strcmp(frame, "find") == 0) {
-        gCallnamePending = 1;
-        gCallnameDue = millis() + 2000UL + (esp_random() % 3001UL);
-        /* 前缀用 [RXDBG] 而非 [LORA RX]，避免被 sketch 误当真实帧缓存转发。 */
-        centen_debug_printf("[RXDBG] find -> reply in %lus\r\n",
-                            (unsigned long)((gCallnameDue - millis()) / 1000UL));
-        return;
-    }
-    /* getallinfo 窗口内收到其它中继回发的 "name|<设备名>"：原样上报给小程序。
-     * 这条不能走 "<1..9>|<dev>|..." 解析（首字符是 'n' 会被丢），在此单独处理。 */
-    if (gGetAllInfoActive && strncmp(frame, "name|", 5) == 0) {
-        const char *nm = frame + 5;
-        /* 去重收集：同名只记一次，信号强度取最新一次的值。 */
-        int16_t slot = -1;
-        for (uint8_t i = 0; i < gFoundCount; ++i) {
-            if (strcmp(gFoundNames[i], nm) == 0) { slot = (int16_t)i; break; }
-        }
-        if (slot < 0 && gFoundCount < FOUND_NAME_MAX) {
-            slot = (int16_t)gFoundCount;
-            strncpy(gFoundNames[gFoundCount], nm, sizeof(gFoundNames[0]) - 1);
-            gFoundNames[gFoundCount][sizeof(gFoundNames[0]) - 1] = 0;
-            ++gFoundCount;
-        }
-        if (slot >= 0) {
-            gFoundRssi[slot] = (int16_t)rssi;
-            gFoundSnr[slot] = (int8_t)snr;
-        }
-        centen_debug_printf("[ALLINFO] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
-        return;
-    }
-    // Match the entire request. Never trigger a pull on embedded text or unknown filters.
-    const char *pullBar = strchr(frame, '|');
-    if (pullBar && (size_t)(pullBar - frame) == strlen(gName) &&
-        !strncmp(frame, gName, (size_t)(pullBar - frame)) &&
-        (!strcmp(pullBar, "|pull") || !strcmp(pullBar, "|pull|125"))) {
-        if (!gOneByOneActive) {
-            gPullImportant = !strcmp(pullBar, "|pull|125");
-            gOneByOneActive = 1;
-            gOneByOneDue = millis();
-            gRelaySid = (uint8_t)((gRelaySid + 1u) % 36u);
-            gRelaySendRec = gRelaySendIdx = 0;
-            centen_debug_printf("[ONE] newest first sid=%c filter=%s\r\n",
-                                (char)relay_code(gRelaySid), gPullImportant ? "125" : "all");
-        }
-        return;
-    }
     /* "3|..." 是其它中继转发的缓存帧分片：不进入标准解析、不缓存，
      * 交给重组器；集齐一条完整记录后才用 [RELAY] 上报给蓝牙。 */
     if (frame[0] == CACHE_REPLAY_TAG && frame[1] == '|') {
@@ -2240,6 +2297,11 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     }
     return;
 #endif
+    /* 空口明文帧统一分派（find / name| / 其它留痕），见 handle_raw_rx_frame。 */
+    if (!(frame[0] >= '1' && frame[0] <= '9' && frame[1] == '|')) {
+        handle_raw_rx_frame(frame, rssi, snr);
+        return;
+    }
     char seg[12][96];
     int count = 0;
     split_pipe(frame, seg, &count, 12);
@@ -2308,6 +2370,11 @@ void centen_on_lora_tx_done(void) {
         if (!manageLocal) manageTx[0] = 0;
         queue_ble_reply("[RM] sent");
     }
+    if (dtuCmdSending) {
+        dtuCmdSending = false;
+        dtuCmdTx[0] = 0;
+        centen_debug_printf("[RAW] sent\r\n");
+    }
     if (gRadioTxActive) ++relayStats.txDone;
     if (gRadioTxPendingSlot >= 0 && gPending[gRadioTxPendingSlot].used &&
         gPending[gRadioTxPendingSlot].gen == gRadioTxGeneration) {
@@ -2323,6 +2390,11 @@ void centen_on_lora_tx_timeout(void) {
         manageSending = false;
         manageTx[0] = 0;
         queue_ble_reply("[RM] timeout");
+    }
+    if (dtuCmdSending) {
+        dtuCmdSending = false;
+        dtuCmdTx[0] = 0;
+        centen_debug_printf("[RAW] timeout\r\n");
     }
     if (gRadioTxActive) ++relayStats.timeouts;
     gRadioTxPendingSlot = -1;
@@ -2703,7 +2775,8 @@ static void process_command_frame(char *buf, bool from_ble) {
     }
 
     int scope = -1;
-    if (!parse_command(buf, &cmd, from_ble ? &scope : NULL)) {
+    /* fwd 仅用于类型 7 定位器分发（accept_single 的 forward 参数）。 */
+    if (!parse_command(buf, &cmd, &scope)) {
         centen_debug_printf("[CMD] bad cmd\r\n");
         return;
     }
@@ -2717,6 +2790,11 @@ static void process_command_frame(char *buf, bool from_ble) {
         strcmp(cmd.cmd, "bind") != 0) {
         if (!strcmp(cmd.cmd, "batch")) return; /* relay-local only */
         accept_single(cmd.deviceId,cmd.cmd,cmd.value,cmd.timeMin,from_ble,scope != 0);
+        return;
+    }
+    /* raw: 本机收到后把 value 明文原样广播到 LoRa，不执行、不解析 fwd。 */
+    if (!strcmp(cmd.cmd, "raw")) {
+        schedule_raw_broadcast(cmd.value);
         return;
     }
     bool forward = from_ble && (scope == 1 || (scope < 0 && strcmp(cmd.cmd,"batch")));
@@ -2930,6 +3008,7 @@ void centen_loop(void) {
     }
     service_replies();
     service_management();
+    service_raw_broadcast();
     service_relay_fwd();
     service_callname();
     service_getallinfo();

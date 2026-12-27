@@ -60,6 +60,7 @@
       <button class="quick-btn {{quickSelected === 24 ? 'quick-active' : ''}}" wx:if="{{!useBle}}" bindtap="onQuickBindImu">📟 绑定IMU卡</button>
       <button class="quick-btn {{quickSelected === 25 ? 'quick-active' : ''}}" wx:if="{{scope !== 'all'}}" bindtap="onQuickRelayName">📝 修改设备名</button>
       <button class="quick-btn {{quickSelected === 4 ? 'quick-active' : ''}}" bindtap="onQuickDebug">🐛 开关Debug</button>
+      <button class="quick-btn {{quickSelected === 30 ? 'quick-active' : ''}}" bindtap="onQuickRaw">📢 明文广播</button>
       <button class="quick-btn" wx:if="{{useBle}}" bindtap="onOpenWifiModal">📶 设置WiFi</button>
     </view>
   </view>
@@ -82,6 +83,24 @@
       <view class="modal-footer">
         <button class="modal-btn modal-btn-cancel" bindtap="onCloseWifiModal">取消</button>
         <button class="modal-btn modal-btn-confirm" disabled="{{wifiSending}}" bindtap="onWifiSubmit">{{wifiSending ? '下发中...' : '发送配网'}}</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 明文广播弹框 -->
+  <view class="modal-overlay" wx:if="{{showRawModal}}" bindtap="onRawCancel">
+    <view class="modal-container" catchtap="noop">
+      <view class="modal-title">📢 明文广播</view>
+      <view class="modal-body">
+        <view class="action-input-row">
+          <text class="action-input-label">明文</text>
+          <input class="action-input" value="{{rawText}}" bindinput="onRawTextInput" placeholder="如 ABC|111|33，原样发到 LoRa" />
+        </view>
+        <view class="action-hint">将生成：{"cmd":"raw","value":明文,"time":0}。由当前中继原样发到 LoRa 空口，本机不执行、接收端如何解析以后再说。仅可打印 ASCII，最多 31 字节。</view>
+      </view>
+      <view class="modal-footer">
+        <button class="modal-btn modal-btn-cancel" bindtap="onRawCancel">取消</button>
+        <button class="modal-btn modal-btn-confirm" bindtap="onRawConfirm">确定</button>
       </view>
     </view>
   </view>

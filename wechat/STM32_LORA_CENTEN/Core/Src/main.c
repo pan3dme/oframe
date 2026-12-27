@@ -9,7 +9,7 @@
  */
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
-// STM32 HAL åº“ä¸»å¤´æ–‡ä»¶ï¼ŒåŒ…å«æ‰€ï¿½?HAL é©±åŠ¨æ¥å£
+// STM32 HAL ¿âÖ÷Í·ÎÄ¼ş£¬°üº¬Ëù??HAL Çı¶¯½Ó¿Ú
 #include "main.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -22,20 +22,20 @@
 #include "centen_recovery.h"
 #include "centen_relay.h"
   #include "common_test.h"  /* device-name/msg-type helpers (project-local Common/) */
-#include "pan3029_port.h" // PAN3029 ç¡¬ä»¶ç«¯å£é€‚é…å±‚å¤´æ–‡ä»¶
-#include "pan3029_rf.h"   // PAN3029 LoRa å°„é¢‘é©±åŠ¨å¤´æ–‡ï¿½?
-#include "radio.h"        // LoRa å°„é¢‘å‚æ•°é…ç½® (DEFAULT_FREQ/DEFAULT_SF ï¿½?
+#include "pan3029_port.h" // PAN3029 Ó²¼ş¶Ë¿ÚÊÊÅä²ãÍ·ÎÄ¼ş
+#include "pan3029_rf.h"   // PAN3029 LoRa ÉäÆµÇı¶¯Í·ÎÄ??
+#include "radio.h"        // LoRa ÉäÆµ²ÎÊıÅäÖÃ (DEFAULT_FREQ/DEFAULT_SF ??
 #include "crc.h"          // CRC16-CCITT (SW frame check)
-#include "stdio.h"        // æ ‡å‡†è¾“å…¥è¾“å‡ºåº“ï¼Œç”¨äº printf è°ƒè¯•è¾“å‡º
-#include "stdlib.h"       // æ ‡å‡†åº“å‡½æ•°ï¼Œæä¾› atoi() ç­‰å·¥å…·å‡½ï¿½?
-#include "string.h"       // å­—ç¬¦ä¸²å¤„ç†åº“ï¼Œæï¿½?memcpy/strncmp/memset ç­‰å‡½ï¿½?
+#include "stdio.h"        // ±ê×¼ÊäÈëÊä³ö¿â£¬ÓÃÓÚ printf µ÷ÊÔÊä³ö
+#include "stdlib.h"       // ±ê×¼¿âº¯Êı£¬Ìá¹© atoi() µÈ¹¤¾ßº¯??
+#include "string.h"       // ×Ö·û´®´¦Àí¿â£¬Ìá??memcpy/strncmp/memset µÈº¯??
 
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
 
-/* DTU å‘é€é˜Ÿåˆ—ï¼šç¯å½¢ç¼“å†²åŒºï¼Œæ¯æ¡æ¶ˆæ¯æœ€ï¿½?256 å­—èŠ‚ï¼Œæœ€ï¿½?5 ï¿½?*/
+/* DTU ·¢ËÍ¶ÓÁĞ£º»·ĞÎ»º³åÇø£¬Ã¿ÌõÏûÏ¢×î??256 ×Ö½Ú£¬×î??5 ??*/
 #define DTU_QUEUE_SIZE 5
 #define DTU_MSG_MAX_LEN 384
 
@@ -43,22 +43,22 @@
  * proof). Platform polls e.g. "PING1200"; the number in the frame IS the
  * timeout window in seconds. Lost heartbeat -> link broken -> RST DTU,
  * then report "8|dev|DTURST|PING<win>| once the link recovers */
-#define DTU_PING_WIN_DEFAULT_MS 3600000u /* å¹³å°æœªå‘ PING<N> å‰çš„é»˜è®¤çœ‹é—¨ç‹—çª—å£ 1 å°æ—¶
-                                          *ï¼ˆé¦–æ¡å¸¦æ•°å­— PING åˆ°è¾¾åç²¾ç¡®è¦†ç›–ï¼‰ */
+#define DTU_PING_WIN_DEFAULT_MS 3600000u /* Æ½Ì¨Î´·¢ PING<N> Ç°µÄÄ¬ÈÏ¿´ÃÅ¹·´°¿Ú 1 Ğ¡Ê±
+                                          *£¨Ê×Ìõ´øÊı×Ö PING µ½´ïºó¾«È·¸²¸Ç£© */
 static uint32_t dtuPingWinMs      = DTU_PING_WIN_DEFAULT_MS;
 static uint32_t dtuLastPingTick   = 0;       /* HAL_GetTick() of last PING */
 static uint8_t  dtuPingGot        = 0;       /* 1 = at least one PING seen */
 static uint32_t dtuPingGraceStart = 0;       /* grace start (boot / post-RST) */
-static uint8_t  configBootSent = 1;  /* é…ç½®å¸§å¾…ä¸ŠæŠ¥ï¼šå¼€æœºç½® 1ï¼ˆæ¯æ¬¡é‡å¯å¾…å‘ï¼‰ï¼Œä¼‘çœ å”¤é†’é‡ç½® 1ï¼Œé¦–æ¬¡å¯¹æ—¶åæ¸… 0 */
+static uint8_t  configBootSent = 1;  /* ÅäÖÃÖ¡´ıÉÏ±¨£º¿ª»úÖÃ 1£¨Ã¿´ÎÖØÆô´ı·¢£©£¬ĞİÃß»½ĞÑÖØÖÃ 1£¬Ê×´Î¶ÔÊ±ºóÇå 0 */
 /* IWDG: nominal 10s; budget against the fastest LSI, not an exact ten seconds. */
-#define WDG_IWDG_RELOAD 1561u        /* LSI 40kHz/256 â‰ˆ 156Hz â†’ 1561 è®¡æ•° â‰ˆ 10s */
-#define WDG_STREAK_MAGIC CENTEN_BOOT_COOKIE   /* BKP DR1 é­”æœ¯å­—ï¼šDR2 = è¿ç»­å’¬ç‹—è®¡æ•°ï¼ˆè·¨å¤ä½ä¿æŒï¼‰ */
+#define WDG_IWDG_RELOAD 1561u        /* LSI 40kHz/256 ¡Ö 156Hz ¡ú 1561 ¼ÆÊı ¡Ö 10s */
+#define WDG_STREAK_MAGIC CENTEN_BOOT_COOKIE   /* BKP DR1 Ä§Êõ×Ö£ºDR2 = Á¬ĞøÒ§¹·¼ÆÊı£¨¿ç¸´Î»±£³Ö£© */
 static uint32_t wdgStreak = 0;       /* Clear only after 60s of stable local services. */
-static uint8_t  wdgIwdgBoot = 0;     /* 1=æœ¬æ¬¡å¤ä½ç”± IWDG å’¬ç‹—å¼•èµ·ï¼Œè”ç½‘åä¸ŠæŠ¥ rst_iwdg */
-static uint8_t  wdgPorBoot = 0;      /* 1=æœ¬æ¬¡å¤ä½ç”±æ–­ç”µé‡å¯å¼•èµ·ï¼Œè”ç½‘åä¸ŠæŠ¥ rst_por */
-#define RF_CHK_INTERVAL_MS 30000u   /* RF å¥åº·æ¢é’ˆå‘¨æœŸï¼š30s ä¸€æ¬¡ */
-#define RF_CHK_FAIL_LIMIT  3u       /* è¿ç»­ 3 æ¬¡å›è¯»å¼‚å¸¸ â†’ é‡åˆå§‹åŒ–å°„é¢‘ */
-static uint32_t rfChkTick = 0;       /* æ¢é’ˆèŠ‚æµæ—¶é—´æˆ³ */
+static uint8_t  wdgIwdgBoot = 0;     /* 1=±¾´Î¸´Î»ÓÉ IWDG Ò§¹·ÒıÆğ£¬ÁªÍøºóÉÏ±¨ rst_iwdg */
+static uint8_t  wdgPorBoot = 0;      /* 1=±¾´Î¸´Î»ÓÉ¶ÏµçÖØÆôÒıÆğ£¬ÁªÍøºóÉÏ±¨ rst_por */
+#define RF_CHK_INTERVAL_MS 30000u   /* RF ½¡¿µÌ½ÕëÖÜÆÚ£º30s Ò»´Î */
+#define RF_CHK_FAIL_LIMIT  3u       /* Á¬Ğø 3 ´Î»Ø¶ÁÒì³£ ¡ú ÖØ³õÊ¼»¯ÉäÆµ */
+static uint32_t rfChkTick = 0;       /* Ì½Õë½ÚÁ÷Ê±¼ä´Á */
 static uint32_t bootResetFlags, bootBackoffMs;
 static uint16_t recoveryBootReason;
 static uint8_t recoveryBootReportPending;
@@ -70,32 +70,32 @@ static uint32_t uartRebuildTick, uartErrorSeen;
 static uint8_t dtuAutoResets, dtuNoReplyResets, dtuLocalReplySeen;
 static uint32_t dtuNextAutoReset, dtuLastLocalReplyTick, dtuLastAutoResetTick;
 static uint32_t dtuTimeQueryTick = 0; /* last nettime attempt (independent backoff) */
-static uint8_t  rfChkFails = 0;      /* è¿ç»­å›è¯»å¼‚å¸¸è®¡æ•°ï¼ˆæˆåŠŸæ¸…é›¶ï¼‰ */
+static uint8_t  rfChkFails = 0;      /* Á¬Ğø»Ø¶ÁÒì³£¼ÆÊı£¨³É¹¦ÇåÁã£© */
 
 typedef struct {
-  char buf[DTU_MSG_MAX_LEN]; // æ¶ˆæ¯å†…å®¹
-  uint16_t len;              // æ¶ˆæ¯é•¿åº¦
+  char buf[DTU_MSG_MAX_LEN]; // ÏûÏ¢ÄÚÈİ
+  uint16_t len;              // ÏûÏ¢³¤¶È
 } DtuQueueItem_t;
 
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER "V1.14"                // æ¼”ç¤ºç‰ˆæœ¬ï¿½?
+#define DEMO_VER "V1.14"                // ÑİÊ¾°æ±¾??
 
-#define RX_LEN 96             // LoRa æ¥æ”¶ç¼“å†²åŒºæœ€å¤§é•¿åº¦ï¼ˆå­—èŠ‚ï¿½?
-#define LORA_SILENT_REPORT_MS 600000u  // LoRa é™é»˜çœ‹é—¨ç‹—é˜ˆå€¼ï¼ˆå·¥ä½œåŒºé—´å†…è¿ç»­ 10 åˆ†é’Ÿæ— å¸§å³ä¸ŠæŠ¥ï¼‰
+#define RX_LEN 96             // LoRa ½ÓÊÕ»º³åÇø×î´ó³¤¶È£¨×Ö½Ú??
+#define LORA_SILENT_REPORT_MS 600000u  // LoRa ¾²Ä¬¿´ÃÅ¹·ãĞÖµ£¨¹¤×÷Çø¼äÄÚÁ¬Ğø 10 ·ÖÖÓÎŞÖ¡¼´ÉÏ±¨£©
 #define CENTEN_LORA_TX_MAX 36 /* max bytes sent in one LoRa frame (truncated) */
 #define CENTEN_MSG_RELAY_CMD 7 /* relay-to-relay command forward (legacy type 7 unused on air) */
-/* LoRa æ¥æ”¶åå»¶æ—¶ä¸‹å‘æ—¶é—´ï¼ˆmsï¼‰ï¼šæŒ‡ä»¤ï¿½?upgps ï¿½?1000ï¼Œå¯¹æ—¶å¸§ï¿½?1500 */
+/* LoRa ½ÓÊÕºóÑÓÊ±ÏÂ·¢Ê±¼ä£¨ms£©£ºÖ¸Áî??upgps ??1000£¬¶ÔÊ±Ö¡??1500 */
 #define LORA_CMD_DELAY_MS      800 // Individual and batch downlinks share the same delay.
 #define LORA_SYNCTIME_DELAY_MS 2300 // after uplink: wait past cmd frame air time (~1.0s @SF11) before timesync reply
 
-/* Work mode - å·¥ä½œæ¨¡å¼å®šä¹‰ */
-#define MODE_RX 1   // æ¥æ”¶æ¨¡å¼
-/* MODE_TX å·²åˆ é™¤ï¼šè¿›å…¥è¯¥æ¨¡å¼çš„å”¯ä¸€é€”å¾„æ˜¯æŒ‰ï¿½?K2ï¼ŒK2 ç§»é™¤åæ— è§¦å‘æºï¼Œ
- * è¿åŒ do_tx_send() / txMsg / lastTxTick ä¸€å¹¶ç§»é™¤ï¿½?
- * æ¢å¤å®šæ—¶å‘å°„æ—¶æŠŠ #define MODE_TX 2 è¡¥å›å³å¯ */
+/* Work mode - ¹¤×÷Ä£Ê½¶¨Òå */
+#define MODE_RX 1   // ½ÓÊÕÄ£Ê½
+/* MODE_TX ÒÑÉ¾³ı£º½øÈë¸ÃÄ£Ê½µÄÎ¨Ò»Í¾¾¶ÊÇ°´??K2£¬K2 ÒÆ³ıºóÎŞ´¥·¢Ô´£¬
+ * Á¬Í¬ do_tx_send() / txMsg / lastTxTick Ò»²¢ÒÆ³ı??
+ * »Ö¸´¶¨Ê±·¢ÉäÊ±°Ñ #define MODE_TX 2 ²¹»Ø¼´¿É */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -104,31 +104,31 @@ typedef struct {
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
-/* hcan(CAN) / hi2c1(I2C) å·²åˆ é™¤ï¼š
- * ä¸¤è€…çš„ MX_xxx_Init() åœ¨æ•´ä¸ªå·¥ç¨‹é‡Œä»æœªå®šä¹‰ä¹Ÿä»æœªè°ƒç”¨ï¼Œ
- * ï¿½?CAN / I2C å¤–è®¾ä»æœªè¢«åˆå§‹åŒ–è¿‡ï¼Œå±äºæ­»ä»£ç ï¼Œ
- * è¿åŒ MSP åˆå§‹åŒ–å‡½æ•°ã€CAN çš„ä¸¤ï¿½?ISRã€HAL é©±åŠ¨ï¿½?.ioc å¼•è„šä¸€å¹¶ç§»ï¿½?*/
-SPI_HandleTypeDef hspi1; // SPI1 ç”¨äº LoRa PAN3029ï¼ˆç¡¬ï¿½?SPIï¿½?
+/* hcan(CAN) / hi2c1(I2C) ÒÑÉ¾³ı£º
+ * Á½ÕßµÄ MX_xxx_Init() ÔÚÕû¸ö¹¤³ÌÀï´ÓÎ´¶¨ÒåÒ²´ÓÎ´µ÷ÓÃ£¬
+ * ??CAN / I2C ÍâÉè´ÓÎ´±»³õÊ¼»¯¹ı£¬ÊôÓÚËÀ´úÂë£¬
+ * Á¬Í¬ MSP ³õÊ¼»¯º¯Êı¡¢CAN µÄÁ½??ISR¡¢HAL Çı¶¯??.ioc Òı½ÅÒ»²¢ÒÆ??*/
+SPI_HandleTypeDef hspi1; // SPI1 ÓÃÓÚ LoRa PAN3029£¨Ó²??SPI??
 UART_HandleTypeDef huart1;
-UART_HandleTypeDef huart3; // USART3 ç”¨äº DTU é€šä¿¡
+UART_HandleTypeDef huart3; // USART3 ÓÃÓÚ DTU Í¨ĞÅ
 
 static char deviceName[16] = "v0-100"; /* default; bindDeviceId renames+persists */
  
 /* USER CODE BEGIN PV */
 
 
-// å·¥ä½œæ¨¡å¼ç›¸å…³
+// ¹¤×÷Ä£Ê½Ïà¹Ø
 
-static uint8_t workMode = MODE_RX;     // å½“å‰å·¥ä½œæ¨¡å¼ï¼ˆRX/TX/IDLEï¿½?
-                                       // ï¼ˆtxMsg/lastTxTick å·²éš do_tx_send ç§»é™¤ï¿½?
-                                       //   åŸæŒ‰é”®æ¶ˆæŠ–æ—¶é—´æˆ³å·²éš K1/K2 ç§»é™¤ï¿½?
+static uint8_t workMode = MODE_RX;     // µ±Ç°¹¤×÷Ä£Ê½£¨RX/TX/IDLE??
+                                       // £¨txMsg/lastTxTick ÒÑËæ do_tx_send ÒÆ³ı??
+                                       //   Ô­°´¼üÏû¶¶Ê±¼ä´ÁÒÑËæ K1/K2 ÒÆ³ı??
 
-/* LoRa receive buffers - LoRa æ¥æ”¶ç¼“å†²ï¿½?*/
+/* LoRa receive buffers - LoRa ½ÓÊÕ»º³å??*/
 
 extern struct RxDoneMsg
-    RxDoneParams; // å¤–éƒ¨å£°æ˜ï¼šæ¥æ”¶å®Œæˆæ—¶çš„æ¶ˆæ¯ç»“æ„ä½“ï¼ˆåœ¨é©±åŠ¨ä¸­å®šä¹‰ï¼‰
+    RxDoneParams; // Íâ²¿ÉùÃ÷£º½ÓÊÕÍê³ÉÊ±µÄÏûÏ¢½á¹¹Ìå£¨ÔÚÇı¶¯ÖĞ¶¨Òå£©
 
-/* DTU (USART3) æ¥æ”¶ç¼“å†²ï¿½?*/
+/* DTU (USART3) ½ÓÊÕ»º³å??*/
 static CentenFramer dtuFrame;
 static uint32_t dtuOverflowSeen;
 static uint32_t dtuRecoveryStart;
@@ -158,17 +158,22 @@ static RelayQuery relayInfo;
 static RelayStats relayStats;
 static uint32_t uptimeTick, uptimeSeconds;
 static uint32_t radioTxTimeouts;
+/* raw plaintext broadcast queue: text from mini program sent verbatim to LoRa,
+ * never executed locally. */
+static char dtuCmdBroadcast[36];
+static uint32_t dtuCmdDue;
+static uint8_t dtuCmdSending;
 static uint32_t radioRxRejected;
 static uint32_t radioJobsDropped;
 #define DTU_RECOVERY_GRACE_MS 180000u
 #if DTU_WIN_GATE
-#define DTU_LINK_ON() (prevInWorkWindow) /* å·¥ä½œåŒºé—´å†…æ‰è§†ä¸º DTU é“¾è·¯æ´»è·ƒ */
+#define DTU_LINK_ON() (prevInWorkWindow) /* ¹¤×÷Çø¼äÄÚ²ÅÊÓÎª DTU Á´Â·»îÔ¾ */
 #else
 #define DTU_LINK_ON() (1u)
 #endif
 #define DTU_QUERY_WAIT_MS 5000u
-#define DTU_FIRST_QUERY_MS 3000u /* å¼€æœºé¦–æŸ¥ DTU å‰æœ€çŸ­å»¶æ—¶ï¼šåªç»™ DTU ä¸Šç”µç¨³å®šï¼Œ
-                                  * ä¹‹åå…¨éƒ¨äº‹ä»¶é©±åŠ¨ï¼ˆæŸ¥è¯¢æ— åº”ç­”è‡ªåŠ¨é‡è¯•ï¼‰ */
+#define DTU_FIRST_QUERY_MS 3000u /* ¿ª»úÊ×²é DTU Ç°×î¶ÌÑÓÊ±£ºÖ»¸ø DTU ÉÏµçÎÈ¶¨£¬
+                                  * Ö®ºóÈ«²¿ÊÂ¼şÇı¶¯£¨²éÑ¯ÎŞÓ¦´ğ×Ô¶¯ÖØÊÔ£© */
 #define DTU_CSQ_PROBE_MS 60000u  /* local liveness probe while network time is missing */
 #define DTU_RESET_BACKOFF_MAX_MS 3600000u /* cap local-silence DTU reset backoff at 1h */
 #define DTU_RESET_HEALTHY_MS 600000u      /* 10min healthy local replies clear reset backoff */
@@ -187,49 +192,49 @@ static LoraJob loraJobs[LORA_JOB_COUNT];
 extern int centen_radio_spi_failed(void);
 extern void centen_radio_spi_clear(void);
 
-static uint32_t dtuCsqTick = 0;      // nettime æŸ¥è¯¢å®šæ—¶å™¨ï¼šè®°å½•ä¸Šæ¬¡å‘é€æ—¶ï¿½?
-static char     dtuIccidStr[24] = ""; // SIM ï¿½?ICCIDï¿½?0 ä½ï¼Œç»­è´¹/æ¢å¡æ ¸å¯¹ç”¨ï¼‰
-static uint8_t  dtuIccidGot = 0;     // 1=å·²è·å–åˆ° ICCIDï¼Œä¸å†é‡å¤æŸ¥ï¿½?
-static char     dtuImsiStr[24] = ""; // SIM ï¿½?IMSIï¿½?5 ä½ï¼Œç”¨æˆ·è¯†åˆ«ç ï¼‰
-static uint8_t  dtuImsiGot = 0;      // 1=å·²è·å–åˆ° IMSIï¼Œä¸å†é‡å¤æŸ¥ï¿½?
-static uint32_t dtuIccidTick = 0;    // ICCID/IMSI æŸ¥è¯¢ç‹¬ç«‹å®šæ—¶å™¨ï¼ˆæ‹¿åˆ°ç½‘ç»œæ—¶é—´åæ‰å¯åŠ¨ï¿½?
-static uint32_t dtuCsqAnswerTick = 0; // æœ€è¿‘ä¸€æ¬¡æ”¶ï¿½?CSQ åº”ç­”çš„æ—¶åˆ»ï¼ˆ0=è¿˜æ²¡æ”¶åˆ°è¿‡ï¼‰
-static uint8_t  dtuRstByCsq = 0;     // 1=ï¿½?CSQ æ­»æœºå¤ä½ï¿½?DTUï¼Œæ¢å¤è”ç½‘åä¸ŠæŠ¥ä¸€æ¬¡å‘ŠçŸ¥æœåŠ¡å™¨
-static uint32_t syncReportDue = 0;   // ä¸ŠæŠ¥åˆ°æœŸæ—¶åˆ»ï¼ˆnettime æˆåŠŸåå»¶ï¿½?10 ç§’ï¼Œ0=æ— å¾…æŠ¥ï¼‰
-static uint32_t dtuTimestamp = 0;    // DTU ç½‘ç»œæ—¶é—´ Unix æ—¶é—´æˆ³ï¼ˆç§’ï¼‰
-static uint32_t dtuSyncTick = 0;     // å¯¹æ—¶æ—¶çš„ HAL_GetTick() å€¼ï¼Œç”¨äºå®æ—¶è®¡ç®—
-static uint8_t dtuTimeValid = 0;     // ç½‘ç»œæ—¶é—´æ˜¯å¦å·²è·å–æˆï¿½?
-static int dtuCsqRssi = 0;           // DTU CSQ ä¿¡å·å¼ºåº¦ï¿½?
-static uint8_t dtuNetTimeFailCount = 0;  // DTU ç½‘ç»œæ—¶é—´è¿ç»­å¤±è´¥è®¡æ•°å™¨ï¼ˆè¾¾åˆ° 3 æ¬¡å¤ï¿½?DTUï¿½?
-static uint32_t rtcSendCount = 0;    // å¯¹æ—¶ä¸ŠæŠ¥è®¡æ•°ï¿½?
+static uint32_t dtuCsqTick = 0;      // nettime ²éÑ¯¶¨Ê±Æ÷£º¼ÇÂ¼ÉÏ´Î·¢ËÍÊ±??
+static char     dtuIccidStr[24] = ""; // SIM ??ICCID??0 Î»£¬Ğø·Ñ/»»¿¨ºË¶ÔÓÃ£©
+static uint8_t  dtuIccidGot = 0;     // 1=ÒÑ»ñÈ¡µ½ ICCID£¬²»ÔÙÖØ¸´²é??
+static char     dtuImsiStr[24] = ""; // SIM ??IMSI??5 Î»£¬ÓÃ»§Ê¶±ğÂë£©
+static uint8_t  dtuImsiGot = 0;      // 1=ÒÑ»ñÈ¡µ½ IMSI£¬²»ÔÙÖØ¸´²é??
+static uint32_t dtuIccidTick = 0;    // ICCID/IMSI ²éÑ¯¶ÀÁ¢¶¨Ê±Æ÷£¨ÄÃµ½ÍøÂçÊ±¼äºó²ÅÆô¶¯??
+static uint32_t dtuCsqAnswerTick = 0; // ×î½üÒ»´ÎÊÕ??CSQ Ó¦´ğµÄÊ±¿Ì£¨0=»¹Ã»ÊÕµ½¹ı£©
+static uint8_t  dtuRstByCsq = 0;     // 1=??CSQ ËÀ»ú¸´Î»??DTU£¬»Ö¸´ÁªÍøºóÉÏ±¨Ò»´Î¸æÖª·şÎñÆ÷
+static uint32_t syncReportDue = 0;   // ÉÏ±¨µ½ÆÚÊ±¿Ì£¨nettime ³É¹¦ºóÑÓ??10 Ãë£¬0=ÎŞ´ı±¨£©
+static uint32_t dtuTimestamp = 0;    // DTU ÍøÂçÊ±¼ä Unix Ê±¼ä´Á£¨Ãë£©
+static uint32_t dtuSyncTick = 0;     // ¶ÔÊ±Ê±µÄ HAL_GetTick() Öµ£¬ÓÃÓÚÊµÊ±¼ÆËã
+static uint8_t dtuTimeValid = 0;     // ÍøÂçÊ±¼äÊÇ·ñÒÑ»ñÈ¡³É??
+static int dtuCsqRssi = 0;           // DTU CSQ ĞÅºÅÇ¿¶È??
+static uint8_t dtuNetTimeFailCount = 0;  // DTU ÍøÂçÊ±¼äÁ¬ĞøÊ§°Ü¼ÆÊıÆ÷£¨´ïµ½ 3 ´Î¸´??DTU??
+static uint32_t rtcSendCount = 0;    // ¶ÔÊ±ÉÏ±¨¼ÆÊı??
 static uint8_t localTxPower = DEFAULT_PWR; /* Persisted with the complete settings snapshot. */
 static uint32_t currentFreqHz = DEFAULT_FREQ; /* lorahz: saved separately, applied on RF wake */
 static uint16_t cacheLimit = 100u;  /* LoRa replay cache limit (10~100), persisted separately */
-static int batteryValue = 85;    /* ç”µé‡(%): æ¯æ¬¡å¯¹æ—¶ä¸ŠæŠ¥å‰ ADC å®æµ‹åˆ·æ–°ï¼Œåˆå€¼ 85 */
-static char configStr[32] = "30,0M,0M"; // é»˜è®¤é…ç½®: 30åˆ†é’Ÿä¸ŠæŠ¥å‘¨æœŸ,å¼€æœºæ—¶é—´0M,æ¥æ”¶æ—¶é—´0Mï¼ˆå¯é€šè¿‡DTUä¿®æ”¹ï¼‰ï¿½?
-static char centerStr[32] = "";      // å†œåœºä¸­å¿ƒåæ ‡ "lat,lng"ï¼ˆç©º=æœªè®¾ç½®ï¼‰
-/* ä¸­å¿ƒåæ ‡æ•°å€¼ç¼“å­˜ï¼ˆ1e-5 åº¦ï¼‰ï¼šè¿˜åŸå­è®¾å¤‡"ç›¸å¯¹åç§»"ä¸ŠæŠ¥ç”¨ï¿½?
- * ï¿½?centerStr ï¿½?åŠ è½½Flash / MAPCT è®¾ç½® ä¸¤å¤„åŒæ­¥ */
+static int batteryValue = 85;    /* µçÁ¿(%): Ã¿´Î¶ÔÊ±ÉÏ±¨Ç° ADC Êµ²âË¢ĞÂ£¬³õÖµ 85 */
+static char configStr[32] = "30,0M,0M"; // Ä¬ÈÏÅäÖÃ: 30·ÖÖÓÉÏ±¨ÖÜÆÚ,¿ª»úÊ±¼ä0M,½ÓÊÕÊ±¼ä0M£¨¿ÉÍ¨¹ıDTUĞŞ¸Ä£©??
+static char centerStr[32] = "";      // Å©³¡ÖĞĞÄ×ø±ê "lat,lng"£¨¿Õ=Î´ÉèÖÃ£©
+/* ÖĞĞÄ×ø±êÊıÖµ»º´æ£¨1e-5 ¶È£©£º»¹Ô­×ÓÉè±¸"Ïà¶ÔÆ«ÒÆ"ÉÏ±¨ÓÃ??
+ * ??centerStr ??¼ÓÔØFlash / MAPCT ÉèÖÃ Á½´¦Í¬²½ */
 static int32_t relayCenterLat = 0;
 static int32_t relayCenterLng = 0;
 static uint8_t relayCenterValid = 0;
 
-/* DTU å‘é€é˜Ÿåˆ—å˜ï¿½?*/
+/* DTU ·¢ËÍ¶ÓÁĞ±ä??*/
 static DtuQueueItem_t dtuQueue[DTU_QUEUE_SIZE];
-static uint8_t dtuQueueHead = 0;     // å‡ºé˜Ÿç´¢å¼•
-static uint8_t dtuQueueTail = 0;     // å…¥é˜Ÿç´¢å¼•
-static uint8_t dtuQueueCount = 0;    // å½“å‰é˜Ÿåˆ—ä¸­çš„æ¶ˆæ¯æ•°é‡
-static uint32_t dtuWinDropped = 0; /* å·¥ä½œåŒºé—´å¤–ä¸¢å¼ƒçš„ä¸ŠæŠ¥æ¡æ•°ç»Ÿè®¡ */
-static uint32_t dtuLastSendTick = 0; // ä¸Šæ¬¡å‘é€æ—¶é—´æˆ³ï¼ˆç”¨ï¿½?100ms é—´éš”æ§åˆ¶ï¿½?
+static uint8_t dtuQueueHead = 0;     // ³ö¶ÓË÷Òı
+static uint8_t dtuQueueTail = 0;     // Èë¶ÓË÷Òı
+static uint8_t dtuQueueCount = 0;    // µ±Ç°¶ÓÁĞÖĞµÄÏûÏ¢ÊıÁ¿
+static uint32_t dtuWinDropped = 0; /* ¹¤×÷Çø¼äÍâ¶ªÆúµÄÉÏ±¨ÌõÊıÍ³¼Æ */
+static uint32_t dtuLastSendTick = 0; // ÉÏ´Î·¢ËÍÊ±¼ä´Á£¨ÓÃ??100ms ¼ä¸ô¿ØÖÆ??
 
-/* Flash é…ç½®å­˜å‚¨
- * åŒä¸€é¡µå†…åˆ†åŒºå­˜æ”¾ï¼ˆFlash æ“¦é™¤ä»¥é¡µä¸ºå•ä½ï¼Œä»»ä½•ä¸€é¡¹å†™å…¥éƒ½è¦æ•´é¡µé‡å†™ï¼‰ï¿½?
- *   +0  : CONFIG_MAGIC(4B) + å¯¹æ—¶é…ç½®å­—ç¬¦ï¿½?32B)
- *   +64 : CENTER_MAGIC(4B) + å†œåœºä¸­å¿ƒåæ ‡å­—ç¬¦ï¿½?32B) */
-#define CONFIG_FLASH_ADDR 0x0800FC00 // Flash æœ€åä¸€é¡µï¼ˆSTM32F103C8T6 64KBï¿½?
-#define CONFIG_MAGIC 0xA5A5A5A5      // æœ‰æ•ˆæ•°æ®æ ‡å¿—
-#define CENTER_FLASH_OFF 64          // å†œåœºä¸­å¿ƒåæ ‡åŒºåœ¨é…ç½®é¡µå†…çš„åï¿½?
-#define CENTER_MAGIC 0x5A5A5A5A      // ä¸­å¿ƒåæ ‡æœ‰æ•ˆæ•°æ®æ ‡å¿—
+/* Flash ÅäÖÃ´æ´¢
+ * Í¬Ò»Ò³ÄÚ·ÖÇø´æ·Å£¨Flash ²Á³ıÒÔÒ³Îªµ¥Î»£¬ÈÎºÎÒ»ÏîĞ´Èë¶¼ÒªÕûÒ³ÖØĞ´£©??
+ *   +0  : CONFIG_MAGIC(4B) + ¶ÔÊ±ÅäÖÃ×Ö·û??32B)
+ *   +64 : CENTER_MAGIC(4B) + Å©³¡ÖĞĞÄ×ø±ê×Ö·û??32B) */
+#define CONFIG_FLASH_ADDR 0x0800FC00 // Flash ×îºóÒ»Ò³£¨STM32F103C8T6 64KB??
+#define CONFIG_MAGIC 0xA5A5A5A5      // ÓĞĞ§Êı¾İ±êÖ¾
+#define CENTER_FLASH_OFF 64          // Å©³¡ÖĞĞÄ×ø±êÇøÔÚÅäÖÃÒ³ÄÚµÄÆ«??
+#define CENTER_MAGIC 0x5A5A5A5A      // ÖĞĞÄ×ø±êÓĞĞ§Êı¾İ±êÖ¾
 
 /* Legacy V1.2 name/power formats: read-only migration support. */
 #define NAME_RECORD_OFF 256
@@ -237,7 +242,7 @@ static uint32_t dtuLastSendTick = 0; // ä¸Šæ¬¡å‘é€æ—¶é—´æˆ³ï¼ˆç”¨ï¿½?100ms é—´
 #define NAME_COMMIT     0x4E414D31u /* "NAM1" */
 
 /* txpower persistence: 16-byte record at +320 inside the config page
- * (magic, power, ~power, commit) ï¿½ï¿½ inverse check instead of CRC. */
+ * (magic, power, ~power, commit) ?? inverse check instead of CRC. */
 #define POWER_REC_OFF   320u
 #define POWER_MAGIC     0x52574F50u /* "POWR" */
 #define POWER_COMMIT    0x52573031u /* "POW1" */
@@ -260,113 +265,113 @@ typedef struct {
   uint32_t commit;   /* NAME_COMMIT, written last */
 } CentenNameRecord;
 
-/* å·¥ä½œæ—¶é—´ 62 è¿›åˆ¶å­—å…¸
- * é…ç½®ä¸²æ ¼ï¿½? "<å‘¨æœŸåˆ†é’Ÿ>,<å·¥ä½œæ—¶é—´2å­—ç¬¦>"ï¼Œå¦‚ "30,0M"
- * @note é¡ºåºå¿…é¡»ä¸¥æ ¼ï¿½? æ•°å­— + å¤§å†™å­—æ¯ + å°å†™å­—æ¯ï¼ˆå…± 62 ä¸ªï¼‰
- *       å·²ç”¨å®é…å€¼æ ¸ï¿½? "00"=00:00~01:00, "0G"=00:00~17:00, "38"=10:00~20:00
- *       å…¶ä¸­ "0G" æ˜¯å”¯ä¸€èƒ½åŒºåˆ†å¤§å°å†™å—é¡ºåºçš„åˆ¤ä¾‹ï¼Œä¸€æ—¦å¯¹è°ƒç»“æœå°±å˜æˆ 01:00~21:00
- * @warning é¡ºåºè‹¥ä¸äº‘ç«¯ä¸ä¸€è‡´ï¼Œè§£ç å€¼ä¼šæ•´ä½“åç§»ï¼ŒåŠ¡å¿…ä¿æŒä¸‰å—æ¬¡åºä¸ï¿½?*/
+/* ¹¤×÷Ê±¼ä 62 ½øÖÆ×Öµä
+ * ÅäÖÃ´®¸ñ?? "<ÖÜÆÚ·ÖÖÓ>,<¹¤×÷Ê±¼ä2×Ö·û>"£¬Èç "30,0M"
+ * @note Ë³Ğò±ØĞëÑÏ¸ñ?? Êı×Ö + ´óĞ´×ÖÄ¸ + Ğ¡Ğ´×ÖÄ¸£¨¹² 62 ¸ö£©
+ *       ÒÑÓÃÊµÅäÖµºË?? "00"=00:00~01:00, "0G"=00:00~17:00, "38"=10:00~20:00
+ *       ÆäÖĞ "0G" ÊÇÎ¨Ò»ÄÜÇø·Ö´óĞ¡Ğ´¿éË³ĞòµÄÅĞÀı£¬Ò»µ©¶Ôµ÷½á¹û¾Í±ä³É 01:00~21:00
+ * @warning Ë³ĞòÈôÓëÔÆ¶Ë²»Ò»ÖÂ£¬½âÂëÖµ»áÕûÌåÆ«ÒÆ£¬Îñ±Ø±£³ÖÈı¿é´ÎĞò²»??*/
 #define TIME_DICT "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
-/* å¾…æ‰§è¡ŒæŒ‡ä»¤ç¼“å­˜ï¼šæ¯ä¸ªè®¾å¤‡æœ€å¤šç¼“å­˜ä¸€ï¿½?DTU ä¸‹å‘çš„æŒ‡ï¿½?*/
-#define PENDING_CMD_MAX_SLOTS 30 // æœ€å¤šç¼“å­˜ 30 ä¸ªè®¾å¤‡çš„å¾…æ‰§è¡ŒæŒ‡ä»¤ï¼ˆ30*112B=3.4KBï¼ŒRAM 20KB ä½™é‡å……è¶³ï¼‰
+/* ´ıÖ´ĞĞÖ¸Áî»º´æ£ºÃ¿¸öÉè±¸×î¶à»º´æÒ»??DTU ÏÂ·¢µÄÖ¸??*/
+#define PENDING_CMD_MAX_SLOTS 30 // ×î¶à»º´æ 30 ¸öÉè±¸µÄ´ıÖ´ĞĞÖ¸Áî£¨30*112B=3.4KB£¬RAM 20KB ÓàÁ¿³ä×ã£©
 
 typedef struct {
-  uint8_t used;      // è¯¥æ§½ä½æ˜¯å¦è¢«å ç”¨
-  char deviceId[32]; // ç›®æ ‡è®¾å¤‡ ID
-  char cmd[32];      // æŒ‡ä»¤å†…å®¹
-  char val[32];      // æŒ‡ä»¤å‚æ•°
+  uint8_t used;      // ¸Ã²ÛÎ»ÊÇ·ñ±»Õ¼ÓÃ
+  char deviceId[32]; // Ä¿±êÉè±¸ ID
+  char cmd[32];      // Ö¸ÁîÄÚÈİ
+  char val[32];      // Ö¸Áî²ÎÊı
   uint8_t hasExpiry;
   uint32_t generation;
-  uint32_t expireTick; // 0=æ°¸ä¹…ç¼“å­˜ï¼›é0=åˆ°æœŸæ—¶åˆ»ï¼ˆJSON "time" åˆ†é’Ÿæ•°ï¼Œè¶…æ—¶ä¸å†ä¸‹å‘ï¿½?
+  uint32_t expireTick; // 0=ÓÀ¾Ã»º´æ£»·Ç0=µ½ÆÚÊ±¿Ì£¨JSON "time" ·ÖÖÓÊı£¬³¬Ê±²»ÔÙÏÂ·¢??
 } PendingCmd_t;
 
 static PendingCmd_t pendingCmdCache[PENDING_CMD_MAX_SLOTS];
 
-/* lorasw æŒ‡ä»¤çŠ¶æ€ï¼šLoRa å°„é¢‘å¼€ï¿½?
- *   1 = å°„é¢‘å·¥ä½œï¼Œæ­£å¸¸æ”¶ï¿½?
- *   0 = å°„é¢‘æ·±åº¦ä¼‘çœ ï¼ˆrf_deepsleepï¼‰ï¼Œä¸å†æ”¶å‘
- * @note ä¼‘çœ åªå…³ LoRa èŠ¯ç‰‡ï¼ŒMCU ï¿½?4G/DTU ç»§ç»­è¿è¡Œï¿½?
- *       æ‰€ä»¥äº‘ç«¯ä»å¯ç» 4G ä¸‹å‘ lorasw|1 è¿œç¨‹å”¤é†’
- * @warning è¯¥çŠ¶æ€åªï¿½?RAMï¼Œåˆ»æ„ä¸è½ç›˜ï¼šé»˜è®¤å’Œé‡å¯åéƒ½ï¿½?å¯æ”¶ï¿½?ï¿½?
- *          æ‰ç”µæˆ–å¤ä½å³è‡ªåŠ¨æ¢å¤æ”¶å‘ï¼Œä¸ä¼šå‡ºï¿½?å…³æ‰åé†’ä¸è¿‡ï¿½?çš„æ­»çŠ¶ï¿½?
- *          è‹¥è¦ï¿½?lorasw|0 è·¨é‡å¯ä¿æŒï¼Œå¿…é¡»è½ç›˜ï¼Œä½†é‚£ä¼šå¼•å…¥ä¸Šè¿°é£é™© */
-static uint8_t loraSwOn = 1;         // LoRa å°„é¢‘å¼€å…³ï¼ˆ1=å¼€, 0=å…³ï¼‰
+/* lorasw Ö¸Áî×´Ì¬£ºLoRa ÉäÆµ¿ª??
+ *   1 = ÉäÆµ¹¤×÷£¬Õı³£ÊÕ??
+ *   0 = ÉäÆµÉî¶ÈĞİÃß£¨rf_deepsleep£©£¬²»ÔÙÊÕ·¢
+ * @note ĞİÃßÖ»¹Ø LoRa Ğ¾Æ¬£¬MCU ??4G/DTU ¼ÌĞøÔËĞĞ??
+ *       ËùÒÔÔÆ¶ËÈÔ¿É¾­ 4G ÏÂ·¢ lorasw|1 Ô¶³Ì»½ĞÑ
+ * @warning ¸Ã×´Ì¬Ö»??RAM£¬¿ÌÒâ²»ÂäÅÌ£ºÄ¬ÈÏºÍÖØÆôºó¶¼??¿ÉÊÕ????
+ *          µôµç»ò¸´Î»¼´×Ô¶¯»Ö¸´ÊÕ·¢£¬²»»á³ö??¹ØµôºóĞÑ²»¹ı??µÄËÀ×´??
+ *          ÈôÒª??lorasw|0 ¿çÖØÆô±£³Ö£¬±ØĞëÂäÅÌ£¬µ«ÄÇ»áÒıÈëÉÏÊö·çÏÕ */
+static uint8_t loraSwOn = 1;         // LoRa ÉäÆµ¿ª¹Ø£¨1=¿ª, 0=¹Ø£©
 
-/* å·¥ä½œåŒºé—´è‡ªåŠ¨æ§åˆ¶çŠ¶ï¿½?
- * @note è¾¹æ²¿è§¦å‘ï¼šåªï¿½?è¿›å‡ºå·¥ä½œåŒºé—´"çš„é‚£ä¸€åˆ»è‡ªåŠ¨å¼€å…³å°„é¢‘ï¼Œ
- *       åŒºé—´å†…éƒ¨ä¸å¼ºåˆ¶ï¼Œè¿™æ ·åŒºé—´å†…æ‰‹ï¿½?lorasw|0 å…³æ‰åä¼šä¸€ç›´ä¿æŒå…³é—­ï¼Œ
- *       ç›´åˆ°åŒºé—´ç»“æŸå†è¿›å…¥æ‰è‡ªåŠ¨é‡å¼€ â€”ï¿½?æ‰‹åŠ¨å…³åœ¨åŒºé—´å†…æ‰æœ‰æ•ˆ
- * @warning å·¥ä½œåŒºé—´ä¼˜å…ˆçº§é«˜ï¿½?lorasw æŒ‡ä»¤ï¿½?
- *          åŒºé—´å¤–ä¸€å¾‹ä¼‘çœ ï¼Œä¸”æ‹’ï¿½?lorasw|1 å¼€ï¿½?*/
-static uint8_t prevInWorkWindow = 1;   // ä¸Šæ¬¡æ˜¯å¦åœ¨ DTU å¼€æœºæ—¶é—´çª—å†…ï¼ˆè¾¹æ²¿æ£€æµ‹ï¼Œç¬¬ 2 æ®µæ§åˆ¶ï¼‰
-static uint8_t prevLoraWin = 1;        // ä¸Šæ¬¡æ˜¯å¦åœ¨ LoRa å¼€å¯æ—¶é—´çª—å†…ï¼ˆè¾¹æ²¿æ£€æµ‹ï¼Œç¬¬ 3 æ®µæ§åˆ¶ï¼‰
-static uint32_t loraLastRxTick = 0;    // æœ€è¿‘ä¸€æ¬¡æ”¶åˆ°æœ‰æ•ˆ LoRa å¸§çš„æ—¶åˆ»ï¼ˆé™é»˜çœ‹é—¨ç‹—åŸºå‡†ï¼Œ0=å¼€æœºæœªåˆå§‹åŒ–ï¼‰
-static uint32_t workWinCheckTick = 0;  // å·¥ä½œåŒºé—´æ£€æµ‹èŠ‚æµæ—¶é—´æˆ³
+/* ¹¤×÷Çø¼ä×Ô¶¯¿ØÖÆ×´??
+ * @note ±ßÑØ´¥·¢£ºÖ»??½ø³ö¹¤×÷Çø¼ä"µÄÄÇÒ»¿Ì×Ô¶¯¿ª¹ØÉäÆµ£¬
+ *       Çø¼äÄÚ²¿²»Ç¿ÖÆ£¬ÕâÑùÇø¼äÄÚÊÖ??lorasw|0 ¹Øµôºó»áÒ»Ö±±£³Ö¹Ø±Õ£¬
+ *       Ö±µ½Çø¼ä½áÊøÔÙ½øÈë²Å×Ô¶¯ÖØ¿ª ¡ª??ÊÖ¶¯¹ØÔÚÇø¼äÄÚ²ÅÓĞĞ§
+ * @warning ¹¤×÷Çø¼äÓÅÏÈ¼¶¸ß??lorasw Ö¸Áî??
+ *          Çø¼äÍâÒ»ÂÉĞİÃß£¬ÇÒ¾Ü??lorasw|1 ¿ª??*/
+static uint8_t prevInWorkWindow = 1;   // ÉÏ´ÎÊÇ·ñÔÚ DTU ¿ª»úÊ±¼ä´°ÄÚ£¨±ßÑØ¼ì²â£¬µÚ 2 ¶Î¿ØÖÆ£©
+static uint8_t prevLoraWin = 1;        // ÉÏ´ÎÊÇ·ñÔÚ LoRa ¿ªÆôÊ±¼ä´°ÄÚ£¨±ßÑØ¼ì²â£¬µÚ 3 ¶Î¿ØÖÆ£©
+static uint32_t loraLastRxTick = 0;    // ×î½üÒ»´ÎÊÕµ½ÓĞĞ§ LoRa Ö¡µÄÊ±¿Ì£¨¾²Ä¬¿´ÃÅ¹·»ù×¼£¬0=¿ª»úÎ´³õÊ¼»¯£©
+static uint32_t workWinCheckTick = 0;  // ¹¤×÷Çø¼ä¼ì²â½ÚÁ÷Ê±¼ä´Á
 
-/* ---- RTC/æ·±åº¦ä¼‘çœ ï¼šå¤‡ä»½åŸŸ RTC èµ°æ—¶ï¼ˆSTOP ä¼‘çœ æœŸé—´æŒç»­ï¼‰ï¼Œçª—å¤–å‡ºçª—ä¼‘çœ ç”¨ ---- */
-static uint8_t rtcTimeValid = 0;       /* 1 = RTC è®¡æ•°å·²æ˜¯çœŸå® unix æ—¶é—´ï¼ˆnettime åŒæ­¥è¿‡ï¼‰ */
-static volatile uint8_t rtcAlarmFired = 0; /* RTC æŠ¥è­¦ IRQ ç½®ä½ï¼ˆWFI å”¤é†’æ¥æºæ ‡è®°ï¼‰ */
+/* ---- RTC/Éî¶ÈĞİÃß£º±¸·İÓò RTC ×ßÊ±£¨STOP ĞİÃßÆÚ¼ä³ÖĞø£©£¬´°Íâ³ö´°ĞİÃßÓÃ ---- */
+static uint8_t rtcTimeValid = 0;       /* 1 = RTC ¼ÆÊıÒÑÊÇÕæÊµ unix Ê±¼ä£¨nettime Í¬²½¹ı£© */
+static volatile uint8_t rtcAlarmFired = 0; /* RTC ±¨¾¯ IRQ ÖÃÎ»£¨WFI »½ĞÑÀ´Ô´±ê¼Ç£© */
 
-/* æŒ‰é”® K1/K2 ç›¸å…³ä»£ç å·²æ•´ä½“ç§»é™¤ï¼šæœ¬æ¿æœªç„Šï¿½?K1/K2ï¼Œåªä¿ç•™å¤ä½ï¿½?
- * ç§»é™¤åŸå› ï¿½?MX_GPIO_Init ï¿½?K1/K2 å¼•è„šé…ç½®å¤„çš„è¯´æ˜ï¼ˆæ‚¬ç©ºä¼šä¼ªé€ ä¸­æ–­ï¼‰ */
+/* °´¼ü K1/K2 Ïà¹Ø´úÂëÒÑÕûÌåÒÆ³ı£º±¾°åÎ´º¸??K1/K2£¬Ö»±£Áô¸´Î»??
+ * ÒÆ³ıÔ­Òò??MX_GPIO_Init ??K1/K2 Òı½ÅÅäÖÃ´¦µÄËµÃ÷£¨Ğü¿Õ»áÎ±ÔìÖĞ¶Ï£© */
 
 /* USER CODE END PV */
 /* Private function prototypes -----------------------------------------------*/
-// ç³»ç»Ÿå‡½æ•°å£°æ˜
-void SystemClock_Config(void);         // ç³»ç»Ÿæ—¶é’Ÿé…ç½®å‡½æ•°
-static void MX_GPIO_Init(void);        // GPIO åˆå§‹åŒ–å‡½ï¿½?
-static void MX_SPI1_Init(void);        // SPI1 åˆå§‹åŒ–ï¼ˆLoRa ç¡¬ä»¶ SPIï¿½?
-static void MX_USART1_UART_Init(void); // USART1 åˆå§‹åŒ–ï¼ˆè°ƒè¯•ä¸²å£ï¿½?
-static void MX_USART3_UART_Init(void); // USART3 åˆå§‹åŒ–ï¼ˆDTU é€šä¿¡ï¿½?
-static void MX_ADC1_Init(void);           /* ADC1 ç”µé‡é‡‡æ ·ï¼ˆPA0 åˆ†å‹ï¼‰ */
+// ÏµÍ³º¯ÊıÉùÃ÷
+void SystemClock_Config(void);         // ÏµÍ³Ê±ÖÓÅäÖÃº¯Êı
+static void MX_GPIO_Init(void);        // GPIO ³õÊ¼»¯º¯??
+static void MX_SPI1_Init(void);        // SPI1 ³õÊ¼»¯£¨LoRa Ó²¼ş SPI??
+static void MX_USART1_UART_Init(void); // USART1 ³õÊ¼»¯£¨µ÷ÊÔ´®¿Ú??
+static void MX_USART3_UART_Init(void); // USART3 ³õÊ¼»¯£¨DTU Í¨ĞÅ??
+static void MX_ADC1_Init(void);           /* ADC1 µçÁ¿²ÉÑù£¨PA0 ·ÖÑ¹£© */
 static uint16_t ADC1_Read(void);
 static uint8_t GetBatteryPercent(void);
-static void MX_NVIC_Init(void);        // NVIC ä¸­æ–­æ§åˆ¶å™¨åˆå§‹åŒ–
+static void MX_NVIC_Init(void);        // NVIC ÖĞ¶Ï¿ØÖÆÆ÷³õÊ¼»¯
 
 /* USER CODE BEGIN PFP */
-// ç”¨æˆ·è‡ªå®šä¹‰å‡½æ•°å£°ï¿½?
-static void printf_logo(void);   // æ‰“å°å·¥ç¨‹ä¿¡æ¯ Logo
+// ÓÃ»§×Ô¶¨Òåº¯ÊıÉù??
+static void printf_logo(void);   // ´òÓ¡¹¤³ÌĞÅÏ¢ Logo
 static int device_name_valid(const char *name); /* bindDeviceId value check */
 static void loadNameFromFlash(void);            /* bound name from Flash */
-static void OnSlave(void);       // LoRa ä»æœºæ¥æ”¶å¤„ç†å‡½æ•°
-static void lora_rf_sleep(void);   // å…³é—­ LoRa å°„é¢‘ï¼ˆæ·±åº¦ä¼‘çœ ï¼‰
-static uint8_t lora_rf_wake(void); // å”¤é†’ LoRa å°„é¢‘å¹¶æ¢å¤æ¥ï¿½?
-/* do_tx_send() å·²éš MODE_TX ä¸€å¹¶åˆ é™¤ï¼ˆæ— è§¦å‘æºï¿½?*/
+static void OnSlave(void);       // LoRa ´Ó»ú½ÓÊÕ´¦Àíº¯Êı
+static void lora_rf_sleep(void);   // ¹Ø±Õ LoRa ÉäÆµ£¨Éî¶ÈĞİÃß£©
+static uint8_t lora_rf_wake(void); // »½ĞÑ LoRa ÉäÆµ²¢»Ö¸´½Ó??
+/* do_tx_send() ÒÑËæ MODE_TX Ò»²¢É¾³ı£¨ÎŞ´¥·¢Ô´??*/
 static void sendToDtu(const char *loraStr, int rssi,
-                      int snr); // ç»Ÿä¸€ä¸ŠæŠ¥DTUï¼ˆJSONæ ¼å¼ï¼Œå…¥é˜Ÿï¼‰
-static void enqueueDtuMsg(const char *msg, int len); // å°†æ¶ˆæ¯åŠ ï¿½?DTU å‘é€é˜Ÿï¿½?
-static void processDtuQueue(void);     // å¤„ç† DTU å‘é€é˜Ÿåˆ—ï¼ˆæ¯ç§’å‘ä¸€æ¡ï¼‰
-static void loadConfigFromFlash(void); // ï¿½?Flash åŠ è½½é…ç½® + å†œåœºä¸­å¿ƒåæ ‡
-static uint8_t flash_save_all(void);   // æ•´é¡µé‡å†™ï¼šå¯¹æ—¶é…ï¿½?+ å†œåœºä¸­å¿ƒåæ ‡
-static void sendCenterToDtu(void);  // ä¸ŠæŠ¥å†œåœºä¸­å¿ƒåæ ‡ 1|name|lat,lng|
-static int center_coord_valid(double lat, double lng); // ç»çº¬åº¦åˆæ³•æ€§æ ¡ï¿½?
-static void syncRelayCenter(void);      // ä¸­å¿ƒåæ ‡å­—ç¬¦ï¿½?>æ•°å€¼ç¼“ï¿½?1e-5ï¿½?
+                      int snr); // Í³Ò»ÉÏ±¨DTU£¨JSON¸ñÊ½£¬Èë¶Ó£©
+static void enqueueDtuMsg(const char *msg, int len); // ½«ÏûÏ¢¼Ó??DTU ·¢ËÍ¶Ó??
+static void processDtuQueue(void);     // ´¦Àí DTU ·¢ËÍ¶ÓÁĞ£¨Ã¿Ãë·¢Ò»Ìõ£©
+static void loadConfigFromFlash(void); // ??Flash ¼ÓÔØÅäÖÃ + Å©³¡ÖĞĞÄ×ø±ê
+static uint8_t flash_save_all(void);   // ÕûÒ³ÖØĞ´£º¶ÔÊ±Åä??+ Å©³¡ÖĞĞÄ×ø±ê
+static void sendCenterToDtu(void);  // ÉÏ±¨Å©³¡ÖĞĞÄ×ø±ê 1|name|lat,lng|
+static int center_coord_valid(double lat, double lng); // ¾­Î³¶ÈºÏ·¨ĞÔĞ£??
+static void syncRelayCenter(void);      // ÖĞĞÄ×ø±ê×Ö·û??>ÊıÖµ»º??1e-5??
 static uint8_t restoreRelCoord(const char *in, char *out,
-                               int outSize); // ç›¸å¯¹åç§»å¸§è¿˜åŸæˆç»å¯¹åæ ‡
+                               int outSize); // Ïà¶ÔÆ«ÒÆÖ¡»¹Ô­³É¾ø¶Ô×ø±ê
 static void applyRelayCommand(char *cmd, char *val, uint32_t timeMin, const char *devId);
 static void receiveManagement(char *frame);
 static void reportRelayItem(unsigned item, uint8_t cache);
-static void parseDtuCommand(char *buf);         // JSON è§£æ DTU ä¸‹å‘æŒ‡ä»¤
-static uint32_t getCurrentTimestamp(void);      // è·å–å½“å‰å®æ—¶æ—¶é—´ï¿½?
+static void parseDtuCommand(char *buf);         // JSON ½âÎö DTU ÏÂ·¢Ö¸Áî
+static uint32_t getCurrentTimestamp(void);      // »ñÈ¡µ±Ç°ÊµÊ±Ê±¼ä??
 static uint32_t dateTimeToTimestamp(int year, int month, int day, int hour,
-                                    int min, int sec); // æ—¥æœŸè½¬Unixæ—¶é—´ï¿½?
-static uint32_t getConfigIntervalMs(void); // ï¿½?configStr è§£æå¯¹æ—¶é—´éš”ï¼ˆæ¯«ç§’ï¼‰
-static int twoCharToIndex(const char *str); // 2 å­—ç¬¦ï¿½?TIME_DICT è§£æˆ 62 è¿›åˆ¶ï¿½?
-static int getWorkTimeFromConfig(void);    // å–é…ç½®ç¬¬ 2 æ®µï¼ˆå¼€æœºæ—¶é—´ï¼‰å­—æ®µå¹¶è§£ç  â†’ DTU å¼€å…³çª—
-static int getLoraTimeFromConfig(void);    // å–é…ç½®ç¬¬ 3 æ®µï¼ˆLoRa å¼€å¯æ—¶é—´ï¼‰å­—æ®µå¹¶è§£ç  â†’ LoRa å¼€å…³çª—ï¿½?
+                                    int min, int sec); // ÈÕÆÚ×ªUnixÊ±¼ä??
+static uint32_t getConfigIntervalMs(void); // ??configStr ½âÎö¶ÔÊ±¼ä¸ô£¨ºÁÃë£©
+static int twoCharToIndex(const char *str); // 2 ×Ö·û??TIME_DICT ½â³É 62 ½øÖÆ??
+static int getWorkTimeFromConfig(void);    // È¡ÅäÖÃµÚ 2 ¶Î£¨¿ª»úÊ±¼ä£©×Ö¶Î²¢½âÂë ¡ú DTU ¿ª¹Ø´°
+static int getLoraTimeFromConfig(void);    // È¡ÅäÖÃµÚ 3 ¶Î£¨LoRa ¿ªÆôÊ±¼ä£©×Ö¶Î²¢½âÂë ¡ú LoRa ¿ª¹Ø´°??
 static uint8_t indexToTimeWindow(int idx, uint8_t *outStart,
-                                uint8_t *outEnd); // idx è½¬å·¥ä½œæ—¶é—´çª—ï¿½?
-static uint8_t workWindowEndAdj(uint8_t end); // å·¥ä½œçª—å£ç»“æŸå°æ—¶ä¿®æ­£ï¼ˆæ–¹æ¡ˆCï¿½?
-static uint8_t getWorkClockHour(void);        // å·¥ä½œæ—¶é’Ÿï¼šå–å½“å¤©å°æ—¶(0~23)
-static uint8_t isInDtuWindow(void);           // å½“å‰æ˜¯å¦å¤„äº DTU å¼€æœºæ—¶é—´çª—å†…ï¼ˆç¬¬ 2 æ®µæ§åˆ¶ï¼‰
-static uint8_t isInLoraWindow(void);          // å½“å‰æ˜¯å¦å¤„äº LoRa å¼€å¯æ—¶é—´çª—å†…ï¼ˆç¬¬ 3 æ®µæ§åˆ¶ï¼‰ï¿½?
+                                uint8_t *outEnd); // idx ×ª¹¤×÷Ê±¼ä´°??
+static uint8_t workWindowEndAdj(uint8_t end); // ¹¤×÷´°¿Ú½áÊøĞ¡Ê±ĞŞÕı£¨·½°¸C??
+static uint8_t getWorkClockHour(void);        // ¹¤×÷Ê±ÖÓ£ºÈ¡µ±ÌìĞ¡Ê±(0~23)
+static uint8_t isInDtuWindow(void);           // µ±Ç°ÊÇ·ñ´¦ÓÚ DTU ¿ª»úÊ±¼ä´°ÄÚ£¨µÚ 2 ¶Î¿ØÖÆ£©
+static uint8_t isInLoraWindow(void);          // µ±Ç°ÊÇ·ñ´¦ÓÚ LoRa ¿ªÆôÊ±¼ä´°ÄÚ£¨µÚ 3 ¶Î¿ØÖÆ£©??
 static void cachePendingCommand(const char *deviceId, const char *cmd,
-                                const char *val, uint32_t timeMin); // ç¼“å­˜å¾…æ‰§è¡ŒæŒ‡ï¿½?
+                                const char *val, uint32_t timeMin); // »º´æ´ıÖ´ĞĞÖ¸??
 static uint8_t
-checkPendingCommand(const char *deviceId); // æ£€æŸ¥æ˜¯å¦æœ‰ç¼“å­˜æŒ‡ä»¤ï¼Œè¿”ï¿½?=ï¿½?0=ï¿½?
+checkPendingCommand(const char *deviceId); // ¼ì²éÊÇ·ñÓĞ»º´æÖ¸Áî£¬·µ??=??0=??
 static uint8_t sendPendingCommand(
-    const char *deviceId); // å‘é€ç¼“å­˜æŒ‡ä»¤å¹¶æ¸…é™¤ï¼Œè¿”ï¿½?=å·²å‘ï¿½?0=ï¿½?
+    const char *deviceId); // ·¢ËÍ»º´æÖ¸Áî²¢Çå³ı£¬·µ??=ÒÑ·¢??0=??
 
 static void serviceRadio(void);
 static void scheduleLoraReply(const char *deviceId, uint8_t hasCommand, uint16_t batchGeneration);
@@ -387,15 +392,15 @@ static void recoveryReboot(uint16_t reason);
 static void wdg_feed(void);
 static void wdg_capture_boot(void);
 static void wdg_boot_backoff(void);
-static void rtc_hw_start(void);              /* å¤‡ä»½åŸŸ RTC å¯åŠ¨ï¼ˆå¹‚ç­‰ï¼‰+ æ¢å¤è·¨å¤ä½æ—¶é—´ */
-static uint32_t rtc_read_counter(void);      /* è¯» RTC ç§’è®¡æ•°ï¼ˆunix ç§’ï¼‰ */
-static void rtc_sync_from_unix(uint32_t ts); /* nettime åŒæ­¥ â†’ å†™ RTC + ç½®æœ‰æ•ˆæ ‡å¿— */
-static uint8_t rtc_alarm_set(uint32_t ts);   /* è®¾ RTC æŠ¥è­¦æ—¶åˆ»ï¼ˆå¹¶æ¸…æŒ‚èµ·ï¼‰ï¼Œ0=å†™å¤±è´¥ */
-static void enter_stop_wfi(void);            /* è¿› STOP æ·±åº¦ä¼‘çœ ï¼ˆRTC/EXTI å”¤é†’ï¼‰ */
-static void deepSleepUntilWorkWindow(void);  /* çª—å¤– STOP ä¼‘çœ ï¼šå‘¨æœŸå–‚ç‹—ï¼Œä¸‹çª—å”¤é†’ */
-static void parkUnusedPins(void);            /* æœªç”¨å¼•è„šå…¨éƒ¨ç½®æ¨¡æ‹Ÿè¾“å…¥ï¼ˆæœ€ä½æ¼ç”µï¼‰ */
-static void dtuUartPinsOff(void);            /* DTU æ–­ç”µæ—¶ PB10 TX ç½®æ¨¡æ‹Ÿï¼ˆé˜²å€’çŒï¼‰ */
-static void dtuUartPinsOn(void);             /* DTU ä¸Šç”µæ—¶æ¢å¤ PB10 TX å¤ç”¨æ¨æŒ½ */
+static void rtc_hw_start(void);              /* ±¸·İÓò RTC Æô¶¯£¨ÃİµÈ£©+ »Ö¸´¿ç¸´Î»Ê±¼ä */
+static uint32_t rtc_read_counter(void);      /* ¶Á RTC Ãë¼ÆÊı£¨unix Ãë£© */
+static void rtc_sync_from_unix(uint32_t ts); /* nettime Í¬²½ ¡ú Ğ´ RTC + ÖÃÓĞĞ§±êÖ¾ */
+static uint8_t rtc_alarm_set(uint32_t ts);   /* Éè RTC ±¨¾¯Ê±¿Ì£¨²¢Çå¹ÒÆğ£©£¬0=Ğ´Ê§°Ü */
+static void enter_stop_wfi(void);            /* ½ø STOP Éî¶ÈĞİÃß£¨RTC/EXTI »½ĞÑ£© */
+static void deepSleepUntilWorkWindow(void);  /* ´°Íâ STOP ĞİÃß£ºÖÜÆÚÎ¹¹·£¬ÏÂ´°»½ĞÑ */
+static void parkUnusedPins(void);            /* Î´ÓÃÒı½ÅÈ«²¿ÖÃÄ£ÄâÊäÈë£¨×îµÍÂ©µç£© */
+static void dtuUartPinsOff(void);            /* DTU ¶ÏµçÊ± PB10 TX ÖÃÄ£Äâ£¨·Àµ¹¹à£© */
+static void dtuUartPinsOn(void);             /* DTU ÉÏµçÊ±»Ö¸´ PB10 TX ¸´ÓÃÍÆÍì */
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -416,21 +421,21 @@ static int device_name_valid(const char *name) {
 
 
 /**
- * @brief  printf åº•å±‚è¾“å‡ºå‡½æ•°é‡å®šï¿½?
- * @note   ï¿½?printf è¾“å‡ºçš„æ¯ä¸ªå­—ç¬¦é€šè¿‡ USART1 å‘é€å‡ºï¿½?
- * @param  ch: è¦è¾“å‡ºçš„å­—ç¬¦
- * @retval è¿”å›è¾“å‡ºçš„å­—ï¿½?
+ * @brief  printf µ×²ãÊä³öº¯ÊıÖØ¶¨??
+ * @note   ??printf Êä³öµÄÃ¿¸ö×Ö·ûÍ¨¹ı USART1 ·¢ËÍ³ö??
+ * @param  ch: ÒªÊä³öµÄ×Ö·û
+ * @retval ·µ»ØÊä³öµÄ×Ö??
  */
 PUTCHAR_PROTOTYPE {
-  // é€šè¿‡ USART1 å‘é€å•ä¸ªå­—ç¬¦ï¼Œè¶…æ—¶æ—¶é—´ 0xFFFF
+  // Í¨¹ı USART1 ·¢ËÍµ¥¸ö×Ö·û£¬³¬Ê±Ê±¼ä 0xFFFF
   (void)f;
   HAL_UART_Transmit(&huart1, (uint8_t *)&ch, 1, 2);
   return ch;
 }
 
 /**
- * @brief  æ‰“å°å·¥ç¨‹ä¿¡æ¯ Logo
- * @note   åœ¨ç³»ç»Ÿå¯åŠ¨æ—¶è°ƒç”¨ï¼Œæ˜¾ç¤ºå·¥ç¨‹åç§°ã€ç‰ˆæœ¬ã€æ—¥æœŸã€ç¡¬ä»¶é…ç½®ç­‰ä¿¡æ¯
+ * @brief  ´òÓ¡¹¤³ÌĞÅÏ¢ Logo
+ * @note   ÔÚÏµÍ³Æô¶¯Ê±µ÷ÓÃ£¬ÏÔÊ¾¹¤³ÌÃû³Æ¡¢°æ±¾¡¢ÈÕÆÚ¡¢Ó²¼şÅäÖÃµÈĞÅÏ¢
  */
 static void printf_logo(void) {
   printf("CENTEN %s %luMHz\r\n", DEMO_VER,
@@ -438,13 +443,13 @@ static void printf_logo(void) {
 }
 
 /**
- * @brief  LoRa ä»æœºæ¥æ”¶å¤„ç†å‡½æ•°
- * @note   åŠŸèƒ½è¯´æ˜ï¿½?
- *         1. æ£€æŸ¥æ¥æ”¶å®Œæˆæ ‡å¿—ï¼Œè‹¥æ”¶åˆ°æ•°æ®åˆ™è¯»å– RSSI/SNR/æ•°æ®å†…å®¹
- *         2. ä¸ä¸Šæ¬¡æ¥æ”¶çš„æ•°æ®å¯¹æ¯”ï¼Œæ ‡è®°ä¸º [SAME] ï¿½?[DIFF]
- *         3. æ‰“å°æ¥æ”¶ä¿¡æ¯ï¼ˆä¿¡å·å¼ºåº¦ã€ä¿¡å™ªæ¯”ã€é•¿åº¦ã€å†…å®¹ï¼‰
- *         4. å¤„ç†æ¥æ”¶é”™è¯¯ï¼ˆCRC é”™è¯¯ã€è¶…æ—¶ï¼‰
- *         5. é‡æ–°è¿›å…¥å•æ¬¡è¶…æ—¶æ¥æ”¶æ¨¡å¼ï¼ˆè¶…æ—¶æ—¶ï¿½?5-15 ç§’ï¼‰
+ * @brief  LoRa ´Ó»ú½ÓÊÕ´¦Àíº¯Êı
+ * @note   ¹¦ÄÜËµÃ÷??
+ *         1. ¼ì²é½ÓÊÕÍê³É±êÖ¾£¬ÈôÊÕµ½Êı¾İÔò¶ÁÈ¡ RSSI/SNR/Êı¾İÄÚÈİ
+ *         2. ÓëÉÏ´Î½ÓÊÕµÄÊı¾İ¶Ô±È£¬±ê¼ÇÎª [SAME] ??[DIFF]
+ *         3. ´òÓ¡½ÓÊÕĞÅÏ¢£¨ĞÅºÅÇ¿¶È¡¢ĞÅÔë±È¡¢³¤¶È¡¢ÄÚÈİ£©
+ *         4. ´¦Àí½ÓÊÕ´íÎó£¨CRC ´íÎó¡¢³¬Ê±£©
+ *         5. ÖØĞÂ½øÈëµ¥´Î³¬Ê±½ÓÊÕÄ£Ê½£¨³¬Ê±Ê±??5-15 Ãë£©
  */
 static int radioEnterRx(void) {
   return rf_enter_continous_rx() == RF_OK && !centen_radio_spi_failed();
@@ -521,6 +526,11 @@ static void serviceRadio(void) {
     if (rf_get_transmit_flag() == RADIO_FLAG_TXDONE) {
       ++relayStats.txDone;
       radioTxFailStreak = 0;
+      if (dtuCmdSending) {
+        dtuCmdSending = 0;
+        dtuCmdBroadcast[0] = 0;
+        printf("[RAW] sent\r\n");
+      }
       if (radioTxPendingSlot >= 0 && pendingCmdCache[radioTxPendingSlot].used &&
           pendingCmdCache[radioTxPendingSlot].generation == radioTxGeneration) {
         memset(&pendingCmdCache[radioTxPendingSlot], 0, sizeof(PendingCmd_t));
@@ -536,6 +546,11 @@ static void serviceRadio(void) {
         return;
       }
       printf("[LoRa] tmo\r\n");
+    }
+    if (dtuCmdSending) {
+      dtuCmdSending = 0;
+      dtuCmdBroadcast[0] = 0;
+      printf("[RAW] tmo\r\n");
     }
     radioTxActive = 0;
     radioTxPendingSlot = -1;
@@ -553,6 +568,17 @@ static void serviceRadio(void) {
     if (!loraJobs[i].used || !centen_due(now, loraJobs[i].due)) continue;
     if (selected < 0 || (int32_t)(loraJobs[i].due - loraJobs[selected].due) < 0)
       selected = i;
+  }
+  if (dtuCmdBroadcast[0] && !dtuCmdSending && selected < 0 && !centen_relay_active() &&
+      !(now - loraLastRxTick < LORA_CMD_DELAY_MS)) {
+    if (now - dtuCmdDue >= 30000u) {
+      dtuCmdBroadcast[0] = 0;
+      printf("[RAW] expired\r\n");
+    } else {
+      dtuCmdSending = 1;
+      startLoraTx((uint8_t *)dtuCmdBroadcast, (int)strlen(dtuCmdBroadcast), -1);
+      return;
+    }
   }
   if (centen_relay_active() || selected < 0) {
     int replaying = centen_relay_active();
@@ -585,6 +611,20 @@ static void serviceRadio(void) {
   loraJobs[selected].used = 0;
 }
 
+/* ¿Õ¿ÚÃ÷ÎÄÖ¡Í³Ò»·ÖÅÉÈë¿Ú£ºÒÔºóÀ©Õ¹Ğ­ÒéÖ»ÔÚ´Ë´¦°´Ö¡¸ñÊ½×·¼Ó·ÖÖ§¡£
+ * ·Ç "<1..9>|..." / "R|" µÄÃ÷ÎÄÖ¡¶¼½øÕâÀï£¬±¾»ú²»Ö´ĞĞ¡¢²»»º´æ¡¢²»×ª·¢¡£
+ * "find" -> ÑÓ³Ù 2~5s »Ø "name|<±¾»úÃû>"£»"<name>|pull" -> ¿ªÆô»º´æ»Ø·Å£¬
+ * ¾ùÓÉ centen_relay_control ´¦Àí£»ÆäÓàÃ÷ÎÄ½ö [RAW RX] ÁôºÛ¡£ */
+static void handle_raw_rx_frame(const char *frame, int rssi, int snr) {
+  printf("[RAW RX] %s rssi=%d snr=%d\r\n", frame, rssi, snr);
+  if (centen_relay_control(frame, deviceName, HAL_GetTick())) {
+    loraLastRxTick = HAL_GetTick();
+    return;
+  }
+  radioRxRejected++;
+  /* ÆäÓàÃ÷ÎÄ½öÁôºÛ£»ÒÔºóÀ©Õ¹Ğ­ÒéÔÚ´Ë×·¼Ó·ÖÖ§ */
+}
+
 static void OnSlave(void) {
   uint8_t local_buf[RX_LEN + 1u];
   uint8_t local_size, local_rssi;
@@ -613,6 +653,8 @@ static void OnSlave(void) {
       if (crcWant != crcGot) {
         ++relayStats.rejected;
         radioRxRejected++;
+        printf("[RF] crc drop n=%u want=%04X got=%04X\r\n",
+               (unsigned)RxDoneParams.Size, (unsigned)crcWant, (unsigned)crcGot);
         radioEnterRx();
         return;
       }
@@ -633,12 +675,9 @@ static void OnSlave(void) {
         receiveManagement((char *)local_buf);
       return;
     }
-    if (centen_relay_control(report, deviceName, HAL_GetTick())) {
-      loraLastRxTick = HAL_GetTick();
-      return;
-    }
     if (local_buf[0] < '1' || local_buf[0] > '9' || local_buf[1] != '|') {
-      radioRxRejected++; return;
+      handle_raw_rx_frame(local_buf, local_rssi - 256, (int)local_snr);
+      return;
     }
     msgType = local_buf[0] - '0';
     if (msgType == CENTEN_MSG_RELAY_CMD) {
@@ -670,7 +709,7 @@ static void OnSlave(void) {
     memcpy(loraDevId, p1, idLen); loraDevId[idLen] = 0;
     printf("[LoRa RX] rssi=%d snr=%d len=%u %s\r\n",
            local_rssi - 256, (int)local_snr, local_size, local_buf);
-    loraLastRxTick = HAL_GetTick();  // é™é»˜çœ‹é—¨ç‹—ï¼šæ”¶åˆ°æœ‰æ•ˆ LoRa å¸§ï¼Œåˆ·æ–°åŸºå‡†
+    loraLastRxTick = HAL_GetTick();  // ¾²Ä¬¿´ÃÅ¹·£ºÊÕµ½ÓĞĞ§ LoRa Ö¡£¬Ë¢ĞÂ»ù×¼
     /* Cache only real uplinks. Never echo type 3 relay fragments or downlinks. */
     if (msgType == MSG_TYPE_TIME || msgType == MSG_TYPE_GPS ||
         msgType == MSG_TYPE_UP_GPS || msgType == MSG_TYPE_CONFIG ||
@@ -705,20 +744,20 @@ static void OnSlave(void) {
 }
 
 /**
- * @brief  åˆ‡æ¢åˆ°æ¥æ”¶æ¨¡ï¿½?
- * @note   åŠŸèƒ½è¯´æ˜ï¿½?
- *         1. è®¾ç½®å·¥ä½œæ¨¡å¼ï¿½?MODE_RX
- *         3. æ‰“å°æ¨¡å¼åˆ‡æ¢ä¿¡æ¯
- *         4. è¿›å…¥å•æ¬¡è¶…æ—¶æ¥æ”¶æ¨¡å¼ï¼Œè¶…æ—¶æ—¶ï¿½?5 ï¿½?
+ * @brief  ÇĞ»»µ½½ÓÊÕÄ£??
+ * @note   ¹¦ÄÜËµÃ÷??
+ *         1. ÉèÖÃ¹¤×÷Ä£Ê½??MODE_RX
+ *         3. ´òÓ¡Ä£Ê½ÇĞ»»ĞÅÏ¢
+ *         4. ½øÈëµ¥´Î³¬Ê±½ÓÊÕÄ£Ê½£¬³¬Ê±Ê±??5 ??
  */
 /* =====================================================================
- * @brief  å…³é—­ LoRa å°„é¢‘ï¼Œè¿›å…¥æ·±åº¦ä¼‘ï¿½?
- * @note   åªå…³ LoRa èŠ¯ç‰‡ï¼ŒMCU ï¿½?4G/DTU ç»§ç»­è¿è¡Œï¿½?
- *         å› æ­¤äº‘ç«¯ä»å¯ï¿½?4G ä¸‹å‘ lorasw|1 è¿œç¨‹å”¤é†’
- * @warning 4G/DTU å¿…é¡»å§‹ç»ˆä¿æŒå·¥ä½œï¼Œä¸å¾—åœ¨æ­¤åŠ å…¥ä»»ï¿½?4G ä¼‘çœ /æ–­ç”µåŠ¨ä½œï¿½?
- *          å¦åˆ™ä¸­ç»§ä¸€æ—¦è¢« lorasw|0 å…³æ‰ï¼Œå°±å†ä¹Ÿæ”¶ä¸åˆ°å”¤é†’æŒ‡ä»¤ï¼Œåªèƒ½ç°åœºæ–­ç”µ
- *          4G çš„å‘¨æœŸä»»åŠ¡ï¼ˆCSQ/nettime æŸ¥è¯¢ã€processDtuQueueã€parseDtuCommandï¿½?
- *          éƒ½è·‘åœ¨ä¸»å¾ªç¯é‡Œï¼Œä¸åœ¨è¢«é—¨ç¦æŒ¡ä½çš„ OnSlave() å†…ï¼Œä¼‘çœ æœŸé—´ç…§å¸¸è¿è¡Œ
+ * @brief  ¹Ø±Õ LoRa ÉäÆµ£¬½øÈëÉî¶ÈĞİ??
+ * @note   Ö»¹Ø LoRa Ğ¾Æ¬£¬MCU ??4G/DTU ¼ÌĞøÔËĞĞ??
+ *         Òò´ËÔÆ¶ËÈÔ¿É??4G ÏÂ·¢ lorasw|1 Ô¶³Ì»½ĞÑ
+ * @warning 4G/DTU ±ØĞëÊ¼ÖÕ±£³Ö¹¤×÷£¬²»µÃÔÚ´Ë¼ÓÈëÈÎ??4G ĞİÃß/¶Ïµç¶¯×÷??
+ *          ·ñÔòÖĞ¼ÌÒ»µ©±» lorasw|0 ¹Øµô£¬¾ÍÔÙÒ²ÊÕ²»µ½»½ĞÑÖ¸Áî£¬Ö»ÄÜÏÖ³¡¶Ïµç
+ *          4G µÄÖÜÆÚÈÎÎñ£¨CSQ/nettime ²éÑ¯¡¢processDtuQueue¡¢parseDtuCommand??
+ *          ¶¼ÅÜÔÚÖ÷Ñ­»·Àï£¬²»ÔÚ±»ÃÅ½ûµ²×¡µÄ OnSlave() ÄÚ£¬ĞİÃßÆÚ¼äÕÕ³£ÔËĞĞ
  * ===================================================================== */
 static void lora_rf_sleep(void) {
   centen_relay_cancel();
@@ -733,10 +772,10 @@ static void lora_rf_sleep(void) {
 }
 
 /* =====================================================================
- * @brief  å”¤é†’ LoRa å°„é¢‘ï¼Œæ¢å¤æ¥ï¿½?
- * @note   PAN3029 æ·±åº¦ä¼‘çœ åå¯„å­˜å™¨æ‰ç”µï¼Œå¿…é¡»é‡ï¿½?rf_init + æ¢å¤å‚æ•°ï¿½?
- *         ä¸èƒ½ç›´æ¥ rf_enter_single_timeout_rx
- * @retval 1=å”¤é†’æˆåŠŸ, 0=å”¤é†’å¤±è´¥
+ * @brief  »½ĞÑ LoRa ÉäÆµ£¬»Ö¸´½Ó??
+ * @note   PAN3029 Éî¶ÈĞİÃßºó¼Ä´æÆ÷µôµç£¬±ØĞëÖØ??rf_init + »Ö¸´²ÎÊı??
+ *         ²»ÄÜÖ±½Ó rf_enter_single_timeout_rx
+ * @retval 1=»½ĞÑ³É¹¦, 0=»½ĞÑÊ§°Ü
  * ===================================================================== */
 static void scheduleRadioRecovery(void) {
   centen_recovery_failed(&rfRecovery, HAL_GetTick());
@@ -793,16 +832,16 @@ failed:
   return 0;
 }
 
-/* do_tx_send()ï¼ˆæ¯ 3 ç§’å‘ "I LOVE YOU" çš„æµ‹è¯•å‘å°„ï¼‰å·²åˆ ï¿½?
- * åŸå› ï¼šå®ƒåªç”± MODE_TX è§¦å‘ï¼Œè€Œè¿›ï¿½?MODE_TX çš„å”¯ä¸€é€”å¾„æ˜¯æŒ‰ï¿½?K2ï¿½?
- *       K2 ç§»é™¤åè¯¥æ¨¡å¼å†æ— ä»»ä½•å…¥å£ï¼Œæ•´ä¸ªå‡½æ•°ä¸ txMsg / lastTxTick /
- *       MODE_TX å‡æˆæ­»ä»£ç ï¼Œä¸€å¹¶ç§»ï¿½?
- * æ¢å¤æ–¹æ³•ï¼šè¡¥å›æœ¬å‡½æ•°ï¿½?txMsg / lastTxTickï¼Œåœ¨ä¸»å¾ªï¿½?switch é‡Œè¡¥
- *       case MODE_TXï¼Œå¹¶å¦ç»™ä¸€ä¸ªåˆ‡æ¢åˆ° MODE_TX çš„è§¦å‘æº */
+/* do_tx_send()£¨Ã¿ 3 Ãë·¢ "I LOVE YOU" µÄ²âÊÔ·¢Éä£©ÒÑÉ¾??
+ * Ô­Òò£ºËüÖ»ÓÉ MODE_TX ´¥·¢£¬¶ø½ø??MODE_TX µÄÎ¨Ò»Í¾¾¶ÊÇ°´??K2??
+ *       K2 ÒÆ³ıºó¸ÃÄ£Ê½ÔÙÎŞÈÎºÎÈë¿Ú£¬Õû¸öº¯ÊıÓë txMsg / lastTxTick /
+ *       MODE_TX ¾ù³ÉËÀ´úÂë£¬Ò»²¢ÒÆ??
+ * »Ö¸´·½·¨£º²¹»Ø±¾º¯Êı??txMsg / lastTxTick£¬ÔÚÖ÷Ñ­??switch Àï²¹
+ *       case MODE_TX£¬²¢Áí¸øÒ»¸öÇĞ»»µ½ MODE_TX µÄ´¥·¢Ô´ */
 
 /**
- * @brief  å°†æ—¥æœŸæ—¶é—´è½¬æ¢ä¸º Unix æ—¶é—´æˆ³ï¼ˆç§’ï¼‰
- * @note   åŸºäº 1970-01-01 00:00:00 UTCï¼Œä¸è€ƒè™‘æ—¶åŒº
+ * @brief  ½«ÈÕÆÚÊ±¼ä×ª»»Îª Unix Ê±¼ä´Á£¨Ãë£©
+ * @note   »ùÓÚ 1970-01-01 00:00:00 UTC£¬²»¿¼ÂÇÊ±Çø
  */
 static uint32_t dateTimeToTimestamp(int year, int month, int day, int hour,
                                     int min, int sec) {
@@ -812,10 +851,10 @@ static uint32_t dateTimeToTimestamp(int year, int month, int day, int hour,
 }
 
 /**
- * @brief  ï¿½?configStr è§£æå¯¹æ—¶é—´éš”ï¼ˆæ¯«ç§’ï¼‰
- * @note   configStr æ ¼å¼å¦‚ "30,0M,0M"ï¼ˆä¸‰æ®µï¼‰ï¼Œå–é¦–æ®µæ•°å­—ä½œä¸ºåˆ†é’Ÿï¿½?
- *         é™åˆ¶èŒƒå›´ï¿½?~60 åˆ†é’Ÿï¼Œè¶…å‡ºåˆ™æŒ‰è¾¹ç•Œå€¼å¤„ï¿½?
- * @retval é—´éš”æ—¶é—´ï¼ˆæ¯«ç§’ï¼‰
+ * @brief  ??configStr ½âÎö¶ÔÊ±¼ä¸ô£¨ºÁÃë£©
+ * @note   configStr ¸ñÊ½Èç "30,0M,0M"£¨Èı¶Î£©£¬È¡Ê×¶ÎÊı×Ö×÷Îª·ÖÖÓ??
+ *         ÏŞÖÆ·¶Î§??~60 ·ÖÖÓ£¬³¬³öÔò°´±ß½çÖµ´¦??
+ * @retval ¼ä¸ôÊ±¼ä£¨ºÁÃë£©
  */
 static uint32_t getConfigIntervalMs(void) {
   int minutes = atoi(configStr);
@@ -827,10 +866,10 @@ static uint32_t getConfigIntervalMs(void) {
 }
 
 /* =====================================================================
- * @brief  ï¿½?2 ä¸ªå­—ç¬¦æŒ‰ TIME_DICT è§£æˆ 62 è¿›åˆ¶æ•°ï¿½?
- * @note   ä¸äº‘ï¿½?twoCharToIndex() ç®—æ³•ä¸€è‡´ï¼šé«˜ä½ * 62 + ä½ä½
- * @param  str: æ°å¥½ 2 ä¸ªå­—ç¬¦çš„å­—ç¬¦ä¸²ï¼ˆé•¿åº¦ä¸æ˜¯ 2 ç›´æ¥è¿”å› -1ï¿½?
- * @retval 0 ~ 3843 = è§£ç ç»“æœ, -1 = å‚æ•°éæ³•æˆ–å­—ç¬¦ä¸åœ¨å­—å…¸å†…
+ * @brief  ??2 ¸ö×Ö·û°´ TIME_DICT ½â³É 62 ½øÖÆÊı??
+ * @note   ÓëÔÆ??twoCharToIndex() Ëã·¨Ò»ÖÂ£º¸ßÎ» * 62 + µÍÎ»
+ * @param  str: Ç¡ºÃ 2 ¸ö×Ö·ûµÄ×Ö·û´®£¨³¤¶È²»ÊÇ 2 Ö±½Ó·µ»Ø -1??
+ * @retval 0 ~ 3843 = ½âÂë½á¹û, -1 = ²ÎÊı·Ç·¨»ò×Ö·û²»ÔÚ×ÖµäÄÚ
  * ===================================================================== */
 static int twoCharToIndex(const char *str) {
   const char *p0;
@@ -851,15 +890,15 @@ static int twoCharToIndex(const char *str) {
 }
 
 /* =====================================================================
- * @brief  ï¿½?idx æ¢ç®—æˆä¸€å¤©é‡Œçš„å·¥ä½œæ—¶é—´çª—å£ï¼ˆå°æ—¶çº§ï¼Œæœ€å°é—´ï¿½?1 å°æ—¶ï¿½?
- * @note   æšä¸¾è§„åˆ™ï¼šèµ·å§‹å°ï¿½?s = 0~22ï¼Œæ¯ï¿½?s å¯¹åº” (23-s) ä¸ªçª—å£ï¼Œ
- *         æ€»è®¡ 23+22+...+1 = 276 ä¸ªï¼Œï¿½?idx åˆæ³•èŒƒå›´ï¿½?0~275
- *         æ˜ å°„: outStart = s, outEnd = s + 1 + (idx - ï¿½?s ä¹‹å‰çš„ç´¯ï¿½?
- * @warning ä¸æ”¯æŒè·¨é›¶ç‚¹ï¼ˆå¦‚ 22:00~06:00ï¼‰ï¼Œå› ä¸ºç®—æ³•ä¿è¯ outEnd > outStart
+ * @brief  ??idx »»Ëã³ÉÒ»ÌìÀïµÄ¹¤×÷Ê±¼ä´°¿Ú£¨Ğ¡Ê±¼¶£¬×îĞ¡¼ä??1 Ğ¡Ê±??
+ * @note   Ã¶¾Ù¹æÔò£ºÆğÊ¼Ğ¡??s = 0~22£¬Ã¿??s ¶ÔÓ¦ (23-s) ¸ö´°¿Ú£¬
+ *         ×Ü¼Æ 23+22+...+1 = 276 ¸ö£¬??idx ºÏ·¨·¶Î§??0~275
+ *         Ó³Éä: outStart = s, outEnd = s + 1 + (idx - ??s Ö®Ç°µÄÀÛ??
+ * @warning ²»Ö§³Ö¿çÁãµã£¨Èç 22:00~06:00£©£¬ÒòÎªËã·¨±£Ö¤ outEnd > outStart
  * @param  idx:      0~275
- * @param  outStart: ä¼ å‡ºèµ·å§‹å°æ—¶ 0~22
- * @param  outEnd:   ä¼ å‡ºç»“æŸå°æ—¶ 1~23ï¼ˆåŒºé—´ä¸º [start, end) ï¿½?
- * @retval 1=æ¢ç®—æˆåŠŸ, 0=idx éæ³•ï¿½?0 ï¿½?>275ï¿½?
+ * @param  outStart: ´«³öÆğÊ¼Ğ¡Ê± 0~22
+ * @param  outEnd:   ´«³ö½áÊøĞ¡Ê± 1~23£¨Çø¼äÎª [start, end) ??
+ * @retval 1=»»Ëã³É¹¦, 0=idx ·Ç·¨??0 ??>275??
  * ===================================================================== */
 static uint8_t indexToTimeWindow(int idx, uint8_t *outStart, uint8_t *outEnd) {
   int sum = 0;
@@ -886,27 +925,27 @@ static uint8_t indexToTimeWindow(int idx, uint8_t *outStart, uint8_t *outEnd) {
 }
 
 /* =====================================================================
- * @brief  å·¥ä½œçª—å£ç»“æŸå°æ—¶çš„ä¿®æ­£ï¼ˆæ–¹æ¡ˆ Cï¿½?
- * @note   çª—å£ç»Ÿä¸€æŒ‰å·¦é—­å³å¼€ [start, end) ç†è§£ï¿½?
- *         ä½†ç¼–ç èƒ½è¡¨è¾¾çš„æœ€ï¿½?end åªæœ‰ 23ï¼Œé‚£ï¿½?[0,23] åªè¦†ç›–åˆ° 22:59ï¿½?
- *         æ•…ç‰¹ä¾‹ï¼šend==23 æ—¶æŒ‰ 24 ç®—ï¼Œï¿½?[0,23] è¡¨ç¤ºæ•´å¤© 00:00~23:59
- *         å…¶ä½™çª—å£ä¸å—å½±å“ï¼Œ[0,17] ä»æ˜¯ 00:00~17:00
- * @warning æ˜¾ç¤ºï¿½?å°†æ¥åˆ¤æ–­æ˜¯å¦å·¥ä½œ"å¿…é¡»å…±ç”¨è¿™ä¸€ä¸ªå‡½æ•°ï¼Œ
- *          å¦åˆ™ä¸²å£çœ‹åˆ°çš„å’Œå®é™…è¡Œä¸ºä¼šå¯¹ä¸ä¸Š
+ * @brief  ¹¤×÷´°¿Ú½áÊøĞ¡Ê±µÄĞŞÕı£¨·½°¸ C??
+ * @note   ´°¿ÚÍ³Ò»°´×ó±ÕÓÒ¿ª [start, end) Àí½â??
+ *         µ«±àÂëÄÜ±í´ïµÄ×î??end Ö»ÓĞ 23£¬ÄÇ??[0,23] Ö»¸²¸Çµ½ 22:59??
+ *         ¹ÊÌØÀı£ºend==23 Ê±°´ 24 Ëã£¬??[0,23] ±íÊ¾ÕûÌì 00:00~23:59
+ *         ÆäÓà´°¿Ú²»ÊÜÓ°Ïì£¬[0,17] ÈÔÊÇ 00:00~17:00
+ * @warning ÏÔÊ¾??½«À´ÅĞ¶ÏÊÇ·ñ¹¤×÷"±ØĞë¹²ÓÃÕâÒ»¸öº¯Êı£¬
+ *          ·ñÔò´®¿Ú¿´µ½µÄºÍÊµ¼ÊĞĞÎª»á¶Ô²»ÉÏ
  * ===================================================================== */
 static uint8_t workWindowEndAdj(uint8_t end) {
   return (end == 23) ? 24u : end;
 }
 
 /* =====================================================================
- * @brief  å·¥ä½œæ—¶é’Ÿï¼šå–å½“å¤©å°æ—¶ï¿½?~23ï¿½?
- * @note   ä¸æ—¥æœŸæ— ï¿½?â€”ï¿½?timestamp % 86400 / 3600ï¿½?970 / 2026 éƒ½èƒ½ï¿½?
- * @warning åˆ»æ„ä¸æ ¡ï¿½?dtuTimeValidï¿½?
- *          æœªå¯¹ä¸Šæ—¶ dtuTimestamp ï¿½?dtuSyncTick åˆå€¼å‡ï¿½?0ï¿½?
- *          æœ¬å¼é€€åŒ–ä¸º"å¼€æœºç»è¿‡çš„ç§’æ•°"ï¼Œå³ï¿½?1970-01-01 00:00 ä¸ºèµ·ç‚¹é€’å¢ï¿½?
- *          å¯¹ä¸Š 4G åè‡ªåŠ¨åˆ‡åˆ°çœŸå®æ—¶ï¿½?
- *          å•ç‹¬å†™ä¸€ä»½æ˜¯ä¸ºäº†ä¸æ±¡ï¿½?getCurrentTimestamp()ï¼ˆå®ƒä»è¿”ï¿½?0ï¿½?
- *          é¿å…æœªå¯¹ä¸Šæ—¶æŠŠå‡ 1970 æ—¶é—´æˆ³ä¸ŠæŠ¥ç»™äº‘ç«¯ï¿½?
+ * @brief  ¹¤×÷Ê±ÖÓ£ºÈ¡µ±ÌìĞ¡Ê±??~23??
+ * @note   ÓëÈÕÆÚÎŞ??¡ª??timestamp % 86400 / 3600??970 / 2026 ¶¼ÄÜ??
+ * @warning ¿ÌÒâ²»Ğ£??dtuTimeValid??
+ *          Î´¶ÔÉÏÊ± dtuTimestamp ??dtuSyncTick ³õÖµ¾ù??0??
+ *          ±¾Ê½ÍË»¯Îª"¿ª»ú¾­¹ıµÄÃëÊı"£¬¼´??1970-01-01 00:00 ÎªÆğµãµİÔö??
+ *          ¶ÔÉÏ 4G ºó×Ô¶¯ÇĞµ½ÕæÊµÊ±??
+ *          µ¥¶ÀĞ´Ò»·İÊÇÎªÁË²»ÎÛ??getCurrentTimestamp()£¨ËüÈÔ·µ??0??
+ *          ±ÜÃâÎ´¶ÔÉÏÊ±°Ñ¼Ù 1970 Ê±¼ä´ÁÉÏ±¨¸øÔÆ¶Ë??
  * ===================================================================== */
 static uint8_t getWorkClockHour(void) {
   uint32_t ts = getCurrentTimestamp();
@@ -914,13 +953,13 @@ static uint8_t getWorkClockHour(void) {
 }
 
 /* =====================================================================
- * @brief  å½“å‰æ˜¯å¦å¤„äºå·¥ä½œåŒºé—´ï¿½?
- * @note   ä»¥ä¸‹ä¸‰ç§æƒ…å†µä¸€ï¿½?è§†ä¸ºåœ¨åŒºé—´å†…"ï¼ˆå°„é¢‘å¸¸å¼€ï¼‰ï¼Œ
- *         ç›®çš„æ˜¯ä»»ä½•å¼‚å¸¸éƒ½ä¸èƒ½è®©ä¸­ç»§ç¡æ­»ï¼ˆå®å¯ç™½è€—ç”µä¹Ÿä¸èƒ½ä¸¢æ•°æ®ï¼‰ï¼š
- *           ï¿½?4G å°šæœªå¯¹æ—¶ â€”ï¿½?æ²¡æœ‰å¯ä¿¡æ—¶é—´ï¼ŒæŒ‰ 1970 åŸºå‡†åˆ¤æ–­ä¼šè¯¯ï¿½?
- *           ï¿½?é…ç½®é‡Œè§£æä¸å‡ºå·¥ä½œæ—¶é—´å­—ï¿½?
- *           ï¿½?idx è¶Šç•Œï¿½?275ï¼Œæ— å¯¹åº”çª—å£ï¿½?
- * @retval 1=åœ¨åŒºé—´å†…(å¯å·¥ï¿½?, 0=åœ¨åŒºé—´å¤–(åº”ä¼‘ï¿½?
+ * @brief  µ±Ç°ÊÇ·ñ´¦ÓÚ¹¤×÷Çø¼ä??
+ * @note   ÒÔÏÂÈıÖÖÇé¿öÒ»??ÊÓÎªÔÚÇø¼äÄÚ"£¨ÉäÆµ³£¿ª£©£¬
+ *         Ä¿µÄÊÇÈÎºÎÒì³£¶¼²»ÄÜÈÃÖĞ¼ÌË¯ËÀ£¨Äş¿É°×ºÄµçÒ²²»ÄÜ¶ªÊı¾İ£©£º
+ *           ??4G ÉĞÎ´¶ÔÊ± ¡ª??Ã»ÓĞ¿ÉĞÅÊ±¼ä£¬°´ 1970 »ù×¼ÅĞ¶Ï»áÎó??
+ *           ??ÅäÖÃÀï½âÎö²»³ö¹¤×÷Ê±¼ä×Ö??
+ *           ??idx Ô½½ç??275£¬ÎŞ¶ÔÓ¦´°¿Ú??
+ * @retval 1=ÔÚÇø¼äÄÚ(¿É¹¤??, 0=ÔÚÇø¼äÍâ(Ó¦Ğİ??
  * ===================================================================== */
 static uint8_t isInDtuWindow(void) {
   uint8_t ws = 0;
@@ -931,18 +970,18 @@ static uint8_t isInDtuWindow(void) {
 
 #if DTU_WIN_GATE
   if (HAL_GetTick() < DTU_BOOT_GRACE_MS)
-    return 1; /* å¼€æœº/å¤ä½åå‰ 10 åˆ†é’Ÿå¼ºåˆ¶è§†ä¸ºåœ¨åŒºé—´å†…ï¼šé‡å¯å¿…èƒ½é€šä¿¡å¯¹æ—¶ */
+    return 1; /* ¿ª»ú/¸´Î»ºóÇ° 10 ·ÖÖÓÇ¿ÖÆÊÓÎªÔÚÇø¼äÄÚ£ºÖØÆô±ØÄÜÍ¨ĞÅ¶ÔÊ± */
 #endif
   if (!dtuTimeValid)
-    return 1; /* æœªæ‹¿åˆ°ç½‘ç»œå¯¹æ—¶ï¼šä¸åšçª—å£åˆ¤æ–­ï¼Œä¿æŒå¸¸å¼€ï¼ˆçª—å£åˆ¤æ–­å¿…é¡»
-               * ä»¥ nettime ä¸ºå‡†ï¼ŒRTC æ¢å¤æ—¶é—´æœ‰ LSI æ¼‚ç§»ä¸å‚ä¸åˆ¤æ–­ï¼‰ */
+    return 1; /* Î´ÄÃµ½ÍøÂç¶ÔÊ±£º²»×ö´°¿ÚÅĞ¶Ï£¬±£³Ö³£¿ª£¨´°¿ÚÅĞ¶Ï±ØĞë
+               * ÒÔ nettime Îª×¼£¬RTC »Ö¸´Ê±¼äÓĞ LSI Æ¯ÒÆ²»²ÎÓëÅĞ¶Ï£© */
 
   wt = getWorkTimeFromConfig();
   if (wt < 0)
-    return 1; /* ï¿½?é…ç½®æ— å¼€æœºæ—¶é—´å­—æ®µ */
+    return 1; /* ??ÅäÖÃÎŞ¿ª»úÊ±¼ä×Ö¶Î */
 
   if (!indexToTimeWindow(wt, &ws, &we))
-    return 1; /* ï¿½?idx è¶Šç•Œ */
+    return 1; /* ??idx Ô½½ç */
 
   hour = getWorkClockHour();
   end = workWindowEndAdj(we);
@@ -951,9 +990,9 @@ static uint8_t isInDtuWindow(void) {
 }
 
 /* =====================================================================
- * @brief  å½“å‰æ˜¯å¦å¤„äº LoRa å¼€å¯æ—¶é—´çª—å†…ï¼ˆé…ç½®ç¬¬ 3 æ®µæ§åˆ¶ï¼‰
- * @note   å¼€æœº/å¤ä½åå‰ 5 åˆ†é’Ÿå¼ºåˆ¶è§†ä¸ºåœ¨çª—å†…ï¼ˆLoRa å¿…å¼€ï¼Œä¸å—é…ç½®å½±å“ï¼‰ï¼›
- *         æœªå¯¹æ—¶/æ— ç¬¬ 3 æ®µå­—æ®µ/idx è¶Šç•Œæ—¶ä¿æŒå¸¸å¼€
+ * @brief  µ±Ç°ÊÇ·ñ´¦ÓÚ LoRa ¿ªÆôÊ±¼ä´°ÄÚ£¨ÅäÖÃµÚ 3 ¶Î¿ØÖÆ£©
+ * @note   ¿ª»ú/¸´Î»ºóÇ° 5 ·ÖÖÓÇ¿ÖÆÊÓÎªÔÚ´°ÄÚ£¨LoRa ±Ø¿ª£¬²»ÊÜÅäÖÃÓ°Ïì£©£»
+ *         Î´¶ÔÊ±/ÎŞµÚ 3 ¶Î×Ö¶Î/idx Ô½½çÊ±±£³Ö³£¿ª
  * ===================================================================== */
 static uint8_t isInLoraWindow(void) {
   uint8_t ws = 0;
@@ -963,17 +1002,17 @@ static uint8_t isInLoraWindow(void) {
   int wt;
 
   if (HAL_GetTick() < LORA_BOOT_GRACE_MS)
-    return 1; /* å¼€æœºåå‰ 5 åˆ†é’Ÿ LoRa å¼ºåˆ¶å¼€å¯ */
+    return 1; /* ¿ª»úºóÇ° 5 ·ÖÖÓ LoRa Ç¿ÖÆ¿ªÆô */
   if (!dtuTimeValid)
-    return 1; /* æœªæ‹¿åˆ°ç½‘ç»œå¯¹æ—¶ï¼šä¸åšçª—å£åˆ¤æ–­ï¼Œä¿æŒå¸¸å¼€ï¼ˆçª—å£åˆ¤æ–­å¿…é¡»
-               * ä»¥ nettime ä¸ºå‡†ï¼ŒRTC æ¢å¤æ—¶é—´æœ‰ LSI æ¼‚ç§»ä¸å‚ä¸åˆ¤æ–­ï¼‰ */
+    return 1; /* Î´ÄÃµ½ÍøÂç¶ÔÊ±£º²»×ö´°¿ÚÅĞ¶Ï£¬±£³Ö³£¿ª£¨´°¿ÚÅĞ¶Ï±ØĞë
+               * ÒÔ nettime Îª×¼£¬RTC »Ö¸´Ê±¼äÓĞ LSI Æ¯ÒÆ²»²ÎÓëÅĞ¶Ï£© */
 
   wt = getLoraTimeFromConfig();
   if (wt < 0)
-    return 1; /* é…ç½®æ—  LoRa å¼€å¯æ—¶é—´å­—æ®µ */
+    return 1; /* ÅäÖÃÎŞ LoRa ¿ªÆôÊ±¼ä×Ö¶Î */
 
   if (!indexToTimeWindow(wt, &ws, &we))
-    return 1; /* idx è¶Šç•Œ */
+    return 1; /* idx Ô½½ç */
 
   hour = getWorkClockHour();
   end = workWindowEndAdj(we);
@@ -982,11 +1021,11 @@ static uint8_t isInLoraWindow(void) {
 }
 
 /* =====================================================================
- * @brief  ï¿½?configStr ï¿½?å‘¨æœŸåé¢çš„é‚£ä¸ªå‚ï¿½?å¹¶è§£ç æˆå·¥ä½œæ—¶é—´
- * @note   configStr ä¸‰æ®µæ ¼å¼ "<ä¸ŠæŠ¥å‘¨æœŸåˆ†é’Ÿ>,<å¼€æœºæ—¶é—´2å­—ç¬¦>,<æ¥æ”¶æ—¶é—´2å­—ç¬¦>"ï¼Œå¦‚ "30,0M,0M"
- *         æœ¬å‡½æ•°å–**ç¬¬ä¸€ä¸ªé€—å·ä¹‹å**çš„ä¸¤ä¸ªå­—ç¬¦ï¼ˆç¬¬ 2 æ®µå¼€æœºæ—¶é—´ï¼‰â†’ DTU å¼€å…³çª—
- *         ï¿½?*ç¬¬ä¸€ä¸ªé€—å·ä¹‹å**çš„ä¸¤ä¸ªå­—ï¿½?
- * @retval >=0 = å·¥ä½œæ—¶é—´(åŸå§‹ï¿½?, -1 = é…ç½®é‡Œæ²¡æœ‰è¯¥å­—æ®µæˆ–è§£ç å¤±ï¿½?
+ * @brief  ??configStr ??ÖÜÆÚºóÃæµÄÄÇ¸ö²Î??²¢½âÂë³É¹¤×÷Ê±¼ä
+ * @note   configStr Èı¶Î¸ñÊ½ "<ÉÏ±¨ÖÜÆÚ·ÖÖÓ>,<¿ª»úÊ±¼ä2×Ö·û>,<½ÓÊÕÊ±¼ä2×Ö·û>"£¬Èç "30,0M,0M"
+ *         ±¾º¯ÊıÈ¡**µÚÒ»¸ö¶ººÅÖ®ºó**µÄÁ½¸ö×Ö·û£¨µÚ 2 ¶Î¿ª»úÊ±¼ä£©¡ú DTU ¿ª¹Ø´°
+ *         ??*µÚÒ»¸ö¶ººÅÖ®ºó**µÄÁ½¸ö×Ö??
+ * @retval >=0 = ¹¤×÷Ê±¼ä(Ô­Ê¼??, -1 = ÅäÖÃÀïÃ»ÓĞ¸Ã×Ö¶Î»ò½âÂëÊ§??
  * ===================================================================== */
 static int getWorkTimeFromConfig(void) {
   const char *comma;
@@ -1007,10 +1046,10 @@ static int getWorkTimeFromConfig(void) {
 }
 
 /* =====================================================================
- * @brief  è§£ configStr ç¬¬ 3 æ®µï¼ˆLoRa å¼€å¯æ—¶é—´ï¼‰å¹¶è§£ç 
- * @note   ä¸‰æ®µæ ¼å¼ "<ä¸ŠæŠ¥å‘¨æœŸåˆ†é’Ÿ>,<å¼€æœºæ—¶é—´2å­—ç¬¦>,<LoRaå¼€å¯æ—¶é—´2å­—ç¬¦>"
- *         æœ¬å‡½æ•°å–**ç¬¬äºŒä¸ªé€—å·ä¹‹å**çš„ä¸¤ä¸ªå­—ç¬¦ â†’ LoRa å¼€å…³çª—
- * @retval >=0 = LoRa å¼€å¯æ—¶é—´(åŸå§‹ idx), -1 = æ— è¯¥å­—æ®µæˆ–è§£ç å¤±è´¥
+ * @brief  ½â configStr µÚ 3 ¶Î£¨LoRa ¿ªÆôÊ±¼ä£©²¢½âÂë
+ * @note   Èı¶Î¸ñÊ½ "<ÉÏ±¨ÖÜÆÚ·ÖÖÓ>,<¿ª»úÊ±¼ä2×Ö·û>,<LoRa¿ªÆôÊ±¼ä2×Ö·û>"
+ *         ±¾º¯ÊıÈ¡**µÚ¶ş¸ö¶ººÅÖ®ºó**µÄÁ½¸ö×Ö·û ¡ú LoRa ¿ª¹Ø´°
+ * @retval >=0 = LoRa ¿ªÆôÊ±¼ä(Ô­Ê¼ idx), -1 = ÎŞ¸Ã×Ö¶Î»ò½âÂëÊ§°Ü
  * ===================================================================== */
 static int getLoraTimeFromConfig(void) {
   const char *comma1;
@@ -1036,11 +1075,11 @@ static int getLoraTimeFromConfig(void) {
 }
 
 /* =====================================================================
- * @brief  A æŒ‡ä»¤çª—å£å…³ç³»æ ¡éªŒï¼ˆä¸‰æ®µæ ¼å¼ä¸“ç”¨ï¼Œæ¥åœ¨ centen_config_valid ä¹‹åï¼‰
- * @note   è§„åˆ™: â‘ DTU å¼€æœºæ—¶é—´çª—ï¼ˆç¬¬ 2 æ®µï¼‰æ—¶é•¿ä¸å¾—å°äº 1 å°æ—¶
- *              â‘¡LoRa å¼€å¯æ—¶é—´çª—ï¼ˆç¬¬ 3 æ®µï¼‰å¿…é¡»å®Œæ•´è½åœ¨ DTU çª—å†…
- *         ç¼–ç çª—æ— è·¨å¤©ï¼ˆend<=24ï¼ŒworkWindowEndAdj ç‰¹ä¾‹ 23â†’24ï¼‰ï¼Œç›´æ¥æ¯”å¤§å°
- * @retval 1=åˆæ³•, 0=è¿åçª—å£å…³ç³»ï¼ˆæ‹’æ”¶ï¼šä¸å†™å†…å­˜/Flashã€ä¸è½¬å‘ï¼‰
+ * @brief  A Ö¸Áî´°¿Ú¹ØÏµĞ£Ñé£¨Èı¶Î¸ñÊ½×¨ÓÃ£¬½ÓÔÚ centen_config_valid Ö®ºó£©
+ * @note   ¹æÔò: ¢ÙDTU ¿ª»úÊ±¼ä´°£¨µÚ 2 ¶Î£©Ê±³¤²»µÃĞ¡ÓÚ 1 Ğ¡Ê±
+ *              ¢ÚLoRa ¿ªÆôÊ±¼ä´°£¨µÚ 3 ¶Î£©±ØĞëÍêÕûÂäÔÚ DTU ´°ÄÚ
+ *         ±àÂë´°ÎŞ¿çÌì£¨end<=24£¬workWindowEndAdj ÌØÀı 23¡ú24£©£¬Ö±½Ó±È´óĞ¡
+ * @retval 1=ºÏ·¨, 0=Î¥·´´°¿Ú¹ØÏµ£¨¾ÜÊÕ£º²»Ğ´ÄÚ´æ/Flash¡¢²»×ª·¢£©
  * ===================================================================== */
 static uint8_t configWindowsValid(const char *val) {
   const char *c1;
@@ -1073,17 +1112,17 @@ static uint8_t configWindowsValid(const char *val) {
     return 0;
 
   if ((int)workWindowEndAdj(dE) - (int)dS < 1)
-    return 0; /* DTU å¼€æœºçª—ä¸è¶³ 1 å°æ—¶ï¼ˆçª—å£ç¼–ç æœ€å°ç²’åº¦ 1 å°æ—¶ï¼‰ */
+    return 0; /* DTU ¿ª»ú´°²»×ã 1 Ğ¡Ê±£¨´°¿Ú±àÂë×îĞ¡Á£¶È 1 Ğ¡Ê±£© */
 
   if (lS < dS || (int)workWindowEndAdj(lE) > (int)workWindowEndAdj(dE))
-    return 0; /* LoRa çª—æœªå®Œæ•´è½åœ¨ DTU çª—å†… */
+    return 0; /* LoRa ´°Î´ÍêÕûÂäÔÚ DTU ´°ÄÚ */
 
   return 1;
 }
 
 /* =====================================================================
- * @brief  æ‰“å°å½“å‰é…ç½®çš„ä¸¤ä¸ªå·¥ä½œæ—¶é—´çª—ï¼ˆè§£ç åçš„å¯è¯»æ—¶åˆ»ï¼‰
- * @note   åœ¨å¼€æœºåŠ è½½é…ç½®ã€A æŒ‡ä»¤å†™å…¥æˆåŠŸåå„æ‰“å°ä¸€æ¬¡ï¼Œä¾›ä¸²å£æ ¸å¯¹
+ * @brief  ´òÓ¡µ±Ç°ÅäÖÃµÄÁ½¸ö¹¤×÷Ê±¼ä´°£¨½âÂëºóµÄ¿É¶ÁÊ±¿Ì£©
+ * @note   ÔÚ¿ª»ú¼ÓÔØÅäÖÃ¡¢A Ö¸ÁîĞ´Èë³É¹¦ºó¸÷´òÓ¡Ò»´Î£¬¹©´®¿ÚºË¶Ô
  * ===================================================================== */
 static void printConfigWindows(void) {
   int wt = getWorkTimeFromConfig();
@@ -1104,28 +1143,28 @@ static void printConfigWindows(void) {
 }
 
 /* =====================================================================
- *                    RTC å¤‡ä»½åŸŸ + STOP æ·±åº¦ä¼‘çœ 
- *  è®¾è®¡è¦ç‚¹ï¼ˆF103 ç‰¹æ€§ï¼Œå‹¿åŠ¨å‚æ•°å‰å…ˆçœ‹è¿™å‡ æ¡ï¼‰ï¼š
- *  1. IWDG åœ¨ STOP ä¸‹æŒç»­è®¡æ•°ï¼ˆLSI ä¸åœï¼Œä¸”æ— åœç‹—æŒ‡ä»¤ï¼‰ã€‚IWDG ä¸ RTC åŒç”¨
- *     LSIï¼Œå–‚ç‹—é¢„ç®—æ’ä¸º WDG_IWDG_RELOAD*256/40000 â‰ˆ 10.0 ä¸ª RTC ç§’ï¼Œä¸
- *     LSI å®é™…é¢‘ç‡æ— å…³ â†’ å–‚ç‹—å‘¨æœŸ RTC_SLEEP_FEED_SEC=5s æœ‰ 2 å€ä½™é‡ï¼›
- *  2. RTC æŠ¥è­¦ï¼ˆEXTI17ï¼‰æ˜¯ STOP çš„å”¤é†’æºï¼šæ¯ 5s é†’ä¸€æ¬¡å–‚ç‹—é‡æŒ‚æŠ¥è­¦ï¼Œ
- *     åˆ°ä¸‹ä¸ª DTU å·¥ä½œçª—å¼€å§‹å‰ RTC_WAKE_MARGIN_SEC æ•´ä½“å”¤é†’ï¼›
- *  3. LSI ç²¾åº¦å·®ï¼ˆ30-60kHzï¼‰â†’ RTC èµ°æ—¶æ¼‚ç§»å¤§ã€‚å”¤é†’åç”¨ RTC è§†è§’åˆ¤çª—ï¼Œ
- *     é†’æ—©äº†å°±å†ç¡ï¼ˆé†’æ¥é‡åˆ¤ï¼‰ï¼›DTU ä¸Šç”µå¯¹æ—¶åå†æ ¡å‡† RTCï¼Œè‡ªæ„ˆï¼›
- *  4. HAL tick åœ¨ STOP ä¸‹å†»ç»“ï¼šé†’æ¥å¿…é¡»ç”¨ RTC é‡æŒ‚ dtuTimestampï¼Œå¦åˆ™
- *     è½¯ä»¶æ—¶é’Ÿæ°¸è¿œåœåœ¨ç¡å‰ï¼Œçª—å£åˆ¤æ–­å¡æ­»ï¼›
- *  5. é†’æ¥å–‚ç‹—è·¯å¾„ä¸è·‘ HAL/printfï¼ˆHSI 8MHz ç›´æ¥å†ç¡ï¼‰ï¼Œåªæœ‰æ•´ä½“å”¤é†’æ‰
- *     SystemClock_Config æ¢å¤ 72MHzã€‚
+ *                    RTC ±¸·İÓò + STOP Éî¶ÈĞİÃß
+ *  Éè¼ÆÒªµã£¨F103 ÌØĞÔ£¬Îğ¶¯²ÎÊıÇ°ÏÈ¿´Õâ¼¸Ìõ£©£º
+ *  1. IWDG ÔÚ STOP ÏÂ³ÖĞø¼ÆÊı£¨LSI ²»Í££¬ÇÒÎŞÍ£¹·Ö¸Áî£©¡£IWDG Óë RTC Í¬ÓÃ
+ *     LSI£¬Î¹¹·Ô¤ËãºãÎª WDG_IWDG_RELOAD*256/40000 ¡Ö 10.0 ¸ö RTC Ãë£¬Óë
+ *     LSI Êµ¼ÊÆµÂÊÎŞ¹Ø ¡ú Î¹¹·ÖÜÆÚ RTC_SLEEP_FEED_SEC=5s ÓĞ 2 ±¶ÓàÁ¿£»
+ *  2. RTC ±¨¾¯£¨EXTI17£©ÊÇ STOP µÄ»½ĞÑÔ´£ºÃ¿ 5s ĞÑÒ»´ÎÎ¹¹·ÖØ¹Ò±¨¾¯£¬
+ *     µ½ÏÂ¸ö DTU ¹¤×÷´°¿ªÊ¼Ç° RTC_WAKE_MARGIN_SEC ÕûÌå»½ĞÑ£»
+ *  3. LSI ¾«¶È²î£¨30-60kHz£©¡ú RTC ×ßÊ±Æ¯ÒÆ´ó¡£»½ĞÑºóÓÃ RTC ÊÓ½ÇÅĞ´°£¬
+ *     ĞÑÔçÁË¾ÍÔÙË¯£¨ĞÑÀ´ÖØÅĞ£©£»DTU ÉÏµç¶ÔÊ±ºóÔÙĞ£×¼ RTC£¬×ÔÓú£»
+ *  4. HAL tick ÔÚ STOP ÏÂ¶³½á£ºĞÑÀ´±ØĞëÓÃ RTC ÖØ¹Ò dtuTimestamp£¬·ñÔò
+ *     Èí¼şÊ±ÖÓÓÀÔ¶Í£ÔÚË¯Ç°£¬´°¿ÚÅĞ¶Ï¿¨ËÀ£»
+ *  5. ĞÑÀ´Î¹¹·Â·¾¶²»ÅÜ HAL/printf£¨HSI 8MHz Ö±½ÓÔÙË¯£©£¬Ö»ÓĞÕûÌå»½ĞÑ²Å
+ *     SystemClock_Config »Ö¸´ 72MHz¡£
  * ===================================================================== */
-#define RTC_SLEEP_FEED_SEC  5u   /* STOP æœŸé—´å–‚ç‹—å”¤é†’å‘¨æœŸï¼ˆRTC ç§’ï¼Œé¢„ç®— 10 ä¸ªï¼‰ */
-#define RTC_WAKE_MARGIN_SEC 60u  /* ä¸‹çª—å”¤é†’æå‰é‡ï¼ˆç§’ï¼‰ï¼Œå¸æ”¶ RTC æ¼‚ç§» */
-#define RTC_VALID_MAGIC     0xA55Au /* BKP DR4ï¼šRTC æ—¶é—´å·²åŒæ­¥æ ‡å¿—ï¼ˆè·¨å¤ä½ä¿æŒï¼‰ */
-#define RTC_RTOFF_TRIES     400000u /* RTOFF è¶…æ—¶ä¸Šé™ï¼šæ­£å¸¸ ~2 RTCCLK(100Âµs)ï¼Œ
-                                     * è¶…æ—¶è¯´æ˜ RTC æ—¶é’Ÿä¸¢å¤±ï¼ˆå†™ä¼šè¢«ä¸¢å¼ƒï¼‰ */
+#define RTC_SLEEP_FEED_SEC  5u   /* STOP ÆÚ¼äÎ¹¹·»½ĞÑÖÜÆÚ£¨RTC Ãë£¬Ô¤Ëã 10 ¸ö£© */
+#define RTC_WAKE_MARGIN_SEC 60u  /* ÏÂ´°»½ĞÑÌáÇ°Á¿£¨Ãë£©£¬ÎüÊÕ RTC Æ¯ÒÆ */
+#define RTC_VALID_MAGIC     0xA55Au /* BKP DR4£ºRTC Ê±¼äÒÑÍ¬²½±êÖ¾£¨¿ç¸´Î»±£³Ö£© */
+#define RTC_RTOFF_TRIES     400000u /* RTOFF ³¬Ê±ÉÏÏŞ£ºÕı³£ ~2 RTCCLK(100¦Ìs)£¬
+                                     * ³¬Ê±ËµÃ÷ RTC Ê±ÖÓ¶ªÊ§£¨Ğ´»á±»¶ªÆú£© */
 
-/* ç­‰ RTOFFï¼ˆä¸Šæ¬¡ RTC å†™å®Œæˆï¼‰ã€‚è¶…æ—¶è¿”å› 0ï¼šRTC æ—¶é’Ÿå¼‚å¸¸ï¼Œä»»ä½•åç»­å†™éƒ½ä¼š
- * è¢«ç¡¬ä»¶ä¸¢å¼ƒâ€”â€”å¿…é¡»æ”¾å¼ƒ RTC æ“ä½œè€Œä¸æ˜¯åŸåœ°æ­»ç­‰ï¼ˆæ­»ç­‰ = IWDG å’¬æ­»é‡å¯ï¼‰ */
+/* µÈ RTOFF£¨ÉÏ´Î RTC Ğ´Íê³É£©¡£³¬Ê±·µ»Ø 0£ºRTC Ê±ÖÓÒì³££¬ÈÎºÎºóĞøĞ´¶¼»á
+ * ±»Ó²¼ş¶ªÆú¡ª¡ª±ØĞë·ÅÆú RTC ²Ù×÷¶ø²»ÊÇÔ­µØËÀµÈ£¨ËÀµÈ = IWDG Ò§ËÀÖØÆô£© */
 static uint8_t rtc_wait_rtoff(void) {
   uint32_t n = RTC_RTOFF_TRIES;
 
@@ -1135,36 +1174,36 @@ static uint8_t rtc_wait_rtoff(void) {
   return 1;
 }
 
-/* å¤‡ä»½åŸŸ RTC å¯åŠ¨ï¼ˆå¹‚ç­‰ï¼‰ï¼šLSIâ†’1Hz ç§’è®¡æ•°ï¼›æ›¾åŒæ­¥è¿‡åˆ™æ¢å¤è½¯ä»¶æ—¶é’Ÿ */
+/* ±¸·İÓò RTC Æô¶¯£¨ÃİµÈ£©£ºLSI¡ú1Hz Ãë¼ÆÊı£»ÔøÍ¬²½¹ıÔò»Ö¸´Èí¼şÊ±ÖÓ */
 static void rtc_hw_start(void) {
   RCC->APB1ENR |= RCC_APB1ENR_PWREN | RCC_APB1ENR_BKPEN;
-  PWR->CR |= PWR_CR_DBP;                       /* å¤‡ä»½åŸŸå†™å…è®¸ */
+  PWR->CR |= PWR_CR_DBP;                       /* ±¸·İÓòĞ´ÔÊĞí */
   RCC->CSR |= RCC_CSR_LSION;
   while (!(RCC->CSR & RCC_CSR_LSIRDY)) { }
 
   if (!rtc_wait_rtoff())
-    return;                                    /* RTC æ¥å£å¼‚å¸¸ï¼šè·³è¿‡ï¼Œä¸ä¼‘çœ  */
+    return;                                    /* RTC ½Ó¿ÚÒì³££ºÌø¹ı£¬²»ĞİÃß */
   if ((RCC->BDCR & RCC_BDCR_RTCSEL) == 0u) {
-    /* RTCSEL å¤‡ä»½åŸŸå¤ä½åä»…å¯å†™ä¸€æ¬¡ï¼šé€‰ LSIï¼ˆä¸ BDRSTâ€”â€”ä¼šæ¸… BKP DR1-3
-     * çœ‹é—¨ç‹—è·¨å¤ä½ cookieï¼‰ */
+    /* RTCSEL ±¸·İÓò¸´Î»ºó½ö¿ÉĞ´Ò»´Î£ºÑ¡ LSI£¨²» BDRST¡ª¡ª»áÇå BKP DR1-3
+     * ¿´ÃÅ¹·¿ç¸´Î» cookie£© */
     RCC->BDCR |= RCC_BDCR_RTCSEL_1 | RCC_BDCR_RTCEN;
     RTC->CRL |= RTC_CRL_CNF;
     RTC->PRLH = 0u;
-    RTC->PRLL = 40000u - 1u;                   /* LSI 40kHz â†’ 1Hz ç§’è®¡æ•° */
+    RTC->PRLL = 40000u - 1u;                   /* LSI 40kHz ¡ú 1Hz Ãë¼ÆÊı */
     RTC->CNTH = 0u;
     RTC->CNTL = 0u;
     RTC->CRL &= (uint16_t)~RTC_CRL_CNF;
-    /* â˜…å…³é”®ä¿®å¤ï¼šç­‰è¿™æ¬¡é…ç½®å†™å®Œæˆï¼CNF é€€å‡ºå†™æäº¤éœ€ ~2 ä¸ª RTCCLKï¼Œ
-     * ä¸ç­‰å°±å‘åç»­å†™ï¼ˆRSF æ¸…é™¤/CRH ALRIEï¼‰ä¼šè¢«ç¡¬ä»¶ä¸¢å¼ƒâ€”â€”ALRIE ä¸€æ—¦
-     * ä¸¢å¤±ï¼ŒRTC æŠ¥è­¦æ— æ³•å”¤é†’ STOPï¼ŒMCU å¸¦ç‹—å…¥ç¡è¢« IWDG ~10s å’¬æ­»é‡å¯ */
+    /* ¡ï¹Ø¼üĞŞ¸´£ºµÈÕâ´ÎÅäÖÃĞ´Íê³É£¡CNF ÍË³öĞ´Ìá½»Ğè ~2 ¸ö RTCCLK£¬
+     * ²»µÈ¾Í·¢ºóĞøĞ´£¨RSF Çå³ı/CRH ALRIE£©»á±»Ó²¼ş¶ªÆú¡ª¡ªALRIE Ò»µ©
+     * ¶ªÊ§£¬RTC ±¨¾¯ÎŞ·¨»½ĞÑ STOP£¬MCU ´ø¹·ÈëË¯±» IWDG ~10s Ò§ËÀÖØÆô */
     if (!rtc_wait_rtoff())
       return;
   } else if ((RCC->BDCR & RCC_BDCR_RTCEN) == 0u) {
     RCC->BDCR |= RCC_BDCR_RTCEN;
   }
 
-  /* APB æ¥å£ä¸å¤‡ä»½åŸŸåŒæ­¥ï¼šæ¸… RSF åç­‰ç¡¬ä»¶ç½®ä½ï¼ˆå¤ä½åè¯»å¯„å­˜å™¨å‰ç½®æ¡ä»¶ï¼‰ã€‚
-   * RSF é‡åŒæ­¥éœ€ ~2 RTCCLKï¼›è¶…æ—¶éè‡´å‘½ï¼ˆåªå½±å“é¦–æ¬¡è¯»æ•°ç²¾åº¦ï¼‰ï¼Œç»§ç»­ */
+  /* APB ½Ó¿ÚÓë±¸·İÓòÍ¬²½£ºÇå RSF ºóµÈÓ²¼şÖÃÎ»£¨¸´Î»ºó¶Á¼Ä´æÆ÷Ç°ÖÃÌõ¼ş£©¡£
+   * RSF ÖØÍ¬²½Ğè ~2 RTCCLK£»³¬Ê±·ÇÖÂÃü£¨Ö»Ó°ÏìÊ×´Î¶ÁÊı¾«¶È£©£¬¼ÌĞø */
   RTC->CRL &= (uint16_t)~RTC_CRL_RSF;
   {
     uint32_t n = RTC_RTOFF_TRIES * 4u;
@@ -1174,19 +1213,19 @@ static void rtc_hw_start(void) {
         break;
   }
 
-  RTC->CRH |= RTC_CRH_ALRIE;                   /* RTC æŠ¥è­¦ä¸­æ–­ä½¿èƒ½ */
+  RTC->CRH |= RTC_CRH_ALRIE;                   /* RTC ±¨¾¯ÖĞ¶ÏÊ¹ÄÜ */
   EXTI->IMR |= EXTI_IMR_MR17;
-  EXTI->RTSR |= EXTI_RTSR_TR17;                /* EXTI17 ä¸Šå‡æ²¿ = RTC Alarm */
+  EXTI->RTSR |= EXTI_RTSR_TR17;                /* EXTI17 ÉÏÉıÑØ = RTC Alarm */
   NVIC_SetPriority(RTC_Alarm_IRQn, 2u);
   NVIC_EnableIRQ(RTC_Alarm_IRQn);
 
   if (BKP->DR4 == RTC_VALID_MAGIC) {
     rtcTimeValid = 1;
-    dtuTimestamp = rtc_read_counter();         /* è·¨å¤ä½æ¢å¤è½¯ä»¶æ—¶é’Ÿï¼ˆæ—¶é—´æˆ³å±•ç¤ºç”¨ï¼‰ */
+    dtuTimestamp = rtc_read_counter();         /* ¿ç¸´Î»»Ö¸´Èí¼şÊ±ÖÓ£¨Ê±¼ä´ÁÕ¹Ê¾ÓÃ£© */
     dtuSyncTick = HAL_GetTick();
-    /* æ³¨æ„ï¼šä¸ç½® dtuTimeValidâ€”â€”RTC æ—¶é—´æœ‰ LSI æ¼‚ç§»ï¼Œä¸èƒ½ä½œä¸ºå·¥ä½œçª—
-     * åˆ¤æ–­ä¾æ®ï¼›çª—å£é—¨æ§ä»¥ç½‘ç»œå¯¹æ—¶ï¼ˆnettimeï¼‰ä¸ºå‡†ï¼Œæœªå¯¹æ—¶ä¸€å¾‹å¸¸å¼€ï¼Œ
-     * DTU ä¿æŒä¸Šç”µç›´åˆ°æ‹¿åˆ°æ­£ç¡®çš„ç½‘ç»œæ—¶é—´ */
+    /* ×¢Òâ£º²»ÖÃ dtuTimeValid¡ª¡ªRTC Ê±¼äÓĞ LSI Æ¯ÒÆ£¬²»ÄÜ×÷Îª¹¤×÷´°
+     * ÅĞ¶ÏÒÀ¾İ£»´°¿ÚÃÅ¿ØÒÔÍøÂç¶ÔÊ±£¨nettime£©Îª×¼£¬Î´¶ÔÊ±Ò»ÂÉ³£¿ª£¬
+     * DTU ±£³ÖÉÏµçÖ±µ½ÄÃµ½ÕıÈ·µÄÍøÂçÊ±¼ä */
   }
 }
 
@@ -1204,7 +1243,7 @@ static uint8_t rtc_write_counter(uint32_t ts) {
   return rtc_wait_rtoff();
 }
 
-/* nettime åŒæ­¥æˆåŠŸåè°ƒç”¨ï¼šå†™ RTC + ç½®è·¨å¤ä½æœ‰æ•ˆæ ‡å¿—ï¼ˆå†™å¤±è´¥ä¸ç½®æ ‡å¿—ï¼‰ */
+/* nettime Í¬²½³É¹¦ºóµ÷ÓÃ£ºĞ´ RTC + ÖÃ¿ç¸´Î»ÓĞĞ§±êÖ¾£¨Ğ´Ê§°Ü²»ÖÃ±êÖ¾£© */
 static void rtc_sync_from_unix(uint32_t ts) {
   if (!rtc_write_counter(ts))
     return;
@@ -1212,7 +1251,7 @@ static void rtc_sync_from_unix(uint32_t ts) {
   rtcTimeValid = 1;
 }
 
-/* è®¾æŠ¥è­¦æ—¶åˆ»å¹¶æ¸…æŒ‚èµ·ï¼ˆè¿›é…ç½®æ¨¡å¼å†™ ALRH/ALRLï¼‰ï¼Œ0=å†™å¤±è´¥ï¼ˆRTC å¼‚å¸¸ï¼‰ */
+/* Éè±¨¾¯Ê±¿Ì²¢Çå¹ÒÆğ£¨½øÅäÖÃÄ£Ê½Ğ´ ALRH/ALRL£©£¬0=Ğ´Ê§°Ü£¨RTC Òì³££© */
 static uint8_t rtc_alarm_set(uint32_t ts) {
   if (!rtc_wait_rtoff())
     return 0;
@@ -1222,31 +1261,31 @@ static uint8_t rtc_alarm_set(uint32_t ts) {
   RTC->CRL &= (uint16_t)~RTC_CRL_CNF;
   if (!rtc_wait_rtoff())
     return 0;
-  RTC->CRL &= (uint16_t)~RTC_CRL_ALRF;         /* F1 RTC æ ‡å¿—å†™ 0 æ¸…é™¤ */
+  RTC->CRL &= (uint16_t)~RTC_CRL_ALRF;         /* F1 RTC ±êÖ¾Ğ´ 0 Çå³ı */
   EXTI->PR = EXTI_PR_PR17;
   return 1;
 }
 
 /* =====================================================================
- *                    çœç”µå¼•è„šç®¡ç†ï¼ˆå‚è€ƒ ONLY_SEND low_power.c æ–¹æ¡ˆï¼‰
- *  å¼•è„šå ç”¨ï¼šPA0=ADC PA1=RF_RST PA2=RF_IRQ PA3=DTU_RST PA4=TNOW(ä»£ç é›¶å¼•ç”¨)
- *            PA5/6/7=SPI1 PA9/10=è°ƒè¯•ä¸²å£ PB0=RF_CSN PB10/11=DTUä¸²å£
- *            PB15=DTU_PWRï¼›æœªç”¨ï¼šPA4/8/11/12/15ã€PB3-9ã€PB12-14ã€PC13
- *            ï¼ˆBOOT1=PB2ã€SWD=PA13/14ã€LSE=PC14/15 ä¸åŠ¨ï¼‰
+ *                    Ê¡µçÒı½Å¹ÜÀí£¨²Î¿¼ ONLY_SEND low_power.c ·½°¸£©
+ *  Òı½ÅÕ¼ÓÃ£ºPA0=ADC PA1=RF_RST PA2=RF_IRQ PA3=DTU_RST PA4=TNOW(´úÂëÁãÒıÓÃ)
+ *            PA5/6/7=SPI1 PA9/10=µ÷ÊÔ´®¿Ú PB0=RF_CSN PB10/11=DTU´®¿Ú
+ *            PB15=DTU_PWR£»Î´ÓÃ£ºPA4/8/11/12/15¡¢PB3-9¡¢PB12-14¡¢PC13
+ *            £¨BOOT1=PB2¡¢SWD=PA13/14¡¢LSE=PC14/15 ²»¶¯£©
  * ===================================================================== */
 #define UNUSED_A (GPIO_PIN_4 | GPIO_PIN_8 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_15)
 #define UNUSED_B (GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7 | \
                   GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14)
-/* STOP æœŸé—´æ‚¬ç©ºï¼šPA2 IRQ + PA6 MISOï¼ˆå°„é¢‘ç¡çœ æ—¶æ— è¾“å…¥åŠŸèƒ½ï¼‰ï¼Œ
- * PA9/PA10 è°ƒè¯•ä¸²å£ï¼ˆæ•´æ®µ STOP æœŸé—´ä¸éœ€è¦æ‰“å°ï¼‰ã€‚
- * ç›´æ¥æ”¹ CRL/CRH ä¿æŒ EXTI è¾¹æ²¿é€‰æ‹©ä¸åŠ¨ï¼Œé†’æ¥åŸæ ·æ¢å¤ */
-#define STOP_CRL_MASK ((0xFu << 8) | (0xFu << 24)) /* PA2, PA6 çš„ CNF+MODE */
-#define STOP_CRH_MASK ((0xFu << 4) | (0xFu << 8))  /* PA9, PA10 çš„ CNF+MODE */
+/* STOP ÆÚ¼äĞü¿Õ£ºPA2 IRQ + PA6 MISO£¨ÉäÆµË¯ÃßÊ±ÎŞÊäÈë¹¦ÄÜ£©£¬
+ * PA9/PA10 µ÷ÊÔ´®¿Ú£¨Õû¶Î STOP ÆÚ¼ä²»ĞèÒª´òÓ¡£©¡£
+ * Ö±½Ó¸Ä CRL/CRH ±£³Ö EXTI ±ßÑØÑ¡Ôñ²»¶¯£¬ĞÑÀ´Ô­Ñù»Ö¸´ */
+#define STOP_CRL_MASK ((0xFu << 8) | (0xFu << 24)) /* PA2, PA6 µÄ CNF+MODE */
+#define STOP_CRH_MASK ((0xFu << 4) | (0xFu << 8))  /* PA9, PA10 µÄ CNF+MODE */
 
 static uint32_t stopSavedCrl;
 static uint32_t stopSavedCrh;
 
-/* æœªç”¨å¼•è„šå…¨éƒ¨ç½®æ¨¡æ‹Ÿè¾“å…¥ï¼ˆæ— ä¸Šä¸‹æ‹‰ï¼‰ï¼šæ¶ˆé™¤è¾“å…¥ç¼“å†²æ¼ç”µä¸æ‚¬ç©ºæŠ–åŠ¨ */
+/* Î´ÓÃÒı½ÅÈ«²¿ÖÃÄ£ÄâÊäÈë£¨ÎŞÉÏÏÂÀ­£©£ºÏû³ıÊäÈë»º³åÂ©µçÓëĞü¿Õ¶¶¶¯ */
 static void parkUnusedPins(void) {
   GPIO_InitTypeDef pin = {0};
 
@@ -1260,8 +1299,8 @@ static void parkUnusedPins(void) {
   HAL_GPIO_Init(GPIOC, &pin);
 }
 
-/* DTU æ–­ç”µï¼šPB10(USART3 TX) ç½®æ¨¡æ‹Ÿâ€”â€”UART ç©ºé—²æ€æ¨é«˜ç”µå¹³ä¼šç»™æ–­ç”µçš„ DTU
- * å€’çŒï¼ˆç» ESD äºŒæç®¡ï¼‰ã€‚PB11(RX) æœ¬å°±æ˜¯è¾“å…¥é«˜é˜»ï¼Œæ— éœ€å¤„ç† */
+/* DTU ¶Ïµç£ºPB10(USART3 TX) ÖÃÄ£Äâ¡ª¡ªUART ¿ÕÏĞÌ¬ÍÆ¸ßµçÆ½»á¸ø¶ÏµçµÄ DTU
+ * µ¹¹à£¨¾­ ESD ¶ş¼«¹Ü£©¡£PB11(RX) ±¾¾ÍÊÇÊäÈë¸ß×è£¬ÎŞĞè´¦Àí */
 static void dtuUartPinsOff(void) {
   GPIO_InitTypeDef pin = {0};
 
@@ -1271,7 +1310,7 @@ static void dtuUartPinsOff(void) {
   HAL_GPIO_Init(GPIOB, &pin);
 }
 
-/* DTU ä¸Šç”µï¼šæ¢å¤ PB10 å¤ç”¨æ¨æŒ½ï¼ˆä¸ HAL_UART_MspInit é‡Œçš„ USART3 é…ç½®ä¸€è‡´ï¼‰ */
+/* DTU ÉÏµç£º»Ö¸´ PB10 ¸´ÓÃÍÆÍì£¨Óë HAL_UART_MspInit ÀïµÄ USART3 ÅäÖÃÒ»ÖÂ£© */
 static void dtuUartPinsOn(void) {
   GPIO_InitTypeDef pin = {0};
 
@@ -1283,21 +1322,21 @@ static void dtuUartPinsOn(void) {
 }
 
 static void enter_stop_wfi(void) {
-  /* è¿› STOP å‰ï¼šæ–­å¼€ IRQ/MISO/è°ƒè¯•ä¸²å£å¼•è„š + å±è”½ EXTI2ï¼ˆå°„é¢‘ç¡çœ æœŸé—´
-   * PA2 æ‚¬ç©ºå¯èƒ½è¯¯è§¦å‘ï¼Œé†’æ¥æ¸…æŒ‚èµ·å†æ¢å¤ï¼‰ */
+  /* ½ø STOP Ç°£º¶Ï¿ª IRQ/MISO/µ÷ÊÔ´®¿ÚÒı½Å + ÆÁ±Î EXTI2£¨ÉäÆµË¯ÃßÆÚ¼ä
+   * PA2 Ğü¿Õ¿ÉÄÜÎó´¥·¢£¬ĞÑÀ´Çå¹ÒÆğÔÙ»Ö¸´£© */
   stopSavedCrl = GPIOA->CRL & STOP_CRL_MASK;
   stopSavedCrh = GPIOA->CRH & STOP_CRH_MASK;
   CLEAR_BIT(EXTI->IMR, GPIO_PIN_2);
   CLEAR_BIT(GPIOA->CRL, STOP_CRL_MASK);
   CLEAR_BIT(GPIOA->CRH, STOP_CRH_MASK);
 
-  PWR->CR |= PWR_CR_LPDS;                      /* STOP ä¸‹ 1.8V åŸŸä½åŠŸè€— */
+  PWR->CR |= PWR_CR_LPDS;                      /* STOP ÏÂ 1.8V ÓòµÍ¹¦ºÄ */
   SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
   __DSB();
   __WFI();
   SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
 
-  /* é†’æ¥ï¼šå…ˆæ¢å¤å¼•è„šï¼Œæ¸…æ‰ç¡çœ æœŸé—´çš„å‡è¾¹æ²¿ï¼Œå†æ”¾å¼€ EXTI2 */
+  /* ĞÑÀ´£ºÏÈ»Ö¸´Òı½Å£¬ÇåµôË¯ÃßÆÚ¼äµÄ¼Ù±ßÑØ£¬ÔÙ·Å¿ª EXTI2 */
   MODIFY_REG(GPIOA->CRL, STOP_CRL_MASK, stopSavedCrl);
   MODIFY_REG(GPIOA->CRH, STOP_CRH_MASK, stopSavedCrh);
   EXTI->PR = GPIO_PIN_2;
@@ -1305,13 +1344,13 @@ static void enter_stop_wfi(void) {
   SET_BIT(EXTI->IMR, GPIO_PIN_2);
 }
 
-/* RTC è§†è§’ï¼šå½“å‰æ—¶åˆ»æ˜¯å¦å·²åˆ° DTU å·¥ä½œçª— */
+/* RTC ÊÓ½Ç£ºµ±Ç°Ê±¿ÌÊÇ·ñÒÑµ½ DTU ¹¤×÷´° */
 static uint8_t rtc_now_in_window(uint32_t ts, uint8_t ws, uint8_t endAdj) {
   uint8_t hour = (uint8_t)((ts % 86400UL) / 3600UL);
   return (hour >= ws && hour < endAdj) ? 1u : 0u;
 }
 
-/* ä¸‹ä¸€æ¬¡ DTU çª—å¼€å§‹çš„ unix æ—¶åˆ»ï¼ˆçª—èµ·ç‚¹ = å½“å¤© ws æ•´ç‚¹ï¼Œå·²è¿‡åˆ™å–æ˜å¤©ï¼‰ */
+/* ÏÂÒ»´Î DTU ´°¿ªÊ¼µÄ unix Ê±¿Ì£¨´°Æğµã = µ±Ìì ws Õûµã£¬ÒÑ¹ıÔòÈ¡Ã÷Ìì£© */
 static uint32_t next_window_start_ts(uint32_t now, uint8_t ws) {
   uint32_t dayStart = now - (now % 86400UL);
   uint32_t cand = dayStart + (uint32_t)ws * 3600UL;
@@ -1321,9 +1360,9 @@ static uint32_t next_window_start_ts(uint32_t now, uint8_t ws) {
 }
 
 /*
- * @brief  çª—å¤–æ·±åº¦ä¼‘çœ ï¼šSTOP + RTC å‘¨æœŸå–‚ç‹—ï¼Œä¸‹ä¸ª DTU å·¥ä½œçª—æ•´ä½“å”¤é†’
- * @note   å‰ç½®æ¡ä»¶ï¼ˆä¸»å¾ªç¯åˆ¤å®šï¼‰ï¼šDTU/LoRa å‡åœ¨çª—å¤–ã€æ—¶é—´å¯ä¿¡ã€æ— å¾…å‘æ— æ¢å¤
- * @warning IWDG åœ¨ STOP ä¸‹æŒç»­è®¡æ•°ï¼Œä¼‘çœ å¾ªç¯å¿…é¡» â‰¤10 RTC ç§’å–‚ä¸€æ¬¡ç‹—
+ * @brief  ´°ÍâÉî¶ÈĞİÃß£ºSTOP + RTC ÖÜÆÚÎ¹¹·£¬ÏÂ¸ö DTU ¹¤×÷´°ÕûÌå»½ĞÑ
+ * @note   Ç°ÖÃÌõ¼ş£¨Ö÷Ñ­»·ÅĞ¶¨£©£ºDTU/LoRa ¾ùÔÚ´°Íâ¡¢Ê±¼ä¿ÉĞÅ¡¢ÎŞ´ı·¢ÎŞ»Ö¸´
+ * @warning IWDG ÔÚ STOP ÏÂ³ÖĞø¼ÆÊı£¬ĞİÃßÑ­»·±ØĞë ¡Ü10 RTC ÃëÎ¹Ò»´Î¹·
  */
 static void deepSleepUntilWorkWindow(void) {
   int wt;
@@ -1336,7 +1375,7 @@ static void deepSleepUntilWorkWindow(void) {
 
   wt = getWorkTimeFromConfig();
   if (wt < 0 || !indexToTimeWindow(wt, &ws, &we))
-    return;                                    /* æ— çª—é…ç½®ï¼šä¿æŒå¸¸å¼€ä¸ä¼‘çœ  */
+    return;                                    /* ÎŞ´°ÅäÖÃ£º±£³Ö³£¿ª²»ĞİÃß */
   endAdj = workWindowEndAdj(we);
 
   now = rtc_read_counter();
@@ -1344,20 +1383,20 @@ static void deepSleepUntilWorkWindow(void) {
   if (wakeTs > (uint32_t)RTC_WAKE_MARGIN_SEC)
     wakeTs -= RTC_WAKE_MARGIN_SEC;
 
-  /* é˜²å¾¡æ€§æ”¶å£ï¼šæ­£å¸¸æ—¶åºä¸‹è¾¹æ²¿å—å·²åœ¨æœ¬ç§’å†…å…³è¿‡ DTU/LoRaï¼Œä½†è¿™é‡Œä¸ä¾èµ–
-   * è¾¹æ²¿æ˜¯å¦è§¦å‘ï¼Œè¿› STOP å‰å¼ºåˆ¶æ”¶å£ï¼Œä»»ä½•ä¸­é—´æ€éƒ½ä¸å¸¦ç”µå…¥ç¡ï¼š
-   *   â‘  PB15 æ‹‰é«˜ = DTU æ–­ç”µï¼ˆMOS å…³æ–­ï¼ŒSTOP æœŸé—´ç”µå¹³ä¿æŒï¼‰
-   *   â‘¡ PB10 ç½®æ¨¡æ‹Ÿ = æ–­ç”µ DTU é˜²å€’çŒ
-   *   â‘¢ LoRa è‹¥æœªç¡ï¼ˆloraSwOn=1ï¼‰å¼ºåˆ¶ rf_deepsleepï¼›å·²ç¡åˆ™è·³è¿‡ï¼ˆæ— é‡å¤ SPIï¼‰ */
+  /* ·ÀÓùĞÔÊÕ¿Ú£ºÕı³£Ê±ĞòÏÂ±ßÑØ¿éÒÑÔÚ±¾ÃëÄÚ¹Ø¹ı DTU/LoRa£¬µ«ÕâÀï²»ÒÀÀµ
+   * ±ßÑØÊÇ·ñ´¥·¢£¬½ø STOP Ç°Ç¿ÖÆÊÕ¿Ú£¬ÈÎºÎÖĞ¼äÌ¬¶¼²»´øµçÈëË¯£º
+   *   ¢Ù PB15 À­¸ß = DTU ¶Ïµç£¨MOS ¹Ø¶Ï£¬STOP ÆÚ¼äµçÆ½±£³Ö£©
+   *   ¢Ú PB10 ÖÃÄ£Äâ = ¶Ïµç DTU ·Àµ¹¹à
+   *   ¢Û LoRa ÈôÎ´Ë¯£¨loraSwOn=1£©Ç¿ÖÆ rf_deepsleep£»ÒÑË¯ÔòÌø¹ı£¨ÎŞÖØ¸´ SPI£© */
   HAL_GPIO_WritePin(DTU_PWR_GPIO_Port, DTU_PWR_Pin, DTU_PWR_OFF_LEVEL);
   dtuUartPinsOff();
   if (loraSwOn)
     lora_rf_sleep();
 
-  /* â˜…æŠ¥è­¦é“¾è·¯è‡ªæ£€ï¼ˆé†’ç€åšï¼Œå…¥ç¡å‰å¿…é¡»é€šè¿‡ï¼‰ï¼šæŒ‚ now+2 çš„æŠ¥è­¦ï¼Œç­‰å®ƒåˆ°ç‚¹ã€‚
-   * rtcAlarmFired=1 è¯æ˜ CNTâ†’ALRFâ†’ALRIEâ†’NVICâ†’ISR ç«¯åˆ°ç«¯å¯ç”¨â€”â€”STOP é‡Œ
-   * åªæœ‰è¿™å¥—ç¡¬ä»¶é“¾èƒ½å”¤é†’ï¼Œä»»ä½•ä¸€ç¯åéƒ½ä¸èƒ½å…¥ç¡ï¼ˆå¦åˆ™å¿…ç„¶ IWDG å’¬æ­»ï¼‰ã€‚
-   * RTC ç§’å®é™… 0.67~2sï¼ˆLSI 30-60kHzï¼‰ï¼Œç»™ 4 ä¸ª tick é¢„ç®— */
+  /* ¡ï±¨¾¯Á´Â·×Ô¼ì£¨ĞÑ×Å×ö£¬ÈëË¯Ç°±ØĞëÍ¨¹ı£©£º¹Ò now+2 µÄ±¨¾¯£¬µÈËüµ½µã¡£
+   * rtcAlarmFired=1 Ö¤Ã÷ CNT¡úALRF¡úALRIE¡úNVIC¡úISR ¶Ëµ½¶Ë¿ÉÓÃ¡ª¡ªSTOP Àï
+   * Ö»ÓĞÕâÌ×Ó²¼şÁ´ÄÜ»½ĞÑ£¬ÈÎºÎÒ»»·»µ¶¼²»ÄÜÈëË¯£¨·ñÔò±ØÈ» IWDG Ò§ËÀ£©¡£
+   * RTC ÃëÊµ¼Ê 0.67~2s£¨LSI 30-60kHz£©£¬¸ø 4 ¸ö tick Ô¤Ëã */
   rtcAlarmFired = 0;
   if (!rtc_alarm_set(now + 2u)) {
     printf("[SLEEP] rtc write fail, stay awake\r\n");
@@ -1374,35 +1413,35 @@ static void deepSleepUntilWorkWindow(void) {
       }
     }
   }
-  printf("[SLEEP] enter stop, DTUçª— %02u:00, wake in %lus\r\n",
+  printf("[SLEEP] enter stop, DTU´° %02u:00, wake in %lus\r\n",
          ws, (unsigned long)(wakeTs - now));
   wdg_feed();
 
   do {
     feedTs = now + (uint32_t)RTC_SLEEP_FEED_SEC;
     if (!rtc_alarm_set(feedTs < wakeTs ? feedTs : wakeTs)) {
-      /* RTC ä¸­é€”å¼‚å¸¸ï¼šä¸èƒ½å¸¦ç‹—å…¥ç¡ï¼Œæ¢å¤æ—¶é’Ÿåå›ä¸»å¾ªç¯ä¿æŒå¸¸å¼€ */
+      /* RTC ÖĞÍ¾Òì³££º²»ÄÜ´ø¹·ÈëË¯£¬»Ö¸´Ê±ÖÓºó»ØÖ÷Ñ­»·±£³Ö³£¿ª */
       SystemClock_Config();
       printf("[SLEEP] rtc err mid-sleep, stay awake\r\n");
       return;
     }
-    enter_stop_wfi();                          /* â† ä¸»ç¡çœ ï¼šä»… RTC æŠ¥è­¦ç­‰å”¤é†’ */
-    wdg_feed();                                /* HSI 8MHz ç›´æ¥å–‚ç‹—å†ç¡ï¼Œä¸è·‘ HAL */
+    enter_stop_wfi();                          /* ¡û Ö÷Ë¯Ãß£º½ö RTC ±¨¾¯µÈ»½ĞÑ */
+    wdg_feed();                                /* HSI 8MHz Ö±½ÓÎ¹¹·ÔÙË¯£¬²»ÅÜ HAL */
     now = rtc_read_counter();
   } while (!rtc_now_in_window(now, ws, endAdj));
 
-  SystemClock_Config();                        /* æ•´ä½“å”¤é†’ï¼šæ¢å¤ 72MHz PLL */
+  SystemClock_Config();                        /* ÕûÌå»½ĞÑ£º»Ö¸´ 72MHz PLL */
   wdg_feed();
-  /* è½¯ä»¶æ—¶é’Ÿä» RTC é‡æŒ‚ï¼ˆHAL tick å†»ç»“è¿‡ï¼Œä¸é‡æŒ‚çª—å£åˆ¤æ–­ä¼šå¡æ­»ï¼‰ã€‚
-   * ä¸ç½® dtuTimeValidï¼šé†’æ¥åæœªå¯¹æ—¶â†’çª—å£å…œåº•å¸¸å¼€â†’DTU ä¸Šç”µæ‹¿ nettime
-   * é‡æ–°é”šå®šåï¼Œçª—å£é—¨æ§æ‰æ¢å¤ç”Ÿæ•ˆï¼ˆRTC æ¼‚ç§»ä¸å‚ä¸çª—å£åˆ¤æ–­ï¼‰ */
+  /* Èí¼şÊ±ÖÓ´Ó RTC ÖØ¹Ò£¨HAL tick ¶³½á¹ı£¬²»ÖØ¹Ò´°¿ÚÅĞ¶Ï»á¿¨ËÀ£©¡£
+   * ²»ÖÃ dtuTimeValid£ºĞÑÀ´ºóÎ´¶ÔÊ±¡ú´°¿Ú¶µµ×³£¿ª¡úDTU ÉÏµçÄÃ nettime
+   * ÖØĞÂÃª¶¨ºó£¬´°¿ÚÃÅ¿Ø²Å»Ö¸´ÉúĞ§£¨RTC Æ¯ÒÆ²»²ÎÓë´°¿ÚÅĞ¶Ï£© */
   dtuTimestamp = now;
   dtuSyncTick = HAL_GetTick();
-  configBootSent = 1;        /* å”¤é†’åé¦–æ¬¡å¯¹æ—¶ä¹Ÿä¸ŠæŠ¥ä¸€æ¬¡é…ç½®ä¿¡æ¯ */
+  configBootSent = 1;        /* »½ĞÑºóÊ×´Î¶ÔÊ±Ò²ÉÏ±¨Ò»´ÎÅäÖÃĞÅÏ¢ */
   printf("[SLEEP] wake in work window, resume\r\n");
 }
 
-/* RTC æŠ¥è­¦å”¤é†’ä¸­æ–­ï¼ˆEXTI17ï¼‰ï¼šæ¸…æ ‡å¿—ï¼Œç”±ä¼‘çœ å¾ªç¯ç»§ç»­ */
+/* RTC ±¨¾¯»½ĞÑÖĞ¶Ï£¨EXTI17£©£ºÇå±êÖ¾£¬ÓÉĞİÃßÑ­»·¼ÌĞø */
 void RTCAlarm_IRQHandler(void) {
   RTC->CRL &= (uint16_t)~RTC_CRL_ALRF;
   EXTI->PR = EXTI_PR_PR17;
@@ -1410,12 +1449,12 @@ void RTCAlarm_IRQHandler(void) {
 }
 
 /* =====================================================================
- * @brief  æ‰“å°å·¥ä½œæ—¶é—´çš„å®Œæ•´è§£ç è¿‡ç¨‹ï¼ˆä¾›æ ¸å¯¹ï¼Œæš‚ä¸å‚ä¸ä»»ä½•é€»è¾‘ï¿½?
- * @note   æŠŠæ¯ä¸ªå­—ç¬¦åœ¨å­—å…¸é‡Œçš„ä½ç½®ä¹Ÿæ‰“å‡ºæ¥ï¼Œæ–¹ä¾¿ä¸€çœ¼çœ‹å‡ºå­—å…¸é¡ºåºå¯¹ä¸å¯¹
+ * @brief  ´òÓ¡¹¤×÷Ê±¼äµÄÍêÕû½âÂë¹ı³Ì£¨¹©ºË¶Ô£¬Ôİ²»²ÎÓëÈÎºÎÂß¼­??
+ * @note   °ÑÃ¿¸ö×Ö·ûÔÚ×ÖµäÀïµÄÎ»ÖÃÒ²´ò³öÀ´£¬·½±ãÒ»ÑÛ¿´³ö×ÖµäË³Ğò¶Ô²»¶Ô
  * ===================================================================== */
 /**
- * @brief  è·å–å½“å‰å®æ—¶æ—¶é—´æˆ³ï¼ˆåŸºäºç½‘ç»œå¯¹æ—¶ + HAL è®¡æ—¶ï¿½?
- * @note   å¯¹æ—¶åä»¥ dtuTimestamp ä¸ºåŸºå‡†ï¼ŒåŠ ä¸Šç»è¿‡çš„ç§’ï¿½?
+ * @brief  »ñÈ¡µ±Ç°ÊµÊ±Ê±¼ä´Á£¨»ùÓÚÍøÂç¶ÔÊ± + HAL ¼ÆÊ±??
+ * @note   ¶ÔÊ±ºóÒÔ dtuTimestamp Îª»ù×¼£¬¼ÓÉÏ¾­¹ıµÄÃë??
  */
 static uint32_t getCurrentTimestamp(void) {
   if (!dtuTimeValid)
@@ -1429,7 +1468,7 @@ static uint32_t getCurrentTimestamp(void) {
 }
 
 /* =====================================================================
- * @brief  ï¿½?Flash è¯»å‡ºä¸€ä¸ªä»¥ '\0' ç»“å°¾çš„å­—ç¬¦ä¸²
+ * @brief  ??Flash ¶Á³öÒ»¸öÒÔ '\0' ½áÎ²µÄ×Ö·û´®
  * ===================================================================== */
 static void flash_read_str(uint32_t addr, char *dst, int dstSize) {
   const char *p = (const char *)addr;
@@ -1440,9 +1479,9 @@ static void flash_read_str(uint32_t addr, char *dst, int dstSize) {
 }
 
 /* =====================================================================
- * @brief  æŠŠä¸€ä¸ªå­—ç¬¦ä¸²ï¼ˆå«ç»“å°¾ '\0'ï¼‰æŒ‰åŠå­—å†™å…¥ Flash
- *         STM32F1 åªèƒ½åŠå­—ç¼–ç¨‹ï¼›ç”¨ i+1<=len å…œåº•ï¿½?
- *         é¿å…è¯»åˆ°æºä¸² '\0' ä¹‹åçš„è¶Šç•Œå­—ï¿½?
+ * @brief  °ÑÒ»¸ö×Ö·û´®£¨º¬½áÎ² '\0'£©°´°ë×ÖĞ´Èë Flash
+ *         STM32F1 Ö»ÄÜ°ë×Ö±à³Ì£»ÓÃ i+1<=len ¶µµ×??
+ *         ±ÜÃâ¶Áµ½Ô´´® '\0' Ö®ºóµÄÔ½½ç×Ö??
  * ===================================================================== */
 /* Read committed identity records written by V1.2. V2 uses one CRC/commit. */
 static int name_record_valid_at(uint32_t addr) {
@@ -1545,8 +1584,8 @@ static uint8_t flash_save_all(void) {
 }
 
 /**
- * @brief  ï¿½?Flash åŠ è½½é…ç½®ä¿¡æ¯ + å†œåœºä¸­å¿ƒåæ ‡
- * @note   å¼€æœºæ—¶è°ƒç”¨ï¼Œå¦‚ï¿½?Flash ä¸­æœ‰æœ‰æ•ˆæ•°æ®åˆ™åŠ ï¿½?
+ * @brief  ??Flash ¼ÓÔØÅäÖÃĞÅÏ¢ + Å©³¡ÖĞĞÄ×ø±ê
+ * @note   ¿ª»úÊ±µ÷ÓÃ£¬Èç??Flash ÖĞÓĞÓĞĞ§Êı¾İÔò¼Ó??
  */
 /* V1.1 had no name/power records. V1.2 wrote those records separately.
  * Prefer complete V1 pages over a newer page interrupted between commits. */
@@ -1594,8 +1633,8 @@ static void loadConfigFromFlash(void) {
       char text[32];
       if (*(const uint32_t *)CONFIG_FLASH_ADDR == CONFIG_MAGIC) {
         flash_read_str(CONFIG_FLASH_ADDR + 4u, text, sizeof(text));
-        /* æ¢å¤åŒæ ·è¦æ±‚çª—å£å…³ç³»åˆè§„ï¼ˆä¸ A æŒ‡ä»¤æ¥æ”¶å£å¾„ä¸€è‡´ï¼‰ï¼Œ
-         * æ—§å›ºä»¶å­˜çš„ä¸åˆè§„é…ç½® â†’ å›é€€é»˜è®¤ "30,0M,0M" */
+        /* »Ö¸´Í¬ÑùÒªÇó´°¿Ú¹ØÏµºÏ¹æ£¨Óë A Ö¸Áî½ÓÊÕ¿Ú¾¶Ò»ÖÂ£©£¬
+         * ¾É¹Ì¼ş´æµÄ²»ºÏ¹æÅäÖÃ ¡ú »ØÍËÄ¬ÈÏ "30,0M,0M" */
         if (centen_config_valid(text) && configWindowsValid(text))
           strcpy(configStr, text);
       }
@@ -1652,31 +1691,31 @@ static void loadNameFromFlash(void) {
 }
 
 /**
- * @brief  å°†æ¶ˆæ¯åŠ ï¿½?DTU å‘é€é˜Ÿåˆ—ï¼ˆç¯å½¢ç¼“å†²åŒºï¼‰
- * @param  msg: æ¶ˆæ¯æ•°æ®æŒ‡é’ˆ
- * @param  len: æ¶ˆæ¯é•¿åº¦
- * @note   é˜Ÿåˆ—æ»¡æ—¶ä¸¢å¼ƒæœ€æ—©çš„æ¶ˆæ¯ï¼ˆè¦†ç›–é˜Ÿå¤´ï¼‰
+ * @brief  ½«ÏûÏ¢¼Ó??DTU ·¢ËÍ¶ÓÁĞ£¨»·ĞÎ»º³åÇø£©
+ * @param  msg: ÏûÏ¢Êı¾İÖ¸Õë
+ * @param  len: ÏûÏ¢³¤¶È
+ * @note   ¶ÓÁĞÂúÊ±¶ªÆú×îÔçµÄÏûÏ¢£¨¸²¸Ç¶ÓÍ·£©
  */
 static void enqueueDtuMsg(const char *msg, int len) {
   if (len <= 0 || len >= DTU_MSG_MAX_LEN)
     return;
 #if DTU_WIN_GATE
-  if (!DTU_LINK_ON()) {                       /* å·¥ä½œåŒºé—´å¤–ä¸ä¸ŠæŠ¥ï¼šä¸¢å¼ƒå¹¶è®¡æ•° */
+  if (!DTU_LINK_ON()) {                       /* ¹¤×÷Çø¼äÍâ²»ÉÏ±¨£º¶ªÆú²¢¼ÆÊı */
     dtuWinDropped++;
-    printf("[DTUçª—] åŒºé—´å¤–ä¸ä¸ŠæŠ¥ï¼Œä¸¢å¼ƒ len=%d ç´¯è®¡=%lu\r\n", len,
+    printf("[DTU´°] Çø¼äÍâ²»ÉÏ±¨£¬¶ªÆú len=%d ÀÛ¼Æ=%lu\r\n", len,
            (unsigned long)dtuWinDropped);
     return;
   }
 #endif
 
   if (dtuQueueCount >= DTU_QUEUE_SIZE) {
-    // é˜Ÿåˆ—æ»¡ï¼Œä¸¢å¼ƒæœ€æ—©çš„ä¸€æ¡ï¼ˆé˜Ÿå¤´å‰ç§»ï¿½?
+    // ¶ÓÁĞÂú£¬¶ªÆú×îÔçµÄÒ»Ìõ£¨¶ÓÍ·Ç°ÒÆ??
     dtuQueueHead = (dtuQueueHead + 1) % DTU_QUEUE_SIZE;
     dtuQueueCount--;
     dtuQueueDropped++;
     printf("[DTU Q] full, drop old\r\n");
   }
-  // æ‹·è´æ¶ˆæ¯åˆ°é˜Ÿï¿½?
+  // ¿½±´ÏûÏ¢µ½¶Ó??
   memcpy(dtuQueue[dtuQueueTail].buf, msg, len);
   dtuQueue[dtuQueueTail].buf[len] = '\0';
   dtuQueue[dtuQueueTail].len = (uint16_t)len;
@@ -1685,11 +1724,11 @@ static void enqueueDtuMsg(const char *msg, int len) {
 }
 
 /**
- * @brief  å¤„ç† DTU å‘é€é˜Ÿåˆ—ï¼šï¿½?2 ç§’ä»é˜Ÿå¤´å–å‡ºä¸€æ¡æ¶ˆæ¯å‘ï¿½?
- * @note   åœ¨ä¸»å¾ªç¯ä¸­è°ƒç”¨ï¼Œéé˜»å¡ã€‚é—´ï¿½?2 ç§’ï¼šJSON ä¸ŠæŠ¥ï¼ˆå¯¹ï¿½?é…ç½®/
- *         rst_dtuï¼‰ç›¸é‚»å‘å‡ºæ—¶ DTU éœ€è¦æ—¶é—´è½¬å‘åˆ°æœåŠ¡å™¨â€”â€”ä¹‹ï¿½?500ms
- *         é—´éš”æ›¾æŠŠå‰ä¸€æ¡æŒ¤ä¸¢ï¼ˆå¯¹æ—¶ä¸ŠæŠ¥å¤±è´¥ã€é…ç½®ä¸ŠæŠ¥æˆåŠŸï¼‰ï¿½?
- *         csq/nettime ç­‰çŸ­å‘½ä»¤ 2 ç§’é—´éš”åŒæ ·å®‰ï¿½?
+ * @brief  ´¦Àí DTU ·¢ËÍ¶ÓÁĞ£º??2 Ãë´Ó¶ÓÍ·È¡³öÒ»ÌõÏûÏ¢·¢??
+ * @note   ÔÚÖ÷Ñ­»·ÖĞµ÷ÓÃ£¬·Ç×èÈû¡£¼ä??2 Ãë£ºJSON ÉÏ±¨£¨¶Ô??ÅäÖÃ/
+ *         rst_dtu£©ÏàÁÚ·¢³öÊ± DTU ĞèÒªÊ±¼ä×ª·¢µ½·şÎñÆ÷¡ª¡ªÖ®??500ms
+ *         ¼ä¸ôÔø°ÑÇ°Ò»Ìõ¼·¶ª£¨¶ÔÊ±ÉÏ±¨Ê§°Ü¡¢ÅäÖÃÉÏ±¨³É¹¦£©??
+ *         csq/nettime µÈ¶ÌÃüÁî 2 Ãë¼ä¸ôÍ¬Ñù°²??
  */
 static void processDtuQueue(void) {
   uint32_t now = HAL_GetTick();
@@ -1697,7 +1736,7 @@ static void processDtuQueue(void) {
   DtuQueueItem_t *item;
   if (uartRecoveryPending) return;
 #if DTU_WIN_GATE
-  if (!DTU_LINK_ON()) return;                 /* å·¥ä½œåŒºé—´å¤–ä¸å‘æ–­ç”µçš„ DTU å‘é€ */
+  if (!DTU_LINK_ON()) return;                 /* ¹¤×÷Çø¼äÍâ²»Ïò¶ÏµçµÄ DTU ·¢ËÍ */
 #endif
   if (!dtuQueueCount || now - dtuLastSendTick < 2000u) return;
   /* A deferred attempt is not a send. Do not restart the two-second throttle
@@ -1722,11 +1761,11 @@ static void processDtuQueue(void) {
 }
 
 /**
- * @brief  ç»Ÿä¸€ä¸ŠæŠ¥æ•°æ®ï¿½?DTUï¼ˆJSONæ ¼å¼ï¿½?
- * @note   æ•°æ®å…ˆå…¥é˜Ÿï¼Œï¿½?processDtuQueue() ï¿½?2 ç§’å‘é€ä¸€ï¿½?
- * @param  loraStr: lorainfo å­—æ®µå†…å®¹
- * @param  rssi:    RSSI ä¿¡å·å¼ºåº¦
- * @param  snr:     SNR ä¿¡å™ªï¿½?
+ * @brief  Í³Ò»ÉÏ±¨Êı¾İ??DTU£¨JSON¸ñÊ½??
+ * @note   Êı¾İÏÈÈë¶Ó£¬??processDtuQueue() ??2 Ãë·¢ËÍÒ»??
+ * @param  loraStr: lorainfo ×Ö¶ÎÄÚÈİ
+ * @param  rssi:    RSSI ĞÅºÅÇ¿¶È
+ * @param  snr:     SNR ĞÅÔë??
  */
 static void sendToDtu(const char *loraStr, int rssi, int snr) {
   static char txBuf[DTU_MSG_MAX_LEN];
@@ -1760,8 +1799,8 @@ static void sendToDtu(const char *loraStr, int rssi, int snr) {
 }
 
 /**
- * @brief  è·å–åˆ°ç½‘ç»œæ—¶é—´åï¼Œä¸ŠæŠ¥ä¸€æ¬¡å¯¹æ—¶ä¿¡æ¯ç»™ DTU
- * @note   æ•°æ®æ ¼å¼: 2|deviceName|timestamp|battery|count
+ * @brief  »ñÈ¡µ½ÍøÂçÊ±¼äºó£¬ÉÏ±¨Ò»´Î¶ÔÊ±ĞÅÏ¢¸ø DTU
+ * @note   Êı¾İ¸ñÊ½: 2|deviceName|timestamp|battery|count
  */
 static void sendTimeSyncToDtu(void) {
   char dataStr[64];
@@ -1772,8 +1811,8 @@ static void sendTimeSyncToDtu(void) {
 }
 
 /**
- * @brief  å¼€æœºç½‘ç»œæ­£å¸¸åï¼Œä¸ŠæŠ¥ä¸€æ¬¡é…ç½®ä¿¡æ¯ç»™ DTU
- * @note   æ•°æ®æ ¼å¼: 6|deviceName|config_str|count
+ * @brief  ¿ª»úÍøÂçÕı³£ºó£¬ÉÏ±¨Ò»´ÎÅäÖÃĞÅÏ¢¸ø DTU
+ * @note   Êı¾İ¸ñÊ½: 6|deviceName|config_str|count
  */
 static void sendConfigToDtu(void) {
   char dataStr[64];
@@ -1783,11 +1822,11 @@ static void sendConfigToDtu(void) {
 }
 
 /* =====================================================================
- * @brief  ä¸ŠæŠ¥å†œåœºä¸­å¿ƒåæ ‡ï¿½?DTU
- * @note   æ•°æ®æ ¼å¼: 1|deviceName|lat,lng|
- *         ï¼ˆMSG_TYPE_GPS = 1ï¼Œä¸ç»ˆç«¯ GPS ä¸ŠæŠ¥ç±»å‹ä¸€è‡´ï¼‰
- *         æœªè®¾ç½®è¿‡åæ ‡æ—¶ç¬¬ 3 æ®µä¸Šï¿½?"0,0"ï¼Œä¿è¯å¸§ç»“æ„å›ºå®šï¿½?3 æ®µï¼Œ
- *         äº‘ç«¯/å°ç¨‹ï¿½?split('|') ä¸ä¼šæ‹¿åˆ°ç©ºä¸²
+ * @brief  ÉÏ±¨Å©³¡ÖĞĞÄ×ø±ê??DTU
+ * @note   Êı¾İ¸ñÊ½: 1|deviceName|lat,lng|
+ *         £¨MSG_TYPE_GPS = 1£¬ÓëÖÕ¶Ë GPS ÉÏ±¨ÀàĞÍÒ»ÖÂ£©
+ *         Î´ÉèÖÃ¹ı×ø±êÊ±µÚ 3 ¶ÎÉÏ??"0,0"£¬±£Ö¤Ö¡½á¹¹¹Ì¶¨??3 ¶Î£¬
+ *         ÔÆ¶Ë/Ğ¡³Ì??split('|') ²»»áÄÃµ½¿Õ´®
  * ===================================================================== */
 static void sendCenterToDtu(void) {
   char dataStr[64];
@@ -1799,8 +1838,8 @@ static void sendCenterToDtu(void) {
 }
 
 /* =====================================================================
- * @brief  ä¸­å¿ƒåæ ‡å­—ç¬¦ï¿½?-> æ•°å€¼ç¼“å­˜ï¼ˆ1e-5 åº¦ï¼‰
- * @note   åŠ è½½ Flash åã€MAPCT è®¾ç½®åè°ƒç”¨ï¼›è§£æå¤±è´¥ç½®æ— ï¿½?
+ * @brief  ÖĞĞÄ×ø±ê×Ö·û??-> ÊıÖµ»º´æ£¨1e-5 ¶È£©
+ * @note   ¼ÓÔØ Flash ºó¡¢MAPCT ÉèÖÃºóµ÷ÓÃ£»½âÎöÊ§°ÜÖÃÎŞ??
  * ===================================================================== */
 static void syncRelayCenter(void) {
   double la = 0.0, lo = 0.0;
@@ -1815,7 +1854,7 @@ static void syncRelayCenter(void) {
 }
 
 /* =====================================================================
- * @brief  1e-5 åº¦æ•´ï¿½?-> "xx.xxxxx" å•æ®µå­—ç¬¦ä¸²ï¼ˆä¸ç»ˆï¿½?deg1e5ToStr åŒæ ¼å¼ï¼‰
+ * @brief  1e-5 ¶ÈÕû??-> "xx.xxxxx" µ¥¶Î×Ö·û´®£¨ÓëÖÕ??deg1e5ToStr Í¬¸ñÊ½£©
  * ===================================================================== */
 static void coord1e5ToStr(int32_t v, char *buf) {
   uint32_t a;
@@ -1832,12 +1871,12 @@ static void coord1e5ToStr(int32_t v, char *buf) {
 }
 
 /* =====================================================================
- * @brief  è¿˜åŸå­è®¾ï¿½?ç›¸å¯¹ä¸­å¿ƒåç§»"ä¸ŠæŠ¥ï¿½?
- * @param  in:      æ”¶åˆ°çš„å¸§ "1|dev|dlat,dlng|sec|count|"
- * @param  out:     è¿˜åŸï¿½?  "1|dev|lat,lng|sec|count|"
- * @retval 1=å·²è¿˜ï¿½? 0=ä¸éœ€è¿˜åŸï¼ˆåæ ‡æ®µå«å°æ•°ç‚¹=ç»å¯¹åæ ‡/0.0,0.0ï¼Œæˆ–æ— ä¸­å¿ƒï¼‰
- * @note   åˆ¤å®šè§„åˆ™ï¼šåæ ‡æ®µï¿½?'.' = ç›¸å¯¹åç§»ï¼ˆæ”¾ï¿½?1e5 çš„æ•´æ•°ï¼‰ï¿½?
- *         åŠ å›ä¸­å¿ƒåæ ‡è¿˜åŸç»å¯¹åæ ‡åå†ï¿½?DTUï¼›äº‘ç«¯åªçœ‹åˆ°ç»å¯¹åæ ‡
+ * @brief  »¹Ô­×ÓÉè??Ïà¶ÔÖĞĞÄÆ«ÒÆ"ÉÏ±¨??
+ * @param  in:      ÊÕµ½µÄÖ¡ "1|dev|dlat,dlng|sec|count|"
+ * @param  out:     »¹Ô­??  "1|dev|lat,lng|sec|count|"
+ * @retval 1=ÒÑ»¹?? 0=²»Ğè»¹Ô­£¨×ø±ê¶Îº¬Ğ¡Êıµã=¾ø¶Ô×ø±ê/0.0,0.0£¬»òÎŞÖĞĞÄ£©
+ * @note   ÅĞ¶¨¹æÔò£º×ø±ê¶Î??'.' = Ïà¶ÔÆ«ÒÆ£¨·Å??1e5 µÄÕûÊı£©??
+ *         ¼Ó»ØÖĞĞÄ×ø±ê»¹Ô­¾ø¶Ô×ø±êºóÔÙ??DTU£»ÔÆ¶ËÖ»¿´µ½¾ø¶Ô×ø±ê
  * ===================================================================== */
 static uint8_t restoreRelCoord(const char *in, char *out, int outSize) {
   const char *p1, *p2, *p3, *comma;
@@ -1848,9 +1887,9 @@ static uint8_t restoreRelCoord(const char *in, char *out, int outSize) {
   if (!relayCenterValid)
     return 0;
 
-  p1 = strchr(in, '|');                  /* ç±»å‹æ®µå */
-  p2 = p1 ? strchr(p1 + 1, '|') : NULL;  /* è®¾å¤‡åæ®µï¿½?= åæ ‡æ®µèµ·ï¿½?*/
-  p3 = p2 ? strchr(p2 + 1, '|') : NULL;  /* åæ ‡æ®µå */
+  p1 = strchr(in, '|');                  /* ÀàĞÍ¶Îºó */
+  p2 = p1 ? strchr(p1 + 1, '|') : NULL;  /* Éè±¸Ãû¶Î??= ×ø±ê¶ÎÆğ??*/
+  p3 = p2 ? strchr(p2 + 1, '|') : NULL;  /* ×ø±ê¶Îºó */
   if (!p3)
     return 0;
 
@@ -1859,7 +1898,7 @@ static uint8_t restoreRelCoord(const char *in, char *out, int outSize) {
     return 0;
   memcpy(seg, p2 + 1, n);
   seg[n] = '\0';
-  if (strchr(seg, '.'))                  /* ç»å¯¹åæ ‡/0.0,0.0ï¼šä¸è¿˜åŸ */
+  if (strchr(seg, '.'))                  /* ¾ø¶Ô×ø±ê/0.0,0.0£º²»»¹Ô­ */
     return 0;
   comma = strchr(seg, ',');
   if (!comma)
@@ -1878,37 +1917,37 @@ static uint8_t restoreRelCoord(const char *in, char *out, int outSize) {
     coord1e5ToStr(lat, latBuf); coord1e5ToStr(lng, lngBuf);
   }
   int result = snprintf(out, outSize, "%.*s|%.*s|%s,%s|%s",
-           (int)(p1 - in), in,           /* ç±»å‹ï¿½?*/
-           (int)(p2 - (p1 + 1)), p1 + 1, /* è®¾å¤‡åæ®µ */
+           (int)(p1 - in), in,           /* ÀàĞÍ??*/
+           (int)(p2 - (p1 + 1)), p1 + 1, /* Éè±¸Ãû¶Î */
            latBuf, lngBuf,
-           p3 + 1);                      /* å°¾æ®µï¼ˆæœæ˜Ÿç§’æ•°|è®¡æ•°|ï¿½?*/
+           p3 + 1);                      /* Î²¶Î£¨ËÑĞÇÃëÊı|¼ÆÊı|??*/
   return result > 0 && result < outSize;
 }
 
 /**
- * @brief  ç¼“å­˜å¾…æ‰§è¡ŒæŒ‡ä»¤ï¼ˆæ¯ä¸ªè®¾å¤‡æœ€å¤šä¸€æ¡ï¼Œæ–°æŒ‡ä»¤æ›¿æ¢æ—§æŒ‡ä»¤ï¿½?
- * @param  deviceId: ç›®æ ‡è®¾å¤‡ ID
- * @param  cmd:      æŒ‡ä»¤å†…å®¹
- * @param  val:      æŒ‡ä»¤å‚æ•°
- * @param  timeMin:  æ—¶æ•ˆåˆ†é’Ÿæ•°ï¼ˆJSON "time" å­—æ®µï¿½?=æ°¸ä¹…ç¼“å­˜ï¿½?
- * @note   timeMin>0 æ—¶ç¼“ï¿½?expireTick=now+time åˆ†é’Ÿï¼Œåˆ°æœŸæœªä¸‹å‘åˆ™æ¸…ï¿½?
+ * @brief  »º´æ´ıÖ´ĞĞÖ¸Áî£¨Ã¿¸öÉè±¸×î¶àÒ»Ìõ£¬ĞÂÖ¸ÁîÌæ»»¾ÉÖ¸Áî??
+ * @param  deviceId: Ä¿±êÉè±¸ ID
+ * @param  cmd:      Ö¸ÁîÄÚÈİ
+ * @param  val:      Ö¸Áî²ÎÊı
+ * @param  timeMin:  Ê±Ğ§·ÖÖÓÊı£¨JSON "time" ×Ö¶Î??=ÓÀ¾Ã»º´æ??
+ * @note   timeMin>0 Ê±»º??expireTick=now+time ·ÖÖÓ£¬µ½ÆÚÎ´ÏÂ·¢ÔòÇå??
  */
 static void cachePendingCommand(const char *deviceId, const char *cmd,
                                 const char *val, uint32_t timeMin) {
   int freeSlot = -1;
 
-  /* æ—¶æ•ˆä¸Šé™ 120 åˆ†é’Ÿï¼šäº‘ç«¯ä¼ æ›´å¤§å€¼æŒ‰ 120 å¤„ç†ï¿½?=æ— æ—¶æ•ˆæ°¸ä¹…ç¼“ï¿½?*/
+  /* Ê±Ğ§ÉÏÏŞ 120 ·ÖÖÓ£ºÔÆ¶Ë´«¸ü´óÖµ°´ 120 ´¦Àí??=ÎŞÊ±Ğ§ÓÀ¾Ã»º??*/
   if (timeMin > 120)
     timeMin = 120;
 
   uint32_t expire =
       timeMin ? (HAL_GetTick() + timeMin * 60000UL) : 0;
 
-  /* å…ˆæŸ¥æ‰¾æ˜¯å¦å·²æœ‰è¯¥è®¾å¤‡çš„ç¼“å­˜æ§½ï¿½?*/
+  /* ÏÈ²éÕÒÊÇ·ñÒÑÓĞ¸ÃÉè±¸µÄ»º´æ²Û??*/
   for (int i = 0; i < PENDING_CMD_MAX_SLOTS; i++) {
     if (pendingCmdCache[i].used &&
         strcmp(pendingCmdCache[i].deviceId, deviceId) == 0) {
-      /* å·²æœ‰è¯¥è®¾å¤‡çš„ç¼“å­˜ï¼Œç›´æ¥æ›¿æ¢ï¼ˆæ—¶æ•ˆåŒæ—¶åˆ·æ–°ï¿½?*/
+      /* ÒÑÓĞ¸ÃÉè±¸µÄ»º´æ£¬Ö±½ÓÌæ»»£¨Ê±Ğ§Í¬Ê±Ë¢ĞÂ??*/
       strncpy(pendingCmdCache[i].cmd, cmd, sizeof(pendingCmdCache[i].cmd) - 1);
       pendingCmdCache[i].cmd[sizeof(pendingCmdCache[i].cmd) - 1] = '\0';
       strncpy(pendingCmdCache[i].val, val, sizeof(pendingCmdCache[i].val) - 1);
@@ -1922,10 +1961,10 @@ static void cachePendingCommand(const char *deviceId, const char *cmd,
       freeSlot = i;
   }
 
-  /* æœªæ‰¾åˆ°å·²æœ‰æ§½ä½ï¼šä¼˜å…ˆç”¨ç©ºé—²æ§½ä½ï¼›å…¨æ»¡æ—¶æŒ‰ FIFO é©±é€æœ€æ—©æ”¶åˆ°çš„æŒ‡ä»¤
-   * ï¼ˆgeneration å…¨å±€é€’å¢ï¼Œæœ€å° = æ¥æ”¶æ—¶é—´æœ€æ—©ï¼‰ï¼Œä¿ç•™æœ€åæ¥æ”¶åˆ°çš„ DTU æŒ‡ä»¤ã€‚
-   * è‹¥è¢«é©±é€æ§½ä½çš„æŒ‡ä»¤æ­£åœ¨ LoRa å‘é€ä¸­ï¼Œgeneration å·²å˜åŒ–ä¼šè®©å‘é€å®Œæˆ
-   * å¤„ç†æ”¾å¼ƒæ¸…é™¤è¯¥æ§½ï¼Œæ–°æŒ‡ä»¤ä¸å—å½±å“ã€‚ */
+  /* Î´ÕÒµ½ÒÑÓĞ²ÛÎ»£ºÓÅÏÈÓÃ¿ÕÏĞ²ÛÎ»£»È«ÂúÊ±°´ FIFO ÇıÖğ×îÔçÊÕµ½µÄÖ¸Áî
+   * £¨generation È«¾ÖµİÔö£¬×îĞ¡ = ½ÓÊÕÊ±¼ä×îÔç£©£¬±£Áô×îºó½ÓÊÕµ½µÄ DTU Ö¸Áî¡£
+   * Èô±»ÇıÖğ²ÛÎ»µÄÖ¸ÁîÕıÔÚ LoRa ·¢ËÍÖĞ£¬generation ÒÑ±ä»¯»áÈÃ·¢ËÍÍê³É
+   * ´¦Àí·ÅÆúÇå³ı¸Ã²Û£¬ĞÂÖ¸Áî²»ÊÜÓ°Ïì¡£ */
   if (freeSlot < 0) {
     int oldest = 0;
     int j;
@@ -1957,9 +1996,9 @@ static void cachePendingCommand(const char *deviceId, const char *cmd,
 }
 
 /**
- * @brief  æ¸…ç†è¶…æ—¶çš„ç¼“å­˜æŒ‡ä»¤ï¼ˆï¿½?30 ç§’æ‰«ä¸€éï¼‰
- * @note   JSON ï¿½?"time" åˆ†é’Ÿæ—¶æ•ˆçš„æŒ‡ä»¤ï¼Œåˆ°æœŸæœªåŒ¹é…åˆ°ä¸‹å‘å¯¹è±¡å³æ¸…é™¤ï¼Œ
- *         ä¸å†ä¸‹å‘ç»™å­è®¾å¤‡ï¼›time=0 çš„æ°¸ä¹…ç¼“å­˜ä¸å—å½±ï¿½?
+ * @brief  ÇåÀí³¬Ê±µÄ»º´æÖ¸Áî£¨??30 ÃëÉ¨Ò»±é£©
+ * @note   JSON ??"time" ·ÖÖÓÊ±Ğ§µÄÖ¸Áî£¬µ½ÆÚÎ´Æ¥Åäµ½ÏÂ·¢¶ÔÏó¼´Çå³ı£¬
+ *         ²»ÔÙÏÂ·¢¸ø×ÓÉè±¸£»time=0 µÄÓÀ¾Ã»º´æ²»ÊÜÓ°??
  */
 static void cleanupExpiredPendingCmds(void) {
   static uint32_t lastCleanTick = 0;
@@ -1982,15 +2021,15 @@ static void cleanupExpiredPendingCmds(void) {
 }
 
 /**
- * @brief  æ£€æŸ¥å¹¶å¤„ç†æŒ‡å®šè®¾å¤‡çš„å¾…æ‰§è¡Œç¼“å­˜æŒ‡ä»¤
- * @note   ï¿½?LoRa æ”¶åˆ°è¯¥è®¾å¤‡çš„ä¸ŠæŠ¥æ•°æ®æ—¶è°ƒç”¨ï¼Œæ‰“å°ç¼“å­˜æŒ‡ä»¤å¹¶æ¸…é™¤ç¼“ï¿½?
- * @param  deviceId: ä¸ŠæŠ¥æ•°æ®çš„è®¾ï¿½?ID
+ * @brief  ¼ì²é²¢´¦ÀíÖ¸¶¨Éè±¸µÄ´ıÖ´ĞĞ»º´æÖ¸Áî
+ * @note   ??LoRa ÊÕµ½¸ÃÉè±¸µÄÉÏ±¨Êı¾İÊ±µ÷ÓÃ£¬´òÓ¡»º´æÖ¸Áî²¢Çå³ı»º??
+ * @param  deviceId: ÉÏ±¨Êı¾İµÄÉè??ID
  */
 static uint8_t checkPendingCommand(const char *deviceId) {
   for (int i = 0; i < PENDING_CMD_MAX_SLOTS; i++) {
     if (pendingCmdCache[i].used &&
         strcmp(pendingCmdCache[i].deviceId, deviceId) == 0) {
-      /* æ—¶æ•ˆå·²è¿‡ï¼šæ¸…é™¤ä¸”ä¸ä¸‹ï¿½?*/
+      /* Ê±Ğ§ÒÑ¹ı£ºÇå³ıÇÒ²»ÏÂ??*/
       if (pendingCmdCache[i].hasExpiry &&
           (int32_t)(HAL_GetTick() - pendingCmdCache[i].expireTick) >= 0) {
         printf("[PND] exp %s\r\n", pendingCmdCache[i].cmd);
@@ -1998,16 +2037,16 @@ static uint8_t checkPendingCommand(const char *deviceId) {
         memset(&pendingCmdCache[i], 0, sizeof(PendingCmd_t));
         continue;
       }
-      return 1; /* æœ‰ç¼“å­˜æŒ‡ï¿½?*/
+      return 1; /* ÓĞ»º´æÖ¸??*/
     }
   }
-  return 0; /* æ— ç¼“å­˜æŒ‡ï¿½?*/
+  return 0; /* ÎŞ»º´æÖ¸??*/
 }
 
 /**
- * @brief  é€šè¿‡ LoRa å‘é€ç¼“å­˜æŒ‡ä»¤ç»™ç›®æ ‡è®¾å¤‡å¹¶æ¸…é™¤ç¼“ï¿½?
- * @param  deviceId: ç›®æ ‡è®¾å¤‡ ID
- * @retval 1=å·²å‘ï¿½? 0=æ— ç¼“ï¿½?
+ * @brief  Í¨¹ı LoRa ·¢ËÍ»º´æÖ¸Áî¸øÄ¿±êÉè±¸²¢Çå³ı»º??
+ * @param  deviceId: Ä¿±êÉè±¸ ID
+ * @retval 1=ÒÑ·¢?? 0=ÎŞ»º??
  */
 static uint8_t sendPendingCommand(const char *deviceId) {
   int i;
@@ -2025,16 +2064,16 @@ static uint8_t sendPendingCommand(const char *deviceId) {
 }
 
 /* =====================================================================
- * @brief  æ ¡éªŒç»çº¬åº¦æ˜¯å¦åœ¨åˆæ³•åœ°ç†èŒƒå›´ï¿½?
- * @retval 1=åˆæ³•, 0=éæ³•
+ * @brief  Ğ£Ñé¾­Î³¶ÈÊÇ·ñÔÚºÏ·¨µØÀí·¶Î§??
+ * @retval 1=ºÏ·¨, 0=·Ç·¨
  * ===================================================================== */
 static int center_coord_valid(double lat, double lng) {
   return lat >= -90.0 && lat <= 90.0 && lng >= -180.0 && lng <= 180.0;
 }
 
 /**
- * @brief  PA3 è„‰å†²å¤ä½ DTU æ¨¡å—ï¼ˆé«˜ç”µå¹³æœ‰æ•ˆï¼šæ‹‰ï¿½?100ms åæ‹‰å›ä½ï¿½?
- * @note   å®æµ‹ç¡®è®¤ææ€§ï¼šå¹³æ—¶ä½ï¼ˆä¸å¤ä½ï¼‰ï¼Œæ‹‰ï¿½?= å¤ä½è„‰å†²
+ * @brief  PA3 Âö³å¸´Î» DTU Ä£¿é£¨¸ßµçÆ½ÓĞĞ§£ºÀ­??100ms ºóÀ­»ØµÍ??
+ * @note   Êµ²âÈ·ÈÏ¼«ĞÔ£ºÆ½Ê±µÍ£¨²»¸´Î»£©£¬À­??= ¸´Î»Âö³å
  */
 static void dtuHardwareReset(void) {
   uint32_t now;
@@ -2144,9 +2183,9 @@ static void receiveManagement(char *frame) {
 }
 
 /**
- * @brief  JSON è§£æ DTU ä¸‹å‘çš„æŒ‡ï¿½?
- * @note   ä»å¤–ï¿½?JSON æå– cominfo å­—æ®µï¼Œåè½¬ä¹‰åè§£æå†…ï¿½?JSON
- *         å†…éƒ¨æ ¼å¼: {"cmd":"xxx","value":"xxx","deviceId":"xxx"}
+ * @brief  JSON ½âÎö DTU ÏÂ·¢µÄÖ¸??
+ * @note   ´ÓÍâ??JSON ÌáÈ¡ cominfo ×Ö¶Î£¬·´×ªÒåºó½âÎöÄÚ??JSON
+ *         ÄÚ²¿¸ñÊ½: {"cmd":"xxx","value":"xxx","deviceId":"xxx"}
  */
 static void parseDtuCommand(char *buf) {
   CentenCommand parsed;
@@ -2188,12 +2227,30 @@ static void parseDtuCommand(char *buf) {
     }
     return;
   }
-  /* Step 3: ç›®æ ‡ä¸æ˜¯æœ¬æœº â†’ ç¼“å­˜å¾…è½¬å‘ï¼ˆèŠ‚ç‚¹ä¸‹æ¬¡ä¸ŠæŠ¥æ—¶ç» LoRa ä¸‹å‘ï¼‰ã€‚
-   * txpower ä¸å†æ’é™¤ï¼šäº‘ç«¯å¯¹å­èŠ‚ç‚¹çš„ txpower åŒæ ·ç¼“å­˜è½¬å‘ï¼Œ
-   * åªæœ‰ devId==æœ¬æœºå æ—¶æ‰åœ¨æœ¬æœºæ‰§è¡Œåˆ†æ”¯æ”¹ä¸­ç»§è‡ªèº«åŠŸç‡ */
+  /* Step 3: Ä¿±ê²»ÊÇ±¾»ú ¡ú »º´æ´ı×ª·¢£¨½ÚµãÏÂ´ÎÉÏ±¨Ê±¾­ LoRa ÏÂ·¢£©¡£
+   * txpower ²»ÔÙÅÅ³ı£ºÔÆ¶Ë¶Ô×Ó½ÚµãµÄ txpower Í¬Ñù»º´æ×ª·¢£¬
+   * Ö»ÓĞ devId==±¾»úÃû Ê±²ÅÔÚ±¾»úÖ´ĞĞ·ÖÖ§¸ÄÖĞ¼Ì×ÔÉí¹¦ÂÊ */
   if (strcmp(devId, deviceName) != 0) {
     if (!strcmp(cmd, "batch")) return; /* relay-local only */
     cachePendingCommand(devId, cmd, val, timeMin);
+    return;
+  }
+
+  /* raw: °ÑĞ¡³ÌĞòĞ´ºÃµÄÃ÷ÎÄÔ­Ñùµ¥Ö¡¹ã²¥µ½ LoRa£¬±¾»ú²»Ö´ĞĞ¡¢½ÓÊÕ¶Ë½âÎöÒÔºóÔÙ¶¨¡£
+   * ¸´ÓÃ dtuCmdBroadcast ¶ÓÁĞµÄÃ¦»¥³âÓë TXDONE/³¬Ê±ÇåÀí¡£ */
+  if (strcmp(cmd, "raw") == 0) {
+    size_t len = val ? strlen(val) : 0;
+    if (!loraSwOn) {
+      printf("[RAW] off\r\n");
+    } else if (!len || len > FWD_TEXT_MAX || len >= sizeof(dtuCmdBroadcast)) {
+      printf("[RAW] bad len %u\r\n", (unsigned)len);
+    } else if (dtuCmdBroadcast[0]) {
+      printf("[RAW] busy\r\n");
+    } else {
+      strcpy(dtuCmdBroadcast, val);
+      dtuCmdDue = HAL_GetTick();
+      printf("[RAW] queued %s\r\n", dtuCmdBroadcast);
+    }
     return;
   }
 
@@ -2201,38 +2258,38 @@ static void parseDtuCommand(char *buf) {
 }
 
 static void applyRelayCommand(char *cmd, char *val, uint32_t timeMin, const char *devId) {
-  /* Step 4: æ‰§è¡ŒæŒ‡ä»¤ */
+  /* Step 4: Ö´ĞĞÖ¸Áî */
   if (strcmp(cmd, "reset") == 0) {
     printf("[DTU] boot\r\n");
     HAL_Delay(500);
-    recoveryReboot(CENTEN_FAULT_CMD); /* è®°å½•é‡å¯åŸå› ï¼Œé‡å¯åä¸ŠæŠ¥ RECBOOT|6 */
+    recoveryReboot(CENTEN_FAULT_CMD); /* ¼ÇÂ¼ÖØÆôÔ­Òò£¬ÖØÆôºóÉÏ±¨ RECBOOT|6 */
   } else if (strcmp(cmd, "cent") == 0) {
-    /* è®¾ç½®å†œåœºä¸­å¿ƒåæ ‡ï¼šå…ˆéªŒæ ¼å¼å’Œåœ°ç†èŒƒå›´ï¼Œåªæœ‰åˆæ³•æ‰å†™å†…ï¿½?+ Flashï¿½?
-     * ï¿½?double è§£æï¼Œé¿ï¿½?109.39087 è¿™ç±» 8 ä½æœ‰æ•ˆæ•°å­—è¢« float æˆªæ–­ï¿½?*/
+    /* ÉèÖÃÅ©³¡ÖĞĞÄ×ø±ê£ºÏÈÑé¸ñÊ½ºÍµØÀí·¶Î§£¬Ö»ÓĞºÏ·¨²ÅĞ´ÄÚ??+ Flash??
+     * ??double ½âÎö£¬±Ü??109.39087 ÕâÀà 8 Î»ÓĞĞ§Êı×Ö±» float ½Ø¶Ï??*/
     double la = 0.0, lo = 0.0;
 
     if (centen_center_parse(val, &la, &lo) && center_coord_valid(la, lo)) {
-      /* å½’ä¸€åŒ–æˆ 5 ä½å°æ•°å­˜å‚¨ï¼šå¸§é•¿å›ºå®šï¼Œä¸”å¤©ç„¶ä¸å« " \ | ç­‰ä¼šç ´å
-       * JSON æ‹¼æ¥çš„å­—ï¿½?*/
+      /* ¹éÒ»»¯³É 5 Î»Ğ¡Êı´æ´¢£ºÖ¡³¤¹Ì¶¨£¬ÇÒÌìÈ»²»º¬ " \ | µÈ»áÆÆ»µ
+       * JSON Æ´½ÓµÄ×Ö??*/
       char previous[32];
       strcpy(previous, centerStr);
       char latText[16], lngText[16];
       coord1e5ToStr((int32_t)(la * 100000.0 + (la >= 0.0 ? 0.5 : -0.5)), latText);
       coord1e5ToStr((int32_t)(lo * 100000.0 + (lo >= 0.0 ? 0.5 : -0.5)), lngText);
       snprintf(centerStr, sizeof(centerStr), "%s,%s", latText, lngText);
-      syncRelayCenter();          /* åŒæ­¥æ•°å€¼ç¼“å­˜ï¼ˆç›¸å¯¹åç§»è¿˜åŸç”¨ï¼‰ */
+      syncRelayCenter();          /* Í¬²½ÊıÖµ»º´æ£¨Ïà¶ÔÆ«ÒÆ»¹Ô­ÓÃ£© */
       if (!flash_save_all()) { strcpy(centerStr, previous); syncRelayCenter(); }
       printf("[DTU] center %s\r\n", centerStr);
     } else {
-      /* éæ³•ï¼šä¸å†™å†…å­˜ã€ä¸ï¿½?Flashï¼Œä¿æŒä¸Šä¸€æ¬¡çš„åˆæ³•ï¿½?*/
+      /* ·Ç·¨£º²»Ğ´ÄÚ´æ¡¢²»??Flash£¬±£³ÖÉÏÒ»´ÎµÄºÏ·¨??*/
       printf("[DTU] center bad\r\n");
     }
-    /* æ— è®ºæœ¬æ¬¡æ˜¯å¦åˆæ³•ï¼Œéƒ½ä¸ŠæŠ¥å½“å‰å†…å­˜ä¸­çš„åæ ‡ï¿½?
-     * åˆæ³•  -> å›æ–°åæ ‡ï¼›éï¿½?-> å›ä¸Šä¸€ä¸ªåˆæ³•å€¼ï¼ˆæœªè®¾è¿‡åˆ™ "0,0"ï¿½?
-     * æ ¼å¼: 1|deviceName|lat,lng| */
+    /* ÎŞÂÛ±¾´ÎÊÇ·ñºÏ·¨£¬¶¼ÉÏ±¨µ±Ç°ÄÚ´æÖĞµÄ×ø±ê??
+     * ºÏ·¨  -> »ØĞÂ×ø±ê£»·Ç??-> »ØÉÏÒ»¸öºÏ·¨Öµ£¨Î´Éè¹ıÔò "0,0"??
+     * ¸ñÊ½: 1|deviceName|lat,lng| */
     sendCenterToDtu();
   } else if (strcmp(cmd, "dbg") == 0) {
-    /* debug: value=2 æ—¶å¤ï¿½?DTU æ¨¡å—ï¼ˆè¿œç¨‹æ‰‹åŠ¨è§¦å‘å¼‚å¸¸æ¢å¤ï¼‰ */
+    /* debug: value=2 Ê±¸´??DTU Ä£¿é£¨Ô¶³ÌÊÖ¶¯´¥·¢Òì³£»Ö¸´£© */
     uint32_t debugVal;
     if (!centen_parse_uint(val, 0, 2, &debugVal)) return;
     if (debugVal == 2) {
@@ -2241,7 +2298,7 @@ static void applyRelayCommand(char *cmd, char *val, uint32_t timeMin, const char
       printf("[DTU] dbg=%d\r\n", debugVal);
     }
   } else if (strcmp(cmd, "act") == 0) {
-    /* action|restdtu: è¿œç¨‹æ‰‹åŠ¨é‡å¯ DTUï¼ˆä¸ debug|2 åŒä¸€ç¡¬ä»¶å¤ä½åŠ¨ä½œï¼‰ */
+    /* action|restdtu: Ô¶³ÌÊÖ¶¯ÖØÆô DTU£¨Óë debug|2 Í¬Ò»Ó²¼ş¸´Î»¶¯×÷£© */
     if (strcmp(val, "restdtu") == 0) {
       printf("[DTU] act restdtu\r\n");
       dtuHardwareReset();
@@ -2252,7 +2309,7 @@ static void applyRelayCommand(char *cmd, char *val, uint32_t timeMin, const char
     if (!centen_config_valid(val)) {
       printf("[DTU] badval\r\n");
     } else if (!configWindowsValid(val)) {
-      /* æ ¼å¼åˆæ³•ä½†çª—å£å…³ç³»ä¸åˆè§„ï¼šDTU çª—<1h æˆ– LoRa çª—ä¸åœ¨ DTU çª—å†… â†’ è·³è¿‡ */
+      /* ¸ñÊ½ºÏ·¨µ«´°¿Ú¹ØÏµ²»ºÏ¹æ£ºDTU ´°<1h »ò LoRa ´°²»ÔÚ DTU ´°ÄÚ ¡ú Ìø¹ı */
       printf("[DTU] badwin %s\r\n", val);
     } else {
       char previous[32];
@@ -2272,12 +2329,12 @@ static void applyRelayCommand(char *cmd, char *val, uint32_t timeMin, const char
       printf("[BATCH] rejected\r\n");
     }
   } else if (strcmp(cmd, "rfsw") == 0) {
-    /* lorasw ä¸­ç»§ LoRa å°„é¢‘å¼€ï¿½?
-     *   value=1 ï¿½?å¼€å¯å°„é¢‘ï¼Œæ¢å¤æ”¶å‘
-     *   value=0 ï¿½?å…³é—­å°„é¢‘ï¼Œè¿›å…¥æ·±åº¦ä¼‘çœ ï¼ˆMCU ï¿½?4G/DTU ä»å·¥ä½œï¼‰
-     * çŠ¶æ€åªå­˜åœ¨ï¿½?RAMï¼Œä¸ï¿½?Flashï¼šé»˜è®¤å°±æ˜¯å¯æ”¶å‘ï¿½?
-     * é‡å¯ååŒæ ·å›åˆ°å¯æ”¶å‘ï¼ˆæ‰ï¿½?å¤ä½ç›¸å½“äºè‡ªåŠ¨æ¢å¤ï¼‰
-     * äº‘ç«¯å¯ç» 4G ä¸‹å‘ lorasw|1 è¿œç¨‹å”¤é†’ */
+    /* lorasw ÖĞ¼Ì LoRa ÉäÆµ¿ª??
+     *   value=1 ??¿ªÆôÉäÆµ£¬»Ö¸´ÊÕ·¢
+     *   value=0 ??¹Ø±ÕÉäÆµ£¬½øÈëÉî¶ÈĞİÃß£¨MCU ??4G/DTU ÈÔ¹¤×÷£©
+     * ×´Ì¬Ö»´æÔÚ??RAM£¬²»??Flash£ºÄ¬ÈÏ¾ÍÊÇ¿ÉÊÕ·¢??
+     * ÖØÆôºóÍ¬Ñù»Øµ½¿ÉÊÕ·¢£¨µô??¸´Î»Ïàµ±ÓÚ×Ô¶¯»Ö¸´£©
+     * ÔÆ¶Ë¿É¾­ 4G ÏÂ·¢ lorasw|1 Ô¶³Ì»½ĞÑ */
     if (strcmp(devId, (char *)deviceName) != 0) {
       printf("[DTU] lskip\r\n");
       return;
@@ -2286,9 +2343,9 @@ static void applyRelayCommand(char *cmd, char *val, uint32_t timeMin, const char
     uint32_t enabled;
     if (!centen_parse_uint(val, 0, 1, &enabled)) return;
     if (enabled) {
-      /* 1 ï¿½?å”¤é†’
-       * @warning å·¥ä½œæ—¶é—´ä¼˜å…ˆï¼šä¸åœ¨å·¥ä½œåŒºé—´å†…æ—¶ä¸€å¾‹æ‹’ç»å¼€å¯ï¼Œ
-       *          lorasw åªèƒ½åœ¨åŒºé—´å†…ç”Ÿæ•ˆï¼Œä¸èƒ½è¶ŠæƒæŠŠåŒºé—´å¤–çš„å°„é¢‘æ‰“å¼€ */
+      /* 1 ??»½ĞÑ
+       * @warning ¹¤×÷Ê±¼äÓÅÏÈ£º²»ÔÚ¹¤×÷Çø¼äÄÚÊ±Ò»ÂÉ¾Ü¾ø¿ªÆô£¬
+       *          lorasw Ö»ÄÜÔÚÇø¼äÄÚÉúĞ§£¬²»ÄÜÔ½È¨°ÑÇø¼äÍâµÄÉäÆµ´ò¿ª */
       if (!isInLoraWindow()) {
         printf("[DTU] rfsw no\r\n");
       } else if (loraSwOn) {
@@ -2297,7 +2354,7 @@ static void applyRelayCommand(char *cmd, char *val, uint32_t timeMin, const char
         lora_rf_wake();
       }
     } else {
-      /* 0 ï¿½?ä¼‘çœ ï¼ˆä»»ä½•æ—¶å€™éƒ½å…è®¸å…³é—­ï¼Œä¸å—å·¥ä½œåŒºé—´é™åˆ¶ï¼‰ */
+      /* 0 ??ĞİÃß£¨ÈÎºÎÊ±ºò¶¼ÔÊĞí¹Ø±Õ£¬²»ÊÜ¹¤×÷Çø¼äÏŞÖÆ£© */
       radioRecoverPending = 0;
       centen_radio_spi_clear();
       if (!loraSwOn) {
@@ -2307,9 +2364,9 @@ static void applyRelayCommand(char *cmd, char *val, uint32_t timeMin, const char
       }
     }
   } else if (strcmp(cmd, "pwr") == 0) {
-    /* txpower: èµ°åˆ°è¿™é‡Œå¿…æ˜¯æœ¬æœºï¼ˆå­è®¾å¤‡ç›®æ ‡å·²åœ¨ Step 3 ç¼“å­˜ï¼‰â€”ï¿½?
-     * åªåšä¸€ä»¶äº‹ï¼šæ”¹ä¸­ç»§è‡ªå·±çš„å‘å°„åŠŸç‡ã€‚ä¸ç¼“å­˜è‡ªå·±ï¼ˆé¿å…æ­»ç¼“å­˜å æ§½ï¼‰ï¼Œ
-     * ä¸é‡ï¿½?CSQ/nettimeï¼ˆæ—§é€»è¾‘é—ç•™ï¼‰ï¼›åŠŸç‡ä¸è½ç›˜ï¼Œé‡å¯æ¢å¤é»˜è®¤ */
+    /* txpower: ×ßµ½ÕâÀï±ØÊÇ±¾»ú£¨×ÓÉè±¸Ä¿±êÒÑÔÚ Step 3 »º´æ£©¡ª??
+     * Ö»×öÒ»¼şÊÂ£º¸ÄÖĞ¼Ì×Ô¼ºµÄ·¢Éä¹¦ÂÊ¡£²»»º´æ×Ô¼º£¨±ÜÃâËÀ»º´æÕ¼²Û£©£¬
+     * ²»ÖØ??CSQ/nettime£¨¾ÉÂß¼­ÒÅÁô£©£»¹¦ÂÊ²»ÂäÅÌ£¬ÖØÆô»Ö¸´Ä¬ÈÏ */
     uint32_t p;
     if (!centen_parse_uint(val, 1, currentFreqHz < 565000000u ? 23u : 22u, &p)) return;
     localTxPower = (uint8_t)p;
@@ -2346,8 +2403,8 @@ static void applyRelayCommand(char *cmd, char *val, uint32_t timeMin, const char
     if (!flash_save_all()) printf("[DTU] save fail\r\n");
     printf("[DTU] cache %u\r\n", (unsigned int)lim);
   } else if (strcmp(cmd, "ren") == 0) {
-    /* realyname æ›´æ¢è®¾å¤‡åå­— */
-    /* value æ ¼å¼: "v3-10=v3-11"  ï¿½? ç›®æ ‡è®¾å¤‡=v3-10, æ–°åï¿½?v3-11 */
+    /* realyname ¸ü»»Éè±¸Ãû×Ö */
+    /* value ¸ñÊ½: "v3-10=v3-11"  ?? Ä¿±êÉè±¸=v3-10, ĞÂÃû??v3-11 */
     char *eq = strchr(val, '=');
     if (eq != NULL && eq != val && eq[1] != 0) {
       *eq = '\0';
@@ -2424,15 +2481,15 @@ static void processDebugCommandFrame(char *pBuf) {
 /* USER CODE END 0 */
 
 /**
- * @brief  åº”ç”¨ç¨‹åºä¸»å…¥å£å‡½ï¿½?
- * @retval int (å®é™…ä¸ä¼šè¿”å›)
- * @note   ä¸»å‡½æ•°æ‰§è¡Œæµç¨‹ï¼š
- *         1. HAL åº“åˆå§‹åŒ–ï¼ˆå¤ä½æ‰€æœ‰å¤–è®¾ã€åˆå§‹åŒ– Flash ï¿½?SysTickï¿½?
- *         2. ç³»ç»Ÿæ—¶é’Ÿé…ç½®ï¿½?2MHzï¿½?
- *         3. å¤–è®¾åˆå§‹åŒ–ï¼ˆGPIOã€USART1ã€USART2ã€NVICï¿½?
- *         4. LoRa æ¨¡å—åˆå§‹åŒ–å’Œå‚æ•°é…ç½®
- *         5. é»˜è®¤è¿›å…¥æ¥æ”¶æ¨¡å¼
- *         5. ä¸»å¾ªç¯ï¼šLED å¿ƒè·³ã€æ¨¡å¼å¤„ï¿½?
+ * @brief  Ó¦ÓÃ³ÌĞòÖ÷Èë¿Úº¯??
+ * @retval int (Êµ¼Ê²»»á·µ»Ø)
+ * @note   Ö÷º¯ÊıÖ´ĞĞÁ÷³Ì£º
+ *         1. HAL ¿â³õÊ¼»¯£¨¸´Î»ËùÓĞÍâÉè¡¢³õÊ¼»¯ Flash ??SysTick??
+ *         2. ÏµÍ³Ê±ÖÓÅäÖÃ??2MHz??
+ *         3. ÍâÉè³õÊ¼»¯£¨GPIO¡¢USART1¡¢USART2¡¢NVIC??
+ *         4. LoRa Ä£¿é³õÊ¼»¯ºÍ²ÎÊıÅäÖÃ
+ *         5. Ä¬ÈÏ½øÈë½ÓÊÕÄ£Ê½
+ *         5. Ö÷Ñ­»·£ºLED ĞÄÌø¡¢Ä£Ê½´¦??
  */
 static void processDtuFrame(char *pBuf) {
   printf("[DTU RX] %s\r\n", pBuf);
@@ -2441,8 +2498,8 @@ static void processDtuFrame(char *pBuf) {
   if (pBuf[0] == '{') { parseDtuCommand(pBuf); return; }
       /* platform PING heartbeat: "PING1200" -> window=1200s.
        * presence of this frame proves the full server->4G->DTU link is up.
-       * è£¸ "PING"ï¼ˆä¸å¸¦æ•°å­—/æ•°å­—éæ³•ï¼‰ä¹Ÿç®—å¿ƒè·³ï¼šçª—å£ä¿æŒå½“å‰å€¼
-       * ï¼ˆé»˜è®¤ DTU_PING_WIN_DEFAULT_MSï¼‰ï¼Œä¸ä¸¢å¼ƒæ•´å¸§ */
+       * Âã "PING"£¨²»´øÊı×Ö/Êı×Ö·Ç·¨£©Ò²ËãĞÄÌø£º´°¿Ú±£³Öµ±Ç°Öµ
+       * £¨Ä¬ÈÏ DTU_PING_WIN_DEFAULT_MS£©£¬²»¶ªÆúÕûÖ¡ */
       {
         char *pPing = strncmp(pBuf, "PING", 4) == 0 ? pBuf : NULL;
 
@@ -2460,47 +2517,47 @@ static void processDtuFrame(char *pBuf) {
         }
       }
 
-      /* è§£æ CSQ ä¿¡å·è´¨é‡: config,csq,ok,<value> */
+      /* ½âÎö CSQ ĞÅºÅÖÊÁ¿: config,csq,ok,<value> */
       char *pCsq = strstr(pBuf, "config,csq,ok,");
       if (pCsq) {
         int csqVal = 0;
         if (sscanf(pCsq, "config,csq,ok,%d", &csqVal) == 1 && ((csqVal >= 0 && csqVal <= 31) || csqVal == 99)) {
           noteDtuReply();
           relayStats.csqKnown = 1u;
-          dtuCsqRssi = csqVal; // ä¿å­˜ CSQ å€¼ä¾›å¯¹æ—¶ä¸ŠæŠ¥ä½¿ç”¨
-          dtuCsqAnswerTick = HAL_GetTick(); // CSQ æœ‰åº”ï¿½?= DTU æ´»ç€
+          dtuCsqRssi = csqVal; // ±£´æ CSQ Öµ¹©¶ÔÊ±ÉÏ±¨Ê¹ÓÃ
+          dtuCsqAnswerTick = HAL_GetTick(); // CSQ ÓĞÓ¦??= DTU »î×Å
         }
       }
 
-      /* è§£æç½‘ç»œæ—¶é—´: config,nettime,ok,ï¿½?ï¿½?ï¿½?ï¿½?ï¿½?ï¿½?æ¯«ç§’ */
+      /* ½âÎöÍøÂçÊ±¼ä: config,nettime,ok,????????????ºÁÃë */
       char *pNet = strstr(pBuf, "config,nettime,ok,");
       if (pNet) {
         int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0, ms = 0;
         if (sscanf(pNet, "config,nettime,ok,%d,%d,%d,%d,%d,%d,%d", &y, &mo, &d,
                    &h, &mi, &s, &ms) >= 6 &&
             dateTimeToTimestamp(y, mo, d, h, mi, s) != 0) {
-          /* ä¿å­˜æ—¶é—´æˆ³ä¾› LoRa ä¸ŠæŠ¥ä½¿ç”¨ */
+          /* ±£´æÊ±¼ä´Á¹© LoRa ÉÏ±¨Ê¹ÓÃ */
           noteDtuReply();
           dtuTimestamp = dateTimeToTimestamp(y, mo, d, h, mi, s);
-          dtuSyncTick = HAL_GetTick(); // è®°å½•å¯¹æ—¶æ—¶åˆ»
+          dtuSyncTick = HAL_GetTick(); // ¼ÇÂ¼¶ÔÊ±Ê±¿Ì
           dtuTimeValid = 1;
-          centen_relay_time_sync(dtuTimestamp, dtuSyncTick / 1000u); /* å›å¡«ç¼“å­˜æ¥æ”¶æ—¶é—´ */
-          rtc_sync_from_unix(dtuTimestamp); /* RTC æ ¡å‡†ï¼ˆå¤‡ä»½åŸŸèµ°æ—¶ï¼Œä¼‘çœ è°ƒåº¦ç”¨ï¼‰ */
+          centen_relay_time_sync(dtuTimestamp, dtuSyncTick / 1000u); /* »ØÌî»º´æ½ÓÊÕÊ±¼ä */
+          rtc_sync_from_unix(dtuTimestamp); /* RTC Ğ£×¼£¨±¸·İÓò×ßÊ±£¬ĞİÃßµ÷¶ÈÓÃ£© */
           dtuQueryAnswered = 1;
-          dtuQueryPending = 0; // æ ‡è®°ç½‘ç»œæ—¶é—´å·²è·ï¿½?
+          dtuQueryPending = 0; // ±ê¼ÇÍøÂçÊ±¼äÒÑ»ñ??
           dtuNetTimeFailCount = 0;
-          printf("[DTU TIME] ts=%lu\r\n", (unsigned long)dtuTimestamp);  /* é‡ç½®è¿ç»­å¤±è´¥è®¡æ•°ï¿½?*/
+          printf("[DTU TIME] ts=%lu\r\n", (unsigned long)dtuTimestamp);  /* ÖØÖÃÁ¬ĞøÊ§°Ü¼ÆÊı??*/
 
-          /* å¯¹æ—¶ä¸ŠæŠ¥äº‹ä»¶é©±åŠ¨ï¼šæ‹¿åˆ° nettime åï¼Œé¦–æ¡ PING åˆ°è¾¾ï¼ˆå¹³å°â†’4Gâ†’
-           * DTUâ†’ä¸²å£ç«¯åˆ°ç«¯è¯æ®ï¼ŒDTU å·²è¿ä¸ŠæœåŠ¡å™¨ï¼‰ç«‹å³ä¸ŠæŠ¥ï¼›
-           * 10 ç§’å…œåº•ï¼ˆå®æµ‹ DTU æ³¨ç½‘ç¨³å®šæœŸï¼Œä¸æ—§å›ºå®šå»¶æ—¶ä¸€è‡´ï¼‰ï¼š
-           * PING ä¹…ç­‰ä¸åˆ°ä¹Ÿç…§å‘ï¼Œé¿å…æ°¸ä¸ä¸ŠæŠ¥ */
+          /* ¶ÔÊ±ÉÏ±¨ÊÂ¼şÇı¶¯£ºÄÃµ½ nettime ºó£¬Ê×Ìõ PING µ½´ï£¨Æ½Ì¨¡ú4G¡ú
+           * DTU¡ú´®¿Ú¶Ëµ½¶ËÖ¤¾İ£¬DTU ÒÑÁ¬ÉÏ·şÎñÆ÷£©Á¢¼´ÉÏ±¨£»
+           * 10 Ãë¶µµ×£¨Êµ²â DTU ×¢ÍøÎÈ¶¨ÆÚ£¬Óë¾É¹Ì¶¨ÑÓÊ±Ò»ÖÂ£©£º
+           * PING ¾ÃµÈ²»µ½Ò²ÕÕ·¢£¬±ÜÃâÓÀ²»ÉÏ±¨ */
           syncReportDue = HAL_GetTick() + 10000u;
           syncReportPending = 1;
         }
       }
 
-      /* è§£æ SIM ï¿½?ICCID: config,iccid,ok,<20ä½å·ï¿½? â€”ï¿½?å¼€æœºæŸ¥è¯¢ä¸€æ¬¡å³ï¿½?*/
+      /* ½âÎö SIM ??ICCID: config,iccid,ok,<20Î»ºÅ?? ¡ª??¿ª»ú²éÑ¯Ò»´Î¼´??*/
       char *pIccid = strstr(pBuf, "config,iccid,ok,");
       if (pIccid) {
         char iccid[24] = {0};
@@ -2512,7 +2569,7 @@ static void processDtuFrame(char *pBuf) {
         }
       }
 
-      /* è§£æ SIM ï¿½?IMSI: config,imsi,ok,<15ï¿½? â€”ï¿½?å¼€æœºæŸ¥è¯¢ä¸€æ¬¡å³ï¿½?*/
+      /* ½âÎö SIM ??IMSI: config,imsi,ok,<15?? ¡ª??¿ª»ú²éÑ¯Ò»´Î¼´??*/
       char *pImsi = strstr(pBuf, "config,imsi,ok,");
       if (pImsi) {
         char imsi[24] = {0};
@@ -2524,16 +2581,16 @@ static void processDtuFrame(char *pBuf) {
         }
       }
 
-      /* éƒ½æ²¡åŒ¹é…åˆ°ï¼ŒåŸæ ·æ‰“å°æ˜æ–‡ï¿½?
-       * config,get, å¼€å¤´çš„ï¿½?DTU å¯¹é…ç½®å‘½ä»¤çš„å›æ˜¾ï¼ˆå¦‚ config,get,iccidï¼‰ï¼Œ
-       * ä¸æ˜¯äº‘ç«¯ JSON æŒ‡ä»¤ï¼Œä¸èƒ½è¿› parseDtuCommand â€”ï¿½?iccid/imsi çš„çœŸï¿½?
-       * åº”ç­”åœ¨åç»­å¸§é‡Œç”±ä¸Šé¢ï¿½?pIccid/pImsi åˆ†æ”¯å¤„ç† */
+      /* ¶¼Ã»Æ¥Åäµ½£¬Ô­Ñù´òÓ¡Ã÷ÎÄ??
+       * config,get, ¿ªÍ·µÄ??DTU ¶ÔÅäÖÃÃüÁîµÄ»ØÏÔ£¨Èç config,get,iccid£©£¬
+       * ²»ÊÇÔÆ¶Ë JSON Ö¸Áî£¬²»ÄÜ½ø parseDtuCommand ¡ª??iccid/imsi µÄÕæ??
+       * Ó¦´ğÔÚºóĞøÖ¡ÀïÓÉÉÏÃæ??pIccid/pImsi ·ÖÖ§´¦Àí */
       if (!pCsq && !pNet && !pIccid && !pImsi && !strstr(pBuf, "config,get,") &&
           !strstr(pBuf, "PING")) {
-        /* æ”¶åˆ° DTU ä¸‹å‘æ•°æ®ï¼šå…ˆæŠŠå½“å‰ç”Ÿæ•ˆçš„å·¥ä½œæ—¶é—´æ‰“å‡ºæ¥ï¼Œ
-         * æ”¾åœ¨ parseDtuCommand() ä¹‹å‰ï¼Œæ–¹ä¾¿å¯¹ï¿½?æŒ‡ä»¤æ‰§è¡Œï¿½?/ æ‰§è¡Œï¿½? */
+        /* ÊÕµ½ DTU ÏÂ·¢Êı¾İ£ºÏÈ°Ñµ±Ç°ÉúĞ§µÄ¹¤×÷Ê±¼ä´ò³öÀ´£¬
+         * ·ÅÔÚ parseDtuCommand() Ö®Ç°£¬·½±ã¶Ô??Ö¸ÁîÖ´ĞĞ??/ Ö´ĞĞ?? */
 
-        /* JSON è§£æ DTU ä¸‹å‘çš„æŒ‡ï¿½?*/
+        /* JSON ½âÎö DTU ÏÂ·¢µÄÖ¸??*/
         parseDtuCommand(pBuf);
       }
 
@@ -2588,7 +2645,7 @@ static void processDtuQueries(void) {
   const char *cmd = NULL;
   if (radioTxActive || uartRecoveryPending) return;
 #if DTU_WIN_GATE
-  if (!DTU_LINK_ON()) {                       /* å·¥ä½œåŒºé—´å¤– DTU æ–­ç”µï¼šåœæ­¢ä¸€åˆ‡æŸ¥è¯¢ */
+  if (!DTU_LINK_ON()) {                       /* ¹¤×÷Çø¼äÍâ DTU ¶Ïµç£ºÍ£Ö¹Ò»ÇĞ²éÑ¯ */
     dtuQueryStage = 0; dtuQueryPending = 0;
     return;
   }
@@ -2676,7 +2733,7 @@ static void serviceUartRecovery(void) {
   HAL_StatusTypeDef status;
   uint32_t now = HAL_GetTick();
 #if DTU_WIN_GATE
-  if (!DTU_LINK_ON()) return;                 /* åŒºé—´å¤–æš‚åœé‡å»ºä¸å‡çº§è½¯å¤ä½ */
+  if (!DTU_LINK_ON()) return;                 /* Çø¼äÍâÔİÍ£ÖØ½¨ÓëÉı¼¶Èí¸´Î» */
 #endif
   if (!uartRecoveryPending || now - uartRebuildTick < 1000u) return;
   uartRebuildTick = now;
@@ -2759,7 +2816,7 @@ static void wdg_capture_boot(void) {
       (bootResetFlags & (RCC_CSR_SFTRSTF | RCC_CSR_IWDGRSTF)))
     reason = (uint16_t)BKP->DR4;
   wdgIwdgBoot = !powerOn && (bootResetFlags & RCC_CSR_IWDGRSTF) != 0;
-  wdgPorBoot = powerOn;                /* æ–­ç”µé‡å¯ï¼šè”ç½‘åä¸ŠæŠ¥ rst_porï¼ˆå‚è€ƒ SENDï¼‰ */
+  wdgPorBoot = powerOn;                /* ¶ÏµçÖØÆô£ºÁªÍøºóÉÏ±¨ rst_por£¨²Î¿¼ SEND£© */
   wdgStreak = centen_boot_streak(previous, valid, powerOn, wdgIwdgBoot, reason);
   recoveryBootReason = reason >= CENTEN_FAULT_RF && reason <= CENTEN_FAULT_CMD ?
       reason : (wdgIwdgBoot ? CENTEN_FAULT_IWDG : CENTEN_FAULT_NONE);
@@ -2795,9 +2852,9 @@ int main(void) {
 
   /* USER CODE END 1 */
 
-  /* MCU é…ç½® --------------------------------------------------------*/
+  /* MCU ÅäÖÃ --------------------------------------------------------*/
 
-  /* å¤ä½æ‰€æœ‰å¤–è®¾ï¼Œåˆå§‹ï¿½?Flash æ¥å£ï¿½?SysTick å®šæ—¶ï¿½?*/
+  /* ¸´Î»ËùÓĞÍâÉè£¬³õÊ¼??Flash ½Ó¿Ú??SysTick ¶¨Ê±??*/
   wdg_capture_boot();
   HAL_Init();
   wdg_boot_backoff();
@@ -2806,29 +2863,29 @@ int main(void) {
 
   /* USER CODE END Init */
 
-  /* é…ç½®ç³»ç»Ÿæ—¶é’Ÿ */
+  /* ÅäÖÃÏµÍ³Ê±ÖÓ */
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
 
   /* USER CODE END SysInit */
 
-  /* åˆå§‹åŒ–æ‰€æœ‰é…ç½®çš„å¤–è®¾ */
-  MX_GPIO_Init();        // GPIO åˆå§‹åŒ–ï¼ˆLEDã€æŒ‰é”®ã€LoRa CSN/RST/IRQï¿½?
-  MX_SPI1_Init();        // SPI1 åˆå§‹åŒ–ï¼ˆLoRa ç¡¬ä»¶ SPIï¿½?
-  MX_USART1_UART_Init(); // USART1 åˆå§‹åŒ–ï¼ˆè°ƒè¯•ä¸²å£ï¿½?15200 æ³¢ç‰¹ç‡ï¼‰
-  MX_USART3_UART_Init(); // USART3 åˆå§‹åŒ–ï¼ˆDTU é€šä¿¡ï¿½?15200 æ³¢ç‰¹ç‡ï¼‰
-  MX_ADC1_Init();      /* ADC1 åˆå§‹åŒ–ï¼ˆPA0 ç”µæ± åˆ†å‹é‡‡æ ·ï¼Œä¸ SEND é¡¹ç›®åŒæ–¹æ¡ˆï¼š100K+100K 1:1ï¼‰ */
+  /* ³õÊ¼»¯ËùÓĞÅäÖÃµÄÍâÉè */
+  MX_GPIO_Init();        // GPIO ³õÊ¼»¯£¨LED¡¢°´¼ü¡¢LoRa CSN/RST/IRQ??
+  MX_SPI1_Init();        // SPI1 ³õÊ¼»¯£¨LoRa Ó²¼ş SPI??
+  MX_USART1_UART_Init(); // USART1 ³õÊ¼»¯£¨µ÷ÊÔ´®¿Ú??15200 ²¨ÌØÂÊ£©
+  MX_USART3_UART_Init(); // USART3 ³õÊ¼»¯£¨DTU Í¨ĞÅ??15200 ²¨ÌØÂÊ£©
+  MX_ADC1_Init();      /* ADC1 ³õÊ¼»¯£¨PA0 µç³Ø·ÖÑ¹²ÉÑù£¬Óë SEND ÏîÄ¿Í¬·½°¸£º100K+100K 1:1£© */
 
-  /* æœªç”¨å¼•è„šç½®æ¨¡æ‹Ÿè¾“å…¥çœç”µï¼ˆPA4/8/11/12/15ã€PB3-9ã€PB12-14ã€PC13ï¼Œ
-   * æ–¹æ¡ˆä¸ ONLY_SEND low_power.c ä¸€è‡´ï¼‰ */
+  /* Î´ÓÃÒı½ÅÖÃÄ£ÄâÊäÈëÊ¡µç£¨PA4/8/11/12/15¡¢PB3-9¡¢PB12-14¡¢PC13£¬
+   * ·½°¸Óë ONLY_SEND low_power.c Ò»ÖÂ£© */
   parkUnusedPins();
 
-  /* åˆå§‹ï¿½?NVIC ä¸­æ–­æ§åˆ¶å™¨ï¼ˆLoRa IRQ ä½¿ç”¨ PA2 EXTIï¿½?*/
+  /* ³õÊ¼??NVIC ÖĞ¶Ï¿ØÖÆÆ÷£¨LoRa IRQ Ê¹ÓÃ PA2 EXTI??*/
   MX_NVIC_Init();
   /* USER CODE BEGIN 2 */
 
-  // æ‰“å°å¯åŠ¨ä¿¡æ¯
+  // ´òÓ¡Æô¶¯ĞÅÏ¢
   printf("[BOOT] flags=%08lX reason=%u streak=%lu backoff=%lums\r\n",
          (unsigned long)bootResetFlags, recoveryBootReason,
          (unsigned long)wdgStreak, (unsigned long)bootBackoffMs);
@@ -2836,35 +2893,35 @@ int main(void) {
   /* Device name: default v0-100. A bound name (bindDeviceId command) is
    * loaded from Flash right after the config (printed there). */
 
-  /* ï¿½?Flash åŠ è½½é…ç½® */
+  /* ??Flash ¼ÓÔØÅäÖÃ */
   loadConfigFromFlash();
   loadNameFromFlash();   /* override default if a bindDeviceId was saved */
   centen_relay_set_limit(cacheLimit);
   printf_logo();         /* now prints the persisted frequency */
   centen_debug_set_cmd_handler(processDebugCommandFrame); /* Pi USB-TTL commands */
 
-  /* RTC å¤‡ä»½åŸŸå¯åŠ¨ï¼ˆä¼‘çœ è°ƒåº¦ + è·¨å¤ä½æ—¶é—´æ¢å¤ï¼‰ï¼›æ›¾åŒæ­¥è¿‡åˆ™è½¯ä»¶æ—¶é’Ÿç«‹å³
-   * ä» RTC æ¢å¤ï¼Œé¿å…å¤ä½åæŒ‰ 1970 åŸºå‡†è¯¯åˆ¤å·¥ä½œçª— */
+  /* RTC ±¸·İÓòÆô¶¯£¨ĞİÃßµ÷¶È + ¿ç¸´Î»Ê±¼ä»Ö¸´£©£»ÔøÍ¬²½¹ıÔòÈí¼şÊ±ÖÓÁ¢¼´
+   * ´Ó RTC »Ö¸´£¬±ÜÃâ¸´Î»ºó°´ 1970 »ù×¼ÎóÅĞ¹¤×÷´° */
   rtc_hw_start();
   printf("[RTC] %s ts=%lu\r\n",
          rtcTimeValid ? "restored" : "not set",
          (unsigned long)rtc_read_counter());
 
-  /* å¼€æœºæ‰“å°ä¸€æ¬¡å·¥ä½œæ—¶é—´è§£ç ç»“æœï¼Œä¾›æ ¸å¯¹å­—å…¸é¡ºåºæ˜¯å¦æ­£ï¿½?*/
+  /* ¿ª»ú´òÓ¡Ò»´Î¹¤×÷Ê±¼ä½âÂë½á¹û£¬¹©ºË¶Ô×ÖµäË³ĞòÊÇ·ñÕı??*/
 
-  /* æµ‹è¯•å…¬å…±æ¨¡å— */
+  /* ²âÊÔ¹«¹²Ä£¿é */
 
 
-  HAL_Delay(1); // çŸ­æš‚å»¶æ—¶ï¼Œç­‰å¾…ä¸²å£è¾“å‡ºå®Œï¿½?
+  HAL_Delay(1); // ¶ÌÔİÑÓÊ±£¬µÈ´ı´®¿ÚÊä³öÍê??
 
-  /* LoRa PAN3029 æ¨¡å—åˆå§‹ï¿½?*/
+  /* LoRa PAN3029 Ä£¿é³õÊ¼??*/
 
-  /* ç¡®ä¿ CSN ï¿½?RST å¼•è„šä¸ºé«˜ç”µå¹³ï¼ˆLoRa æ¨¡å—ç©ºé—²çŠ¶æ€ï¼‰ */
-  HAL_GPIO_WritePin(LORA_CSN_GPIO_Port, LORA_CSN_Pin, GPIO_PIN_SET); // CSN æ‹‰é«˜
-  HAL_GPIO_WritePin(LORA_RST_GPIO_Port, LORA_RST_Pin, GPIO_PIN_SET); // RST æ‹‰é«˜
-  HAL_Delay(100); // ç­‰å¾…æ¨¡å—ç”µæºç¨³å®š
+  /* È·±£ CSN ??RST Òı½ÅÎª¸ßµçÆ½£¨LoRa Ä£¿é¿ÕÏĞ×´Ì¬£© */
+  HAL_GPIO_WritePin(LORA_CSN_GPIO_Port, LORA_CSN_Pin, GPIO_PIN_SET); // CSN À­¸ß
+  HAL_GPIO_WritePin(LORA_RST_GPIO_Port, LORA_RST_Pin, GPIO_PIN_SET); // RST À­¸ß
+  HAL_Delay(100); // µÈ´ıÄ£¿éµçÔ´ÎÈ¶¨
 
-  // åˆå§‹ï¿½?LoRa å°„é¢‘æ¨¡å—
+  // ³õÊ¼??LoRa ÉäÆµÄ£¿é
   if (!lora_rf_wake()) {
     loraSwOn = 0;
     radioRecoverPending = 1;
@@ -2877,12 +2934,12 @@ int main(void) {
 
   /* USER CODE END 2 */
 
-  /* æ— é™å¾ªç¯ */
+  /* ÎŞÏŞÑ­»· */
   /* USER CODE BEGIN WHILE */
   while (1) {
-    wdg_feed();   /* ä¸»å¾ªç¯å–‚ç‹—ï¼šä»»æ„å•åœˆå¡æ­»è¶… 10s å³å’¬ç‹—å¤ä½ */
+    wdg_feed();   /* Ö÷Ñ­»·Î¹¹·£ºÈÎÒâµ¥È¦¿¨ËÀ³¬ 10s ¼´Ò§¹·¸´Î» */
     serviceUartRecovery();
-    service_debug_uart_input();  /* æ‰“å° USB ä¸²å£(USART1)æ”¶åˆ°çš„æ•°æ® */
+    service_debug_uart_input();  /* ´òÓ¡ USB ´®¿Ú(USART1)ÊÕµ½µÄÊı¾İ */
     processDtuInput();
     serviceRadio();
     getCurrentTimestamp();
@@ -2892,17 +2949,17 @@ int main(void) {
 
 
 
-    /* å¯¹æ—¶ä¸ŠæŠ¥è§¦å‘ï¼ˆäº‹ä»¶é©±åŠ¨ï¼‰ï¼šæ‹¿åˆ° nettime åï¼Œé¦–æ¡ PING åˆ°è¾¾ï¼ˆDTU å·²
-     * è¿ä¸ŠæœåŠ¡å™¨çš„ç«¯åˆ°ç«¯è¯æ®ï¼‰ç«‹å³ä¸ŠæŠ¥ï¼›30 ç§’å…œåº•åˆ°æœŸä¹Ÿç…§å‘ã€‚
-     * ç»Ÿä¸€å…¥é˜Ÿ å¯¹æ—¶å¸§ + rst_dtu å‘ŠçŸ¥ï¼ˆå¦‚æœ‰ï¼‰+ å¼€æœºé…ç½®å¸§ï¼ˆå¦‚æœ‰ï¼‰ */
+    /* ¶ÔÊ±ÉÏ±¨´¥·¢£¨ÊÂ¼şÇı¶¯£©£ºÄÃµ½ nettime ºó£¬Ê×Ìõ PING µ½´ï£¨DTU ÒÑ
+     * Á¬ÉÏ·şÎñÆ÷µÄ¶Ëµ½¶ËÖ¤¾İ£©Á¢¼´ÉÏ±¨£»30 Ãë¶µµ×µ½ÆÚÒ²ÕÕ·¢¡£
+     * Í³Ò»Èë¶Ó ¶ÔÊ±Ö¡ + rst_dtu ¸æÖª£¨ÈçÓĞ£©+ ¿ª»úÅäÖÃÖ¡£¨ÈçÓĞ£© */
     if (syncReportPending && dtuTimeValid &&
         (dtuPingGot || centen_due(HAL_GetTick(), syncReportDue))) {
       syncReportPending = 0;
-      batteryValue = GetBatteryPercent();  /* ä¸ŠæŠ¥å¯¹æ—¶å‰å®æµ‹ä¸€æ¬¡ç”µé‡ï¼ˆPA0 åˆ†å‹ ADCï¼‰ */
+      batteryValue = GetBatteryPercent();  /* ÉÏ±¨¶ÔÊ±Ç°Êµ²âÒ»´ÎµçÁ¿£¨PA0 ·ÖÑ¹ ADC£© */
       sendTimeSyncToDtu();
-      /* CSQ æ­»æœºå¤ä½ï¿½?DTUï¼šè¡¥å‘ä¸€æ¡å‘ŠçŸ¥å¸§ï¼ˆåªå‘ä¸€æ¬¡ï¼‰
-       * æ ¼å¼: 8|deviceName|rst_dtu â€”ï¿½?æœåŠ¡å™¨æ®æ­¤çŸ¥é“ä¸­ç»§æ›¾è‡ªåŠ¨æ¢å¤ï¿½?*/
-      /* IWDG å’¬ç‹—é‡å¯ï¼šé“¾æ¥æ¢å¤åä¸ŠæŠ¥ä¸€æ¬¡å‘ŠçŸ¥æœåŠ¡å™¨ */
+      /* CSQ ËÀ»ú¸´Î»??DTU£º²¹·¢Ò»Ìõ¸æÖªÖ¡£¨Ö»·¢Ò»´Î£©
+       * ¸ñÊ½: 8|deviceName|rst_dtu ¡ª??·şÎñÆ÷¾İ´ËÖªµÀÖĞ¼ÌÔø×Ô¶¯»Ö¸´??*/
+      /* IWDG Ò§¹·ÖØÆô£ºÁ´½Ó»Ö¸´ºóÉÏ±¨Ò»´Î¸æÖª·şÎñÆ÷ */
       if (recoveryBootReportPending && !wdgIwdgBoot) {
         char report[48];
         snprintf(report, sizeof(report), "8|%s|RECBOOT|%u|", deviceName, recoveryBootReason);
@@ -2916,7 +2973,7 @@ int main(void) {
         wdgIwdgBoot = 0;
         recoveryBootReportPending = 0;
       }
-      /* æ–­ç”µé‡å¯ï¼ˆPORï¼‰ï¼šå‚è€ƒ SENDï¼Œè”ç½‘åä¸ŠæŠ¥ä¸€æ¬¡å‘ŠçŸ¥æœåŠ¡å™¨ */
+      /* ¶ÏµçÖØÆô£¨POR£©£º²Î¿¼ SEND£¬ÁªÍøºóÉÏ±¨Ò»´Î¸æÖª·şÎñÆ÷ */
       if (wdgPorBoot) {
         char porStr[48];
         snprintf(porStr, sizeof(porStr), "8|%s|rst_por", (char *)deviceName);
@@ -2929,15 +2986,15 @@ int main(void) {
         sendToDtu(rstStr, dtuCsqRssi, 0);
         dtuRstByCsq = 0;
       }
-      /* æ¯æ¬¡é‡å¯ / æ¯æ¬¡ä¼‘çœ å”¤é†’åçš„é¦–æ¬¡å¯¹æ—¶ï¼šä¸ŠæŠ¥ä¸€æ¬¡é…ç½®ä¿¡æ¯
-       * ï¼ˆconfigBootSent å¼€æœºåˆå§‹åŒ–ä¸º 1ï¼Œä¼‘çœ å”¤é†’è·¯å¾„é‡æ–°ç½® 1ï¼‰ */
+      /* Ã¿´ÎÖØÆô / Ã¿´ÎĞİÃß»½ĞÑºóµÄÊ×´Î¶ÔÊ±£ºÉÏ±¨Ò»´ÎÅäÖÃĞÅÏ¢
+       * £¨configBootSent ¿ª»ú³õÊ¼»¯Îª 1£¬ĞİÃß»½ĞÑÂ·¾¶ÖØĞÂÖÃ 1£© */
       if (configBootSent) {
         configBootSent = 0;
         sendConfigToDtu();
       }
     }
 
-    /* è¿‡æœŸç¼“å­˜æŒ‡ä»¤æ¸…ç†ï¼ˆæ¯ 30 ç§’æ‰«ä¸€éï¼Œtime æ—¶æ•ˆåˆ°æœŸä¸å†ä¸‹å‘ï¿½?*/
+    /* ¹ıÆÚ»º´æÖ¸ÁîÇåÀí£¨Ã¿ 30 ÃëÉ¨Ò»±é£¬time Ê±Ğ§µ½ÆÚ²»ÔÙÏÂ·¢??*/
     /* PING heartbeat is a platform end-to-end indicator only: losing PING
      * does not prove the local DTU is dead, so it never resets the module.
      * Log it throttled; DTU resets stay tied to local UART silence. */
@@ -2961,27 +3018,27 @@ int main(void) {
 
     cleanupExpiredPendingCmds();
 
-    /* DTU å‘é€é˜Ÿåˆ—å¤„ç†ï¼šï¿½?2 ç§’ä»é˜Ÿåˆ—å–å‡ºä¸€æ¡æ¶ˆæ¯å‘ï¿½?*/
+    /* DTU ·¢ËÍ¶ÓÁĞ´¦Àí£º??2 Ãë´Ó¶ÓÁĞÈ¡³öÒ»ÌõÏûÏ¢·¢??*/
     processDtuQueue();
     serviceRelayInfo();
 
-    /* å·¥ä½œåŒºé—´è‡ªåŠ¨å¼€å…³å°„é¢‘ï¼ˆæ¯ç§’æ£€æµ‹ä¸€æ¬¡ï¼Œåªåœ¨è¿›å‡ºåŒºé—´çš„é‚£ä¸€åˆ»åŠ¨ä½œï¼‰
-     * è¾¹æ²¿è§¦å‘è€Œéå…¨ç¨‹å¼ºåˆ¶ï¼šåŒºé—´å†…æ‰‹åŠ¨ lorasw|0 å…³æ‰åä¼šä¸€ç›´ä¿æŒå…³é—­ï¼Œ
-     * ç›´åˆ°åŒºé—´ç»“æŸå†è¿›å…¥æ‰è‡ªåŠ¨é‡å¼€ï¼Œæ‰‹åŠ¨å…³åœ¨åŒºé—´å†…å› æ­¤ä»ç„¶æœ‰æ•ˆ
-     * å·¥ä½œåŒºé—´ä¼˜å…ˆçº§é«˜ï¿½?lorasw æŒ‡ä»¤ï¼šåŒºé—´å¤–ä¸€å¾‹ä¼‘ï¿½?*/
+    /* ¹¤×÷Çø¼ä×Ô¶¯¿ª¹ØÉäÆµ£¨Ã¿Ãë¼ì²âÒ»´Î£¬Ö»ÔÚ½ø³öÇø¼äµÄÄÇÒ»¿Ì¶¯×÷£©
+     * ±ßÑØ´¥·¢¶ø·ÇÈ«³ÌÇ¿ÖÆ£ºÇø¼äÄÚÊÖ¶¯ lorasw|0 ¹Øµôºó»áÒ»Ö±±£³Ö¹Ø±Õ£¬
+     * Ö±µ½Çø¼ä½áÊøÔÙ½øÈë²Å×Ô¶¯ÖØ¿ª£¬ÊÖ¶¯¹ØÔÚÇø¼äÄÚÒò´ËÈÔÈ»ÓĞĞ§
+     * ¹¤×÷Çø¼äÓÅÏÈ¼¶¸ß??lorasw Ö¸Áî£ºÇø¼äÍâÒ»ÂÉĞİ??*/
     if (HAL_GetTick() - workWinCheckTick >= 1000) {
-      uint8_t inDtuWin = isInDtuWindow();   /* ç¬¬ 2 æ®µå¼€æœºæ—¶é—´ â†’ DTU å¼€å…³çª— */
-      uint8_t inLoraWin = isInLoraWindow(); /* ç¬¬ 3 æ®µ LoRa å¼€å¯æ—¶é—´ â†’ LoRa å¼€å…³çª— */
+      uint8_t inDtuWin = isInDtuWindow();   /* µÚ 2 ¶Î¿ª»úÊ±¼ä ¡ú DTU ¿ª¹Ø´° */
+      uint8_t inLoraWin = isInLoraWindow(); /* µÚ 3 ¶Î LoRa ¿ªÆôÊ±¼ä ¡ú LoRa ¿ª¹Ø´° */
 
       workWinCheckTick = HAL_GetTick();
 
-      /* é“¾è·¯é™é»˜çœ‹é—¨ç‹—ï¼šLoRa çª—å†…ä¸”æ¥æ”¶å¼€å¯æ—¶ï¼Œè¿ç»­ 10 åˆ†é’Ÿæœªæ”¶åˆ°
-       * ä»»ä½•æœ‰æ•ˆ LoRa å¸§ â†’ ç» DTU ä¸ŠæŠ¥è¯†åˆ«å¸§ 8|dev|DTUSILENT|é™é»˜ç§’æ•°|ï¼Œ
-       * ç„¶åé‡æ–°è®¡æ—¶ï¼›å†é™é»˜ 10 åˆ†é’Ÿåˆ™å†æ¬¡ä¸ŠæŠ¥ã€‚
-       * çª—å¤–æˆ–æ‰‹åŠ¨ lorasw|0 å…³å°„é¢‘æœŸé—´ä¸è®¡æ—¶ï¼Œæ¢å¤åä»é›¶é‡ç®— */
+      /* Á´Â·¾²Ä¬¿´ÃÅ¹·£ºLoRa ´°ÄÚÇÒ½ÓÊÕ¿ªÆôÊ±£¬Á¬Ğø 10 ·ÖÖÓÎ´ÊÕµ½
+       * ÈÎºÎÓĞĞ§ LoRa Ö¡ ¡ú ¾­ DTU ÉÏ±¨Ê¶±ğÖ¡ 8|dev|DTUSILENT|¾²Ä¬ÃëÊı|£¬
+       * È»ºóÖØĞÂ¼ÆÊ±£»ÔÙ¾²Ä¬ 10 ·ÖÖÓÔòÔÙ´ÎÉÏ±¨¡£
+       * ´°Íâ»òÊÖ¶¯ lorasw|0 ¹ØÉäÆµÆÚ¼ä²»¼ÆÊ±£¬»Ö¸´ºó´ÓÁãÖØËã */
       if (inLoraWin && loraSwOn) {
         if (loraLastRxTick == 0u) {
-          loraLastRxTick = HAL_GetTick();          /* å¼€æœºé¦–æ¬¡æ£€æŸ¥å…ˆå»ºç«‹åŸºå‡† */
+          loraLastRxTick = HAL_GetTick();          /* ¿ª»úÊ×´Î¼ì²éÏÈ½¨Á¢»ù×¼ */
         } else {
           uint32_t silentMs = HAL_GetTick() - loraLastRxTick;
           if (silentMs >= LORA_SILENT_REPORT_MS) {
@@ -2991,17 +3048,17 @@ int main(void) {
             sendToDtu(silentStr, dtuCsqRssi, 0);
             printf("[DTU SILENT] %lus no lora frame, RST lora\r\n",
                    (unsigned long)(silentMs / 1000u));
-            /* 10 åˆ†é’Ÿæ”¶ä¸åˆ°ä»»ä½• LoRa å¸§ï¼šPAN3029 å°„é¢‘å¾ˆå¯èƒ½æŒ‚æ­»ï¼Œ
-             * ç¡¬å¤ä½é‡åˆå§‹åŒ–å¹¶æ¢å¤è¿ç»­æ¥æ”¶ï¼ˆä¸­ç»§å¸¸å¼€æ¥æ”¶åœºæ™¯ï¼‰ */
+            /* 10 ·ÖÖÓÊÕ²»µ½ÈÎºÎ LoRa Ö¡£ºPAN3029 ÉäÆµºÜ¿ÉÄÜ¹ÒËÀ£¬
+             * Ó²¸´Î»ÖØ³õÊ¼»¯²¢»Ö¸´Á¬Ğø½ÓÊÕ£¨ÖĞ¼Ì³£¿ª½ÓÊÕ³¡¾°£© */
             if (!lora_rf_wake()) {
-              radioRecoverPending = 1;  /* ç«‹å³å¤±è´¥ â†’ 5s å‘¨æœŸæ¢å¤æœºåˆ¶ç»§ç»­é‡è¯• */
+              radioRecoverPending = 1;  /* Á¢¼´Ê§°Ü ¡ú 5s ÖÜÆÚ»Ö¸´»úÖÆ¼ÌĞøÖØÊÔ */
               radioRecoverTick = HAL_GetTick();
             }
-            loraLastRxTick = HAL_GetTick();        /* é‡æ–°è®¡ç®—ï¼Œå†é™é»˜ 10 åˆ†é’Ÿå†è§¦å‘ */
+            loraLastRxTick = HAL_GetTick();        /* ÖØĞÂ¼ÆËã£¬ÔÙ¾²Ä¬ 10 ·ÖÖÓÔÙ´¥·¢ */
           }
         }
       } else {
-        loraLastRxTick = HAL_GetTick();            /* çª—å£å¤–ä¸ç´¯è®¡ï¼Œè¿›å…¥çª—å£é‡æ–°è®¡æ—¶ */
+        loraLastRxTick = HAL_GetTick();            /* ´°¿ÚÍâ²»ÀÛ¼Æ£¬½øÈë´°¿ÚÖØĞÂ¼ÆÊ± */
       }
 
       /* Check the stored frequency AND RX mode every 30s. These are local
@@ -3023,7 +3080,7 @@ int main(void) {
                  (unsigned)rfChkFails, (unsigned long)freq, (unsigned long)currentFreqHz);
           if (rfChkFails >= RF_CHK_FAIL_LIMIT) {
             char chkStr[56];
-            /* å°„é¢‘èŠ¯ç‰‡å¼‚å¸¸ï¼šä¸ŠæŠ¥ 8 ç±»å‹æ•°æ®ç»™ DTUï¼Œæºå¸¦å›è¯»é¢‘ç‡å€¼ä¾›æœåŠ¡å™¨åˆ†æ */
+            /* ÉäÆµĞ¾Æ¬Òì³££ºÉÏ±¨ 8 ÀàĞÍÊı¾İ¸ø DTU£¬Ğ¯´ø»Ø¶ÁÆµÂÊÖµ¹©·şÎñÆ÷·ÖÎö */
             snprintf(chkStr, sizeof(chkStr), "8|%s|RFCHK|%lu|",
                      (char *)deviceName, (unsigned long)freq);
             sendToDtu(chkStr, dtuCsqRssi, 0);
@@ -3033,14 +3090,14 @@ int main(void) {
         }
       }
 
-      /* LoRa å¼€å…³çª—ï¼ˆç¬¬ 3 æ®µï¼‰ï¼šè¿›å‡ºçª—è¾¹æ²¿è‡ªåŠ¨å¼€/å…³å°„é¢‘ */
+      /* LoRa ¿ª¹Ø´°£¨µÚ 3 ¶Î£©£º½ø³ö´°±ßÑØ×Ô¶¯¿ª/¹ØÉäÆµ */
       if (inLoraWin != prevLoraWin) {
         if (inLoraWin) {
-          printf("[LORAçª—] on\r\n");
+          printf("[LORA´°] on\r\n");
           if (!loraSwOn)
             lora_rf_wake();
         } else {
-          printf("[LORAçª—] off\r\n");
+          printf("[LORA´°] off\r\n");
           if (loraSwOn)
             lora_rf_sleep();
         }
@@ -3048,13 +3105,13 @@ int main(void) {
       }
 
 #if DTU_WIN_GATE
-      /* DTU å¼€å…³çª—ï¼ˆç¬¬ 2 æ®µå¼€æœºæ—¶é—´ï¼‰ï¼šè¿›çª—ä¸Šç”µå¹¶é‡ç½®é“¾è·¯çŠ¶æ€é‡æ–°æ¡æ‰‹/å¯¹æ—¶ï¼›
-       * å‡ºçª—æ¸…é˜Ÿåˆ—åæ–­ç”µï¼ˆRTC æ—¶é—´ä¿æŒï¼›ä¸ä¸ŠæŠ¥ã€ä¸è·‘ DTU çœ‹é—¨ç‹—/å¤ä½é“¾ï¼Œ
-       * ä¸‹æ¬¡è¿›çª—é‡æ–°æ¡æ‰‹å¯¹æ—¶ï¼‰ */
+      /* DTU ¿ª¹Ø´°£¨µÚ 2 ¶Î¿ª»úÊ±¼ä£©£º½ø´°ÉÏµç²¢ÖØÖÃÁ´Â·×´Ì¬ÖØĞÂÎÕÊÖ/¶ÔÊ±£»
+       * ³ö´°Çå¶ÓÁĞºó¶Ïµç£¨RTC Ê±¼ä±£³Ö£»²»ÉÏ±¨¡¢²»ÅÜ DTU ¿´ÃÅ¹·/¸´Î»Á´£¬
+       * ÏÂ´Î½ø´°ÖØĞÂÎÕÊÖ¶ÔÊ±£© */
       if (inDtuWin != prevInWorkWindow) {
         if (inDtuWin) {
-          printf("[DTUçª—] on\r\n");
-          dtuUartPinsOn(); /* å…ˆæ¢å¤ PB10 å¤ç”¨æ¨æŒ½ï¼Œå†ç»™ DTU ä¸Šç”µ */
+          printf("[DTU´°] on\r\n");
+          dtuUartPinsOn(); /* ÏÈ»Ö¸´ PB10 ¸´ÓÃÍÆÍì£¬ÔÙ¸ø DTU ÉÏµç */
           HAL_GPIO_WritePin(DTU_PWR_GPIO_Port, DTU_PWR_Pin, DTU_PWR_ON_LEVEL);
           dtuCsqTick = dtuQueryTick = dtuTimeQueryTick = dtuRecoveryStart = dtuPingGraceStart =
             dtuLastPingTick = dtuCsqAnswerTick = HAL_GetTick();
@@ -3062,20 +3119,20 @@ int main(void) {
           dtuNetTimeFailCount = 0;
           dtuPingGot = 0;
         } else {
-          printf("[DTUçª—] offï¼šæ¸…é˜Ÿåˆ— %u æ¡ï¼ŒDTU æ–­ç”µ\r\n",
+          printf("[DTU´°] off£ºÇå¶ÓÁĞ %u Ìõ£¬DTU ¶Ïµç\r\n",
                  (unsigned)dtuQueueCount);
           dtuQueueCount = 0; dtuQueueHead = dtuQueueTail = 0;
           HAL_GPIO_WritePin(DTU_PWR_GPIO_Port, DTU_PWR_Pin, DTU_PWR_OFF_LEVEL);
-          dtuUartPinsOff(); /* æ–­ç”µå PB10 ç½®æ¨¡æ‹Ÿï¼ŒUART ç©ºé—²é«˜ç”µå¹³ä¸å†å€’çŒ DTU */
+          dtuUartPinsOff(); /* ¶Ïµçºó PB10 ÖÃÄ£Äâ£¬UART ¿ÕÏĞ¸ßµçÆ½²»ÔÙµ¹¹à DTU */
         }
         prevInWorkWindow = inDtuWin;
       }
 #endif
 
-      /* çª—å¤–æ·±åº¦ä¼‘çœ ï¼šDTU çª—å¤–ï¼ˆæ ¡éªŒä¿è¯ LoRa çª—âŠ†DTU çª—ï¼Œæ­¤æ—¶ LoRa å¿…ç„¶
-       * ä¹Ÿå·²å…³ï¼‰ä¸”æ—¶é—´å¯ä¿¡ã€æ— å¾…å‘/æ— æ¢å¤ä»»åŠ¡ â†’ STOP ä¼‘çœ ï¼ŒRTC æ¯ 5s å–‚
-       * IWDGï¼ˆSTOP ä¸‹ IWDG æŒç»­è®¡æ•°ï¼Œé¢„ç®— ~10 ä¸ª RTC ç§’ï¼‰ï¼Œä¸‹ä¸ª DTU çª—
-       * å¼€å§‹å‰ 1 åˆ†é’Ÿæ•´ä½“å”¤é†’ï¼Œå›ä¸»å¾ªç¯ç”±è¾¹æ²¿é€»è¾‘è‡ªåŠ¨ DTU ä¸Šç”µ */
+      /* ´°ÍâÉî¶ÈĞİÃß£ºDTU ´°Íâ£¨Ğ£Ñé±£Ö¤ LoRa ´°?DTU ´°£¬´ËÊ± LoRa ±ØÈ»
+       * Ò²ÒÑ¹Ø£©ÇÒÊ±¼ä¿ÉĞÅ¡¢ÎŞ´ı·¢/ÎŞ»Ö¸´ÈÎÎñ ¡ú STOP ĞİÃß£¬RTC Ã¿ 5s Î¹
+       * IWDG£¨STOP ÏÂ IWDG ³ÖĞø¼ÆÊı£¬Ô¤Ëã ~10 ¸ö RTC Ãë£©£¬ÏÂ¸ö DTU ´°
+       * ¿ªÊ¼Ç° 1 ·ÖÖÓÕûÌå»½ĞÑ£¬»ØÖ÷Ñ­»·ÓÉ±ßÑØÂß¼­×Ô¶¯ DTU ÉÏµç */
       if (!inDtuWin && !inLoraWin && rtcTimeValid && dtuTimeValid &&
           dtuQueueCount == 0 && syncReportPending == 0 &&
           !radioTxActive && !radioRecoverPending && !uartRecoveryPending) {
@@ -3083,13 +3140,13 @@ int main(void) {
       }
     }
 
-    /* æ ¹æ®å½“å‰å·¥ä½œæ¨¡å¼æ‰§è¡Œç›¸åº”å¤„ç† */
+    /* ¸ù¾İµ±Ç°¹¤×÷Ä£Ê½Ö´ĞĞÏàÓ¦´¦Àí */
     switch (workMode) {
-    case MODE_RX: // æ¥æ”¶æ¨¡å¼
-      OnSlave();  // è°ƒç”¨æ¥æ”¶å¤„ç†å‡½æ•°
+    case MODE_RX: // ½ÓÊÕÄ£Ê½
+      OnSlave();  // µ÷ÓÃ½ÓÊÕ´¦Àíº¯Êı
       break;
 
-    default: // ç©ºé—²æ¨¡å¼ï¼Œä¸åšä»»ä½•å¤„ï¿½?
+    default: // ¿ÕÏĞÄ£Ê½£¬²»×öÈÎºÎ´¦??
       break;
     }
 
@@ -3098,7 +3155,7 @@ int main(void) {
     serviceRadio();
     serviceRecovery();
 
-    HAL_Delay(1); // çŸ­å»¶ï¿½?
+    HAL_Delay(1); // ¶ÌÑÓ??
   }
   /* USER CODE END 3 */
 }
@@ -3159,33 +3216,33 @@ static void MX_USART1_UART_Init(void) {
     Error_Handler();
   }
   /* USER CODE BEGIN USART1_Init 2 */
-  /* è°ƒè¯•ä¸²å£(USART1)æ¥æ”¶ï¼šä» USB ä¸²å£å‘æ¥çš„å­—èŠ‚åœ¨ä¸­æ–­é‡Œå…¥é˜Ÿï¼Œä¸»å¾ªç¯æ‰“å° */
+  /* µ÷ÊÔ´®¿Ú(USART1)½ÓÊÕ£º´Ó USB ´®¿Ú·¢À´µÄ×Ö½ÚÔÚÖĞ¶ÏÀïÈë¶Ó£¬Ö÷Ñ­»·´òÓ¡ */
   debug_uart_receive_start(&huart1);
   /* USER CODE END USART1_Init 2 */
 }
 
 /**
- * @brief  GPIO åˆå§‹åŒ–å‡½ï¿½?
- * @note   é…ç½®è¯´æ˜ï¿½?
- *         1. LED æŒ‡ç¤ºç¯ï¼ˆæœ¬æ¿ä»…æœ‰ 1 ä¸ªï¼‰ï¿½?
- *                            æ”¶åˆ° LoRa æ•°æ®æ—¶ç‚¹äº®ï¼Œ500ms åç”±ä¸»å¾ªç¯ç†„ç­ï¼›
- *                            LoRa åˆå§‹åŒ–å¤±è´¥æ—¶å¿«é€Ÿé—ªçƒæŠ¥ï¿½?
- *         2. æŒ‰é”®è¾“å…¥ï¿½?
- *            - æœ¬æ¿æ— æŒ‰é”®ï¼ˆåªæœ‰å¤ä½é”®ï¼‰
- *            - ï¿½?K1(PB4)/K2(PB5) çš„å¼•è„šå®šä¹‰ã€GPIO é…ç½®ã€NVIC ä½¿èƒ½ï¿½?
- *              EXTI4/EXTI9_5 ä¸­æ–­æœåŠ¡å‡½æ•°å‡å·²åˆ é™¤
- *         3. LoRa SPI å¼•è„šï¼ˆè½¯ä»¶æ¨¡ï¿½?SPIï¼‰ï¼š
- *            - SCK (PA5) - è¾“å‡ºï¼Œæ¨æŒ½ï¼Œé«˜ï¿½?
- *            - MOSI (PA7) - è¾“å‡ºï¼Œæ¨æŒ½ï¼Œé«˜ï¿½?
- *            - MISO (PA6) - è¾“å…¥ï¼Œæ— ä¸Šä¸‹ï¿½?
- *         4. LoRa æ§åˆ¶å¼•è„šï¿½?
- *            - CSN (PB0) - è¾“å‡ºï¼Œæ¨æŒ½ï¼Œé«˜é€Ÿï¼Œé»˜è®¤é«˜ç”µå¹³ï¼ˆæœªé€‰ä¸­ï¿½?
- *            - RST (PA1) - è¾“å‡ºï¼Œæ¨æŒ½ï¼Œé«˜é€Ÿï¼Œé»˜è®¤é«˜ç”µå¹³ï¼ˆä¸å¤ä½ï¼‰
- *         5. LoRa ä¸­æ–­å¼•è„šï¿½?
- *            - IRQ (PA2) - å¤–éƒ¨ä¸­æ–­ï¼Œä¸Šå‡æ²¿è§¦å‘ï¼Œä¸‹ï¿½?
- *         6. DTU å¤ä½å¼•è„šï¿½?
- *            - DTU_RST (PA3) - è¾“å‡ºï¼Œæ¨æŒ½ï¼Œé»˜è®¤é«˜ç”µå¹³ï¼ˆä¸å¤ä½ï¼‰ï¿½?
- *              æ‹‰ä½ 100ms è„‰å†²å¤ä½ DTU æ¨¡å—ï¼ˆdebug|2 æŒ‡ä»¤/æ³¨ç½‘å¤±è´¥æ¢å¤ï¿½?
+ * @brief  GPIO ³õÊ¼»¯º¯??
+ * @note   ÅäÖÃËµÃ÷??
+ *         1. LED Ö¸Ê¾µÆ£¨±¾°å½öÓĞ 1 ¸ö£©??
+ *                            ÊÕµ½ LoRa Êı¾İÊ±µãÁÁ£¬500ms ºóÓÉÖ÷Ñ­»·Ï¨Ãğ£»
+ *                            LoRa ³õÊ¼»¯Ê§°ÜÊ±¿ìËÙÉÁË¸±¨??
+ *         2. °´¼üÊäÈë??
+ *            - ±¾°åÎŞ°´¼ü£¨Ö»ÓĞ¸´Î»¼ü£©
+ *            - ??K1(PB4)/K2(PB5) µÄÒı½Å¶¨Òå¡¢GPIO ÅäÖÃ¡¢NVIC Ê¹ÄÜ??
+ *              EXTI4/EXTI9_5 ÖĞ¶Ï·şÎñº¯Êı¾ùÒÑÉ¾³ı
+ *         3. LoRa SPI Òı½Å£¨Èí¼şÄ£??SPI£©£º
+ *            - SCK (PA5) - Êä³ö£¬ÍÆÍì£¬¸ß??
+ *            - MOSI (PA7) - Êä³ö£¬ÍÆÍì£¬¸ß??
+ *            - MISO (PA6) - ÊäÈë£¬ÎŞÉÏÏÂ??
+ *         4. LoRa ¿ØÖÆÒı½Å??
+ *            - CSN (PB0) - Êä³ö£¬ÍÆÍì£¬¸ßËÙ£¬Ä¬ÈÏ¸ßµçÆ½£¨Î´Ñ¡ÖĞ??
+ *            - RST (PA1) - Êä³ö£¬ÍÆÍì£¬¸ßËÙ£¬Ä¬ÈÏ¸ßµçÆ½£¨²»¸´Î»£©
+ *         5. LoRa ÖĞ¶ÏÒı½Å??
+ *            - IRQ (PA2) - Íâ²¿ÖĞ¶Ï£¬ÉÏÉıÑØ´¥·¢£¬ÏÂ??
+ *         6. DTU ¸´Î»Òı½Å??
+ *            - DTU_RST (PA3) - Êä³ö£¬ÍÆÍì£¬Ä¬ÈÏ¸ßµçÆ½£¨²»¸´Î»£©??
+ *              À­µÍ 100ms Âö³å¸´Î» DTU Ä£¿é£¨debug|2 Ö¸Áî/×¢ÍøÊ§°Ü»Ö¸´??
  * @param  None
  * @retval None
  */
@@ -3195,77 +3252,77 @@ static void MX_GPIO_Init(void) {
 
   /* USER CODE END MX_GPIO_Init_1 */
 
-  /* ä½¿èƒ½ GPIO ç«¯å£æ—¶é’Ÿ */
-  __HAL_RCC_GPIOC_CLK_ENABLE(); // GPIOC æ—¶é’Ÿ
-  __HAL_RCC_GPIOD_CLK_ENABLE(); // GPIOD æ—¶é’Ÿ
-  __HAL_RCC_GPIOA_CLK_ENABLE(); // GPIOA æ—¶é’Ÿ
-  __HAL_RCC_GPIOB_CLK_ENABLE(); // GPIOB æ—¶é’Ÿ
+  /* Ê¹ÄÜ GPIO ¶Ë¿ÚÊ±ÖÓ */
+  __HAL_RCC_GPIOC_CLK_ENABLE(); // GPIOC Ê±ÖÓ
+  __HAL_RCC_GPIOD_CLK_ENABLE(); // GPIOD Ê±ÖÓ
+  __HAL_RCC_GPIOA_CLK_ENABLE(); // GPIOA Ê±ÖÓ
+  __HAL_RCC_GPIOB_CLK_ENABLE(); // GPIOB Ê±ÖÓ
 
-  /* é…ç½® GPIO è¾“å‡ºå¼•è„šåˆå§‹ç”µå¹³ */
-  HAL_GPIO_WritePin(GPIOB, DTU_PWR_Pin, DTU_PWR_ON_LEVEL); /* DTU ç”µæº MOSï¼šé»˜è®¤é€šç”µ */
+  /* ÅäÖÃ GPIO Êä³öÒı½Å³õÊ¼µçÆ½ */
+  HAL_GPIO_WritePin(GPIOB, DTU_PWR_Pin, DTU_PWR_ON_LEVEL); /* DTU µçÔ´ MOS£ºÄ¬ÈÏÍ¨µç */
 
   GPIO_InitStruct.Pin = DTU_PWR_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;  // æ¨æŒ½è¾“å‡ºæ¨¡å¼
-  GPIO_InitStruct.Pull = GPIO_NOPULL;          // æ— ä¸Šä¸‹æ‹‰
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW; // ä½ï¿½?
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;  // ÍÆÍìÊä³öÄ£Ê½
+  GPIO_InitStruct.Pull = GPIO_NOPULL;          // ÎŞÉÏÏÂÀ­
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW; // µÍ??
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
-  /* æŒ‰é”® K1(PB4)/K2(PB5) æœ¬æ¿å·²æ— æ­¤å¼•è„šï¼Œå¼•è„šé…ç½®ï¿½?EXTI ä½¿èƒ½æ•´ä½“åˆ é™¤ */
+  /* °´¼ü K1(PB4)/K2(PB5) ±¾°åÒÑÎŞ´ËÒı½Å£¬Òı½ÅÅäÖÃ??EXTI Ê¹ÄÜÕûÌåÉ¾³ı */
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
-  /* é…ç½® LoRa SPI å¼•è„š (PA5/PA6/PA7) - ç¡¬ä»¶ SPI1 å¤ç”¨æ¨æŒ½è¾“å‡º */
+  /* ÅäÖÃ LoRa SPI Òı½Å (PA5/PA6/PA7) - Ó²¼ş SPI1 ¸´ÓÃÍÆÍìÊä³ö */
   GPIO_InitStruct.Pin = LORA_SCK_Pin | LORA_MOSI_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;       // å¤ç”¨æ¨æŒ½è¾“å‡ºï¼ˆç¡¬ï¿½?SPIï¿½?
-  GPIO_InitStruct.Pull = GPIO_NOPULL;           // æ— ä¸Šä¸‹æ‹‰
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH; // é«˜ï¿½?
+  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;       // ¸´ÓÃÍÆÍìÊä³ö£¨Ó²??SPI??
+  GPIO_InitStruct.Pull = GPIO_NOPULL;           // ÎŞÉÏÏÂÀ­
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH; // ¸ß??
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
   GPIO_InitStruct.Pin = LORA_MISO_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-  /* é…ç½® LoRa CSN ç‰‡é€‰å¼•ï¿½?(PB0) - é»˜è®¤é«˜ç”µå¹³ï¼ˆæœªé€‰ä¸­ï¿½?*/
+  /* ÅäÖÃ LoRa CSN Æ¬Ñ¡Òı??(PB0) - Ä¬ÈÏ¸ßµçÆ½£¨Î´Ñ¡ÖĞ??*/
   GPIO_InitStruct.Pin = LORA_CSN_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;   // æ¨æŒ½è¾“å‡ºæ¨¡å¼
-  GPIO_InitStruct.Pull = GPIO_NOPULL;           // æ— ä¸Šä¸‹æ‹‰
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH; // é«˜ï¿½?
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;   // ÍÆÍìÊä³öÄ£Ê½
+  GPIO_InitStruct.Pull = GPIO_NOPULL;           // ÎŞÉÏÏÂÀ­
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH; // ¸ß??
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
-  HAL_GPIO_WritePin(LORA_CSN_GPIO_Port, LORA_CSN_Pin, GPIO_PIN_SET); // CSN æ‹‰é«˜
+  HAL_GPIO_WritePin(LORA_CSN_GPIO_Port, LORA_CSN_Pin, GPIO_PIN_SET); // CSN À­¸ß
 
-  /* é…ç½® LoRa RST å¤ä½å¼•è„š (PA1) - é»˜è®¤é«˜ç”µå¹³ï¼ˆä¸å¤ä½ï¼‰ */
+  /* ÅäÖÃ LoRa RST ¸´Î»Òı½Å (PA1) - Ä¬ÈÏ¸ßµçÆ½£¨²»¸´Î»£© */
   GPIO_InitStruct.Pin = LORA_RST_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;   // æ¨æŒ½è¾“å‡ºæ¨¡å¼
-  GPIO_InitStruct.Pull = GPIO_NOPULL;           // æ— ä¸Šä¸‹æ‹‰
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH; // é«˜ï¿½?
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;   // ÍÆÍìÊä³öÄ£Ê½
+  GPIO_InitStruct.Pull = GPIO_NOPULL;           // ÎŞÉÏÏÂÀ­
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH; // ¸ß??
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
-  HAL_GPIO_WritePin(LORA_RST_GPIO_Port, LORA_RST_Pin, GPIO_PIN_SET); // RST æ‹‰é«˜
+  HAL_GPIO_WritePin(LORA_RST_GPIO_Port, LORA_RST_Pin, GPIO_PIN_SET); // RST À­¸ß
 
-  /* é…ç½® DTU RST å¤ä½å¼•è„š (PA3) - é«˜ç”µå¹³æœ‰æ•ˆå¤ä½ï¼
-   * å®æµ‹ç¡®è®¤ï¼šå¹³æ—¶å¿…é¡»æ‹‰ä½ï¼ˆä¸å¤ä½ï¼‰ï¼Œæ‹‰ï¿½?= å¤ä½è„‰å†²ï¿½?
-   * ï¼ˆä¹‹å‰é»˜è®¤é«˜ç”µå¹³æ›¾æŠŠ DTU æ‘æ­»åœ¨å¤ä½çŠ¶æ€å¯¼è‡´æ— æ³•è”ç½‘ï¼‰ */
+  /* ÅäÖÃ DTU RST ¸´Î»Òı½Å (PA3) - ¸ßµçÆ½ÓĞĞ§¸´Î»£¡
+   * Êµ²âÈ·ÈÏ£ºÆ½Ê±±ØĞëÀ­µÍ£¨²»¸´Î»£©£¬À­??= ¸´Î»Âö³å??
+   * £¨Ö®Ç°Ä¬ÈÏ¸ßµçÆ½Ôø°Ñ DTU ŞôËÀÔÚ¸´Î»×´Ì¬µ¼ÖÂÎŞ·¨ÁªÍø£© */
   GPIO_InitStruct.Pin = DTU_RST_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(DTU_RST_GPIO_Port, &GPIO_InitStruct);
-  HAL_GPIO_WritePin(DTU_RST_GPIO_Port, DTU_RST_Pin, GPIO_PIN_RESET); // å¹³æ—¶ä½ï¼ˆä¸å¤ä½ï¼‰
+  HAL_GPIO_WritePin(DTU_RST_GPIO_Port, DTU_RST_Pin, GPIO_PIN_RESET); // Æ½Ê±µÍ£¨²»¸´Î»£©
 
-  /* é…ç½® LoRa IRQ ä¸­æ–­å¼•è„š (PA2) - ä¸Šå‡æ²¿è§¦å‘ï¼Œä¸‹æ‹‰ */
+  /* ÅäÖÃ LoRa IRQ ÖĞ¶ÏÒı½Å (PA2) - ÉÏÉıÑØ´¥·¢£¬ÏÂÀ­ */
   GPIO_InitStruct.Pin = GPIO_PIN_2;
-  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING; // å¤–éƒ¨ä¸­æ–­ï¼Œä¸Šå‡æ²¿è§¦å‘
-  GPIO_InitStruct.Pull = GPIO_PULLDOWN;       // ä¸‹æ‹‰ï¼ˆé»˜è®¤ä½ç”µå¹³ï¿½?
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING; // Íâ²¿ÖĞ¶Ï£¬ÉÏÉıÑØ´¥·¢
+  GPIO_InitStruct.Pull = GPIO_PULLDOWN;       // ÏÂÀ­£¨Ä¬ÈÏµÍµçÆ½??
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /**
- * @brief  SPI1 åˆå§‹åŒ–å‡½æ•°ï¼ˆLoRa PAN3029 ç¡¬ä»¶ SPIï¿½?
- * @note   é…ç½® SPI1 å¤–è®¾ï¿½?
- *         - ä¸»æœºæ¨¡å¼ï¼Œå…¨åŒå·¥ï¿½?-bit æ•°æ®
- *         - CPOL=0, CPHA=0ï¼ˆç©ºé—²æ—¶ SCK ä½ç”µå¹³ï¼Œç¬¬ä¸€è¾¹æ²¿é‡‡æ ·ï¿½?
- *         - MSB ä¼˜å…ˆï¼Œè½¯ï¿½?NSSï¼Œæ³¢ç‰¹ç‡åˆ†é¢‘ 16ï¿½?2MHz/16 = 4.5MHzï¿½?
+ * @brief  SPI1 ³õÊ¼»¯º¯Êı£¨LoRa PAN3029 Ó²¼ş SPI??
+ * @note   ÅäÖÃ SPI1 ÍâÉè??
+ *         - Ö÷»úÄ£Ê½£¬È«Ë«¹¤??-bit Êı¾İ
+ *         - CPOL=0, CPHA=0£¨¿ÕÏĞÊ± SCK µÍµçÆ½£¬µÚÒ»±ßÑØ²ÉÑù??
+ *         - MSB ÓÅÏÈ£¬Èí??NSS£¬²¨ÌØÂÊ·ÖÆµ 16??2MHz/16 = 4.5MHz??
  * @param  None
  * @retval None
  */
@@ -3286,22 +3343,22 @@ static void MX_SPI1_Init(void) {
 }
 
 /**
- * @brief  NVIC ä¸­æ–­æ§åˆ¶å™¨åˆå§‹åŒ–å‡½æ•°ï¼ˆLoRa IRQï¿½?
- * @note   é…ç½® LoRa æ¨¡å—ï¿½?IRQ å¼•è„š (PA2) å¯¹åº”çš„å¤–éƒ¨ä¸­ï¿½?EXTI2
- *         - ä¸­æ–­ä¼˜å…ˆï¿½? æŠ¢å ä¼˜å…ˆï¿½?0ï¼Œå­ä¼˜å…ˆï¿½?0ï¼ˆæœ€é«˜ä¼˜å…ˆçº§ï¿½?
- *         - è§¦å‘æ–¹å¼: ä¸Šå‡æ²¿è§¦å‘ï¼ˆï¿½?GPIO åˆå§‹åŒ–ä¸­é…ç½®ï¿½?
+ * @brief  NVIC ÖĞ¶Ï¿ØÖÆÆ÷³õÊ¼»¯º¯Êı£¨LoRa IRQ??
+ * @note   ÅäÖÃ LoRa Ä£¿é??IRQ Òı½Å (PA2) ¶ÔÓ¦µÄÍâ²¿ÖĞ??EXTI2
+ *         - ÖĞ¶ÏÓÅÏÈ?? ÇÀÕ¼ÓÅÏÈ??0£¬×ÓÓÅÏÈ??0£¨×î¸ßÓÅÏÈ¼¶??
+ *         - ´¥·¢·½Ê½: ÉÏÉıÑØ´¥·¢£¨??GPIO ³õÊ¼»¯ÖĞÅäÖÃ??
  * @retval None
  */
 static void MX_NVIC_Init(void) {
-  /* EXTI2 ä¸­æ–­ç”¨äº LoRa IRQ (PA2) */
-  HAL_NVIC_SetPriority(EXTI2_IRQn, 0, 0); // è®¾ç½®æœ€é«˜ä¼˜å…ˆçº§
-  HAL_NVIC_EnableIRQ(EXTI2_IRQn);         // ä½¿èƒ½ EXTI2 ä¸­æ–­
+  /* EXTI2 ÖĞ¶ÏÓÃÓÚ LoRa IRQ (PA2) */
+  HAL_NVIC_SetPriority(EXTI2_IRQn, 0, 0); // ÉèÖÃ×î¸ßÓÅÏÈ¼¶
+  HAL_NVIC_EnableIRQ(EXTI2_IRQn);         // Ê¹ÄÜ EXTI2 ÖĞ¶Ï
 
-  /* USART3 ä¸­æ–­ç”¨äº DTU æ•°æ®æ¥æ”¶ */
+  /* USART3 ÖĞ¶ÏÓÃÓÚ DTU Êı¾İ½ÓÊÕ */
   HAL_NVIC_SetPriority(USART3_IRQn, 1, 0);
   HAL_NVIC_EnableIRQ(USART3_IRQn);
 
-  /* USART1 ä¸­æ–­ç”¨äºè°ƒè¯•ä¸²å£æ¥æ”¶å›æ˜¾ï¼ˆä¼˜å…ˆçº§ä½äº DTUï¼‰ */
+  /* USART1 ÖĞ¶ÏÓÃÓÚµ÷ÊÔ´®¿Ú½ÓÊÕ»ØÏÔ£¨ÓÅÏÈ¼¶µÍÓÚ DTU£© */
   HAL_NVIC_SetPriority(USART1_IRQn, 2, 0);
   HAL_NVIC_EnableIRQ(USART1_IRQn);
 }
@@ -3309,32 +3366,32 @@ static void MX_NVIC_Init(void) {
 /* USER CODE BEGIN 4 */
 
 /**
- * @brief  GPIO å¤–éƒ¨ä¸­æ–­å›è°ƒå‡½æ•°
- * @note   ï¿½?EXTI ä¸­æ–­è§¦å‘æ—¶ï¼ŒHAL åº“ä¼šè°ƒç”¨æ­¤å‡½ï¿½?
- *         æ ¹æ®ä¸­æ–­å¼•è„šåˆ¤æ–­ä¸­æ–­æºï¼Œæ‰§è¡Œç›¸åº”å¤„ç†
- * @param  GPIO_Pin: è§¦å‘ä¸­æ–­çš„å¼•è„šå·
+ * @brief  GPIO Íâ²¿ÖĞ¶Ï»Øµ÷º¯Êı
+ * @note   ??EXTI ÖĞ¶Ï´¥·¢Ê±£¬HAL ¿â»áµ÷ÓÃ´Ëº¯??
+ *         ¸ù¾İÖĞ¶ÏÒı½ÅÅĞ¶ÏÖĞ¶ÏÔ´£¬Ö´ĞĞÏàÓ¦´¦Àí
+ * @param  GPIO_Pin: ´¥·¢ÖĞ¶ÏµÄÒı½ÅºÅ
  * @retval None
  */
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
-  /* LoRa IRQ ä¸­æ–­: PA2 -> è°ƒç”¨å°„é¢‘ä¸­æ–­å¤„ç†å‡½æ•° */
+  /* LoRa IRQ ÖĞ¶Ï: PA2 -> µ÷ÓÃÉäÆµÖĞ¶Ï´¦Àíº¯Êı */
   if (GPIO_Pin == GPIO_PIN_2) {
-    radioIrqPending = 1; // å¤„ç† LoRa æ¨¡å—çš„ä¸­æ–­äº‹ï¿½?
+    radioIrqPending = 1; // ´¦Àí LoRa Ä£¿éµÄÖĞ¶ÏÊÂ??
   }
 
-  /* æœ¬æ¿æ— æŒ‰é”®ï¼ŒK1(PB4)/K2(PB5) å·²ä»å·¥ç¨‹å½»åº•åˆ é™¤
-   * ï¼ˆå¼•è„šå®šä¹‰ã€GPIO é…ç½®ã€NVIC ä½¿èƒ½ã€EXTI4/EXTI9_5 ä¸­æ–­æœåŠ¡å‡½æ•°å…¨éƒ¨ç§»é™¤ï¿½?
-   * è‹¥ä»¥åæ–°æ¿è¦åŠ æŒ‰é”®ï¼Œéœ€ä¸‰å¤„ä¸€èµ·è¡¥å›ï¼š
-   *   1) main.h ï¿½?K1_Pin/K2_Pin å®šä¹‰
-   *   2) MX_GPIO_Init ï¿½?IT_FALLING + PULLUP é…ç½®ï¿½?NVIC ä½¿èƒ½
-   *   3) stm32f1xx_it.c ï¿½?EXTI4_IRQHandler / EXTI9_5_IRQHandler
-   * ä¸”å°„é¢‘æ“ä½œå¿…é¡»æ”¾åœ¨ä¸»å¾ªç¯ï¼Œç»ä¸èƒ½åœ¨ä¸­æ–­é‡Œè°ƒç”¨ï¼ˆæŒ‰ï¿½?EXTI ä¼˜å…ˆï¿½?0ï¿½?
-   * SysTick ä¼˜å…ˆï¿½?15ï¼Œä¸­æ–­é‡Œï¿½?HAL_Delay ä¼šæ•´æœºå¡æ­»ï¼‰ */
+  /* ±¾°åÎŞ°´¼ü£¬K1(PB4)/K2(PB5) ÒÑ´Ó¹¤³Ì³¹µ×É¾³ı
+   * £¨Òı½Å¶¨Òå¡¢GPIO ÅäÖÃ¡¢NVIC Ê¹ÄÜ¡¢EXTI4/EXTI9_5 ÖĞ¶Ï·şÎñº¯ÊıÈ«²¿ÒÆ³ı??
+   * ÈôÒÔºóĞÂ°åÒª¼Ó°´¼ü£¬ĞèÈı´¦Ò»Æğ²¹»Ø£º
+   *   1) main.h ??K1_Pin/K2_Pin ¶¨Òå
+   *   2) MX_GPIO_Init ??IT_FALLING + PULLUP ÅäÖÃ??NVIC Ê¹ÄÜ
+   *   3) stm32f1xx_it.c ??EXTI4_IRQHandler / EXTI9_5_IRQHandler
+   * ÇÒÉäÆµ²Ù×÷±ØĞë·ÅÔÚÖ÷Ñ­»·£¬¾ø²»ÄÜÔÚÖĞ¶ÏÀïµ÷ÓÃ£¨°´??EXTI ÓÅÏÈ??0??
+   * SysTick ÓÅÏÈ??15£¬ÖĞ¶ÏÀï??HAL_Delay »áÕû»ú¿¨ËÀ£© */
 }
 
 /* USER CODE END 4 */
 
 /**
- * @brief USART3 Initialization Function (DTU é€šä¿¡)
+ * @brief USART3 Initialization Function (DTU Í¨ĞÅ)
  * @param None
  * @retval None
  */
@@ -3351,23 +3408,23 @@ static void MX_USART3_UART_Init(void) {
     Error_Handler();
   }
 
-  /* å¯åŠ¨ä¸­æ–­æ¥æ”¶ï¼Œæ¯ä¸ªå­—èŠ‚è§¦å‘ä¸€æ¬¡å›ï¿½?*/
+  /* Æô¶¯ÖĞ¶Ï½ÓÊÕ£¬Ã¿¸ö×Ö½Ú´¥·¢Ò»´Î»Ø??*/
   centen_dtu_receive_start(&huart3);
 }
 
 /**
- * @brief  USART3 æ¥æ”¶å®Œæˆå›è°ƒï¼ˆHAL åº“å¼±å‡½æ•°é‡å†™ï¿½?
- * @note   æ¯æ”¶ï¿½?1 å­—èŠ‚è§¦å‘ä¸€æ¬¡ï¼Œè®°å½•æ—¶é—´æˆ³å¹¶ç»­æ¥ç¼“å†²ï¿½?
+ * @brief  USART3 ½ÓÊÕÍê³É»Øµ÷£¨HAL ¿âÈõº¯ÊıÖØĞ´??
+ * @note   Ã¿ÊÕ??1 ×Ö½Ú´¥·¢Ò»´Î£¬¼ÇÂ¼Ê±¼ä´Á²¢Ğø½Ó»º³å??
  */
 /**
- * @brief  é”™è¯¯å¤„ç†å‡½æ•°
- * @note   å½“ç³»ç»Ÿå‘ç”Ÿä¸¥é‡é”™è¯¯æ—¶è°ƒç”¨æ­¤å‡½ï¿½?
- *         å…³é—­æ‰€æœ‰ä¸­æ–­ï¼Œè¿›å…¥æ­»å¾ªï¿½?
+ * @brief  ´íÎó´¦Àíº¯Êı
+ * @note   µ±ÏµÍ³·¢ÉúÑÏÖØ´íÎóÊ±µ÷ÓÃ´Ëº¯??
+ *         ¹Ø±ÕËùÓĞÖĞ¶Ï£¬½øÈëËÀÑ­??
  * @retval None
  */
 /**
-  * @brief  ADC1 åˆå§‹åŒ–ï¼ˆç”µæ± ç”µé‡æ£€æµ‹ PA0/ADC1_CH0ï¼Œå¯„å­˜å™¨æ–¹å¼ï¼Œç…§æ¬ SEND é¡¹ç›®ï¼‰
-  * @note   ç¡¬ä»¶ï¼šç”µæ±  -> 100K -> PA0 -> 100K -> GNDï¼Œ1:1 åˆ†å‹
+  * @brief  ADC1 ³õÊ¼»¯£¨µç³ØµçÁ¿¼ì²â PA0/ADC1_CH0£¬¼Ä´æÆ÷·½Ê½£¬ÕÕ°á SEND ÏîÄ¿£©
+  * @note   Ó²¼ş£ºµç³Ø -> 100K -> PA0 -> 100K -> GND£¬1:1 ·ÖÑ¹
   */
 static void MX_ADC1_Init(void) {
   uint32_t timeout;
@@ -3381,10 +3438,10 @@ static void MX_ADC1_Init(void) {
   RCC->APB2RSTR &= ~(1u << 9);
   ADC1->CR1 = 0;
   ADC1->CR2 = 0;
-  ADC1->SQR1 = 0;                         /* 1 ä¸ªè½¬æ¢ */
+  ADC1->SQR1 = 0;                         /* 1 ¸ö×ª»» */
   ADC1->SQR2 = 0;
   ADC1->SQR3 = 0;                         /* CH0 (PA0) */
-  ADC1->SMPR2 = (7u << 0);                /* CH0 é‡‡æ · 239.5 å‘¨æœŸ */
+  ADC1->SMPR2 = (7u << 0);                /* CH0 ²ÉÑù 239.5 ÖÜÆÚ */
   ADC1->CR2 = ADC_CR2_ADON;
   HAL_Delay(10);
   ADC1->CR2 |= ADC_CR2_RSTCAL;
@@ -3393,23 +3450,23 @@ static void MX_ADC1_Init(void) {
   ADC1->CR2 |= ADC_CR2_CAL;
   timeout = 1000000;
   while ((ADC1->CR2 & ADC_CR2_CAL) && --timeout);
-  (void)ADC1_Read();                      /* ç©ºè¯»ä¸€æ¬¡ï¼Œç»“æœä¸¢å¼ƒ */
+  (void)ADC1_Read();                      /* ¿Õ¶ÁÒ»´Î£¬½á¹û¶ªÆú */
   ADC1->CR2 &= ~ADC_CR2_ADON;
 }
 
 /**
-  * @brief  ADC1 å•æ¬¡è¯»å–ï¼Œè¿”å› 12 ä½ ADC å€¼ï¼ˆ0~4095ï¼‰
+  * @brief  ADC1 µ¥´Î¶ÁÈ¡£¬·µ»Ø 12 Î» ADC Öµ£¨0~4095£©
   */
 static uint16_t ADC1_Read(void) {
   uint32_t timeout = 1000000;
-  ADC1->CR2 |= ADC_CR2_ADON;              /* ADON å†æ¬¡ç½®ä½è§¦å‘è½¬æ¢ */
+  ADC1->CR2 |= ADC_CR2_ADON;              /* ADON ÔÙ´ÎÖÃÎ»´¥·¢×ª»» */
   while (!(ADC1->SR & ADC_SR_EOC) && --timeout);
   return (uint16_t)(ADC1->DR & 0xFFF);
 }
 
 /**
-  * @brief  è·å–ç”µæ± ç”µé‡ç™¾åˆ†æ¯”ï¼ˆ0~99ï¼‰
-  * @note   V_bat = ADC/4096*3.3V*2ï¼ˆ1:1 åˆ†å‹ï¼‰ï¼›é”‚ç”µæ˜ å°„ 4.2V=99%, 3.3V=0ï¼Œåˆ†æ®µçº¿æ€§
+  * @brief  »ñÈ¡µç³ØµçÁ¿°Ù·Ö±È£¨0~99£©
+  * @note   V_bat = ADC/4096*3.3V*2£¨1:1 ·ÖÑ¹£©£»ï®µçÓ³Éä 4.2V=99%, 3.3V=0£¬·Ö¶ÎÏßĞÔ
   */
 static uint8_t GetBatteryPercent(void) {
   uint32_t adc_sum = 0;
@@ -3418,7 +3475,7 @@ static uint8_t GetBatteryPercent(void) {
   uint32_t bat_mv;
   ADC1->CR2 |= ADC_CR2_ADON;
   HAL_Delay(1u);
-  for (i = 0; i < 8; i++) {               /* 8 æ¬¡å–å¹³å‡æŠ‘åˆ¶å™ªå£° */
+  for (i = 0; i < 8; i++) {               /* 8 ´ÎÈ¡Æ½¾ùÒÖÖÆÔëÉù */
     adc_sum += ADC1_Read();
   }
   ADC1->CR2 &= ~ADC_CR2_ADON;
@@ -3431,7 +3488,7 @@ static uint8_t GetBatteryPercent(void) {
   else if (bat_mv >= 3300) percent = (uint8_t)((bat_mv - 3300) * 20 / 200);
   else                     percent = 0;
   if (percent > 99) percent = 99;
-  printf("[BAT] ADC=%d ç”µå‹=%lu.%01luV => %d%%\r\n",
+  printf("[BAT] ADC=%d µçÑ¹=%lu.%01luV => %d%%\r\n",
          adc_val, (unsigned long)(bat_mv / 1000),
          (unsigned long)((bat_mv / 100) % 10), percent);
   return percent;
@@ -3440,25 +3497,25 @@ static uint8_t GetBatteryPercent(void) {
 
 void Error_Handler(void) {
   /* USER CODE BEGIN Error_Handler_Debug */
-  __disable_irq(); // å…³é—­æ‰€æœ‰ä¸­ï¿½?
+  __disable_irq(); // ¹Ø±ÕËùÓĞÖĞ??
   while (1) {
-    // æ­»å¾ªç¯ï¼Œç­‰å¾…ç¡¬ä»¶å¤ä½
+    // ËÀÑ­»·£¬µÈ´ıÓ²¼ş¸´Î»
   }
   /* USER CODE END Error_Handler_Debug */
 }
 
 #ifdef USE_FULL_ASSERT
 /**
- * @brief  æ–­è¨€å¤±è´¥å›è°ƒå‡½æ•°
- * @note   ï¿½?assert_param æ£€æŸ¥å¤±è´¥æ—¶è°ƒç”¨æ­¤å‡½ï¿½?
- *         å¯ä»¥åœ¨æ­¤å¤„æ·»åŠ è°ƒè¯•ä¿¡æ¯ï¼Œè¾“å‡ºæ–‡ä»¶åå’Œè¡Œå·
- * @param  file: æŒ‡å‘æºæ–‡ä»¶åçš„æŒ‡ï¿½?
- * @param  line: æ–­è¨€å¤±è´¥çš„æºä»£ç è¡Œå·
+ * @brief  ¶ÏÑÔÊ§°Ü»Øµ÷º¯Êı
+ * @note   ??assert_param ¼ì²éÊ§°ÜÊ±µ÷ÓÃ´Ëº¯??
+ *         ¿ÉÒÔÔÚ´Ë´¦Ìí¼Óµ÷ÊÔĞÅÏ¢£¬Êä³öÎÄ¼şÃûºÍĞĞºÅ
+ * @param  file: Ö¸ÏòÔ´ÎÄ¼şÃûµÄÖ¸??
+ * @param  line: ¶ÏÑÔÊ§°ÜµÄÔ´´úÂëĞĞºÅ
  * @retval None
  */
 void assert_failed(uint8_t *file, uint32_t line) {
   /* USER CODE BEGIN 6 */
-  /* å¯ä»¥åœ¨æ­¤å¤„æ·»åŠ è°ƒè¯•è¾“å‡ºï¼Œä¾‹å¦‚ï¿½?
+  /* ¿ÉÒÔÔÚ´Ë´¦Ìí¼Óµ÷ÊÔÊä³ö£¬ÀıÈç??
    * printf("Wrong parameters value: file %s on line %d\r\n", file, line);
    */
   /* USER CODE END 6 */

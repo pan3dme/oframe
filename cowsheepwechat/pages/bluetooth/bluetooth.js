@@ -710,9 +710,9 @@ Page({
   onQuickTxPower() {
     this.setData({ cmdText: JSON.stringify({ cmd: 'pwr', value: 20, time: 0 }), cmdQuickSelected: 16 })
   },
-  // 快捷填充：获取数据 getallinfo（点名收集其它中继 name 信息，固件开 10s 接收窗口）
+  // 快捷填充：明文广播 find（本机中继发 find 并开 7s 窗口收集 name|，回传 rlist）
   onQuickGetAllInfo() {
-    this.setData({ cmdText: JSON.stringify({ cmd: 'scan', value: 0, time: 0 }), cmdQuickSelected: 32 })
+    this.setData({ cmdText: JSON.stringify({ cmd: 'raw', value: 'find', time: 0 }), cmdQuickSelected: 32 })
   },
   // 快捷填充：重启中继
   onQuickRelayReboot() {
@@ -884,7 +884,7 @@ Page({
   onCloseRelaySheet() {
     this.setData({ relaySheetShow: false })
   },
-  // 选中某个中继名：下发 onebyone 指令让当前中继转发该中继的缓存数据
+  // 选中某个中继名：用明文广播发 "<name>|pull[|125]"，目标中继认出后回放缓存
   onSelectRelay(e) {
     const name = e.currentTarget.dataset.name
     if (!name) return
@@ -894,12 +894,12 @@ Page({
       return
     }
     const important = this.data.pullImportant
-    if (name.length + (important ? 9 : 5) > 33) {
+    const suffix = important ? '|pull|125' : '|pull'
+    if (name.length + suffix.length > 31) {
       wx.showToast({ title: '中继名过长，无法点名', icon: 'none' })
       return
     }
-    const request = { cmd: 'pull', value: name, deviceId, time: 0 }
-    if (important) request.filter = '125'
+    const request = { cmd: 'raw', value: name + suffix, deviceId, time: 0 }
     const sendText = JSON.stringify(request)
     bleManager.send(sendText, () => {
       wx.showToast({ title: (important ? '已请求重要数据 · ' : '已请求全部数据 · ') + name, icon: 'none' })

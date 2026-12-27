@@ -27,6 +27,7 @@ typedef struct {
 typedef struct {
     char cmd[32], deviceId[32], value[32];
     uint32_t timeMin;
+    uint8_t fwd;
 } CentenCommand;
 
 typedef struct {
