@@ -8,6 +8,7 @@ const ADMIN_PASSWORD = '1234'
 const dataCache = require('../../config/data-cache.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
 const wifiProvision = require('../../utils/wifi-provision.js')
+const bleManager = require('../../utils/ble-manager.js')
 
 // 中继DTU指令转发云函数地址（与 中继DTU指令页/地图中心一致）
 const RELAY_FC_URL = 'https://gpsmoveinfo.cn/fc/sendtodtucmd'
@@ -24,6 +25,7 @@ Page({
     wifiSsid: '',
     wifiPass: '',
     wifiAutoSync: false,
+    wifiAlert: true,
     wifiStatusText: '未配置',
     wifiHasConfig: false,
     wifiOverrideCount: 0
@@ -59,7 +61,7 @@ Page({
       }
     } catch (e) { /* 首次使用，保持默认值 */ }
 
-    this.setData({ hdMap: hdMap.enabled() })
+    this.setData({ hdMap: hdMap.enabled(), wifiAlert: bleManager.getWifiAlert() })
 
     // "农场坐标"行：仅用户 level<=1 显示
     let showFarmCoord = false
@@ -100,6 +102,18 @@ Page({
 
   onWifiAutoSyncChange(e) {
     this.setData({ wifiAutoSync: e.detail.value === true || e.detail.value === 'true' })
+  },
+
+  onWifiAlertChange(e) {
+    const value = e.detail.value === true || e.detail.value === 'true'
+    this.setData({ wifiAlert: value })
+    bleManager.sendWifiAlert(value, (sent) => {
+      wx.showToast({
+        title: value ? (sent ? '已开启断连提醒' : '已开启（连接蓝牙后同步）') : (sent ? '已关闭断连提醒' : '已关闭（连接蓝牙后同步）'),
+        icon: 'none',
+        duration: 1500
+      })
+    })
   },
 
   _commitWifiConfig(valid, enabled) {

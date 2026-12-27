@@ -146,9 +146,10 @@ Page({
       }
     }
     // ESP32 WiFi 配网回报：连接中弹 toast，成功/失败/断开弹反馈框
+    // 关闭「WiFi 断连提醒」时不弹窗（设备端也会停止推送自动状态变化）
     if (s.wifiStatusSeq > this._wifiSeqSeen) {
       this._wifiSeqSeen = s.wifiStatusSeq
-      const fb = wifiProvision.feedbackOf(s.wifiStatus)
+      const fb = bleManager.getWifiAlert() ? wifiProvision.feedbackOf(s.wifiStatus) : null
       if (fb) {
         if (fb.ok === null) {
           wx.showToast({ title: fb.title, icon: 'none', duration: 1500 })

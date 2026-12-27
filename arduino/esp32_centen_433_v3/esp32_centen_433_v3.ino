@@ -19,6 +19,7 @@
 #include <BLEUtils.h>
 #include <BLE2902.h>
 #include <WiFi.h>
+#include <Preferences.h>
 #include <ArduinoJson.h>
 #include <AliyunIoTSDK.h>
 
@@ -422,12 +423,76 @@ static char gAliyunDs[96] = "";
 static char gAliyunRegion[24] = "";
 
 /* Uplink JSON params queued from LoRa/command path; flushed to Aliyun once
- * MQTT is connected. This replaces the external DTU UART upload path. */
-#define ALIYUN_PENDING_MAX 8u
+ * MQTT is connected. This replaces the external DTU UART upload path.
+ * The queue is also mirrored to NVS so uplinks made while WiFi is offline or
+ * before a reboot are replayed after the link comes back. */
+#define ALIYUN_PENDING_MAX 32u
 #define ALIYUN_PARAM_MAX   512u
+#define ALIYUN_PERSIST_MAX 24u   /* cap NVS blob to stay well within one entry */
+#define ALIYUN_PERSIST_MS  2000UL
 static char gAliyunPending[ALIYUN_PENDING_MAX][ALIYUN_PARAM_MAX];
-static uint8_t gAliyunPendingHead = 0, gAliyunPendingTail = 0;
+static uint8_t gAliyunPendingHead = 0, gAliyunPendingTail = 0, gAliyunPendingCount = 0;
 static uint32_t gAliyunPublishTick = 0;
+static uint8_t gAliyunDirty = 0;
+static uint32_t gAliyunPersistTick = 0;
+
+/* Persist pending uplinks as newline-separated params JSON (no raw newlines
+ * in JSON). Throttled by service_aliyun() to coalesce bursts and limit NVS
+ * flash wear; a power loss can at most lose changes within ALIYUN_PERSIST_MS. */
+static void aliyun_persist(void) {
+    Preferences p;
+    if (!p.begin("centen", false)) return;
+    uint8_t n = gAliyunPendingCount;
+    uint8_t idx = gAliyunPendingTail;
+    if (!n) {
+        p.remove("alq");
+        p.end();
+        gAliyunDirty = 0;
+        gAliyunPersistTick = millis();
+        return;
+    }
+    if (n > ALIYUN_PERSIST_MAX) {
+        idx = (uint8_t)((idx + (uint8_t)(n - ALIYUN_PERSIST_MAX)) % ALIYUN_PENDING_MAX);
+        n = ALIYUN_PERSIST_MAX;
+    }
+    String blob;
+    for (uint8_t i = 0; i < n; ++i) {
+        blob += gAliyunPending[idx];
+        blob += '\n';
+        idx = (uint8_t)((idx + 1u) % ALIYUN_PENDING_MAX);
+    }
+    size_t wrote = p.putString("alq", blob);
+    p.end();
+    if (wrote) {
+        gAliyunDirty = 0;
+        gAliyunPersistTick = millis();
+    }
+}
+
+static void aliyun_restore(void) {
+    Preferences p;
+    if (!p.begin("centen", false)) return;
+    String blob = p.getString("alq", "");
+    p.end();
+    if (!blob.length()) return;
+    int start = 0, restored = 0;
+    while (start < (int)blob.length()) {
+        int nl = blob.indexOf('\n', start);
+        if (nl < 0) nl = blob.length();
+        String line = blob.substring(start, nl);
+        start = nl + 1;
+        if (!line.length() || (size_t)line.length() >= ALIYUN_PARAM_MAX) continue;
+        if (gAliyunPendingCount >= ALIYUN_PENDING_MAX) {
+            gAliyunPendingTail = (uint8_t)((gAliyunPendingTail + 1u) % ALIYUN_PENDING_MAX);
+            gAliyunPendingCount--;
+        }
+        memcpy(gAliyunPending[gAliyunPendingHead], line.c_str(), line.length() + 1u);
+        gAliyunPendingHead = (uint8_t)((gAliyunPendingHead + 1u) % ALIYUN_PENDING_MAX);
+        gAliyunPendingCount++;
+        restored++;
+    }
+    if (restored) centen_debug_printf("[ALIYUN] restored %d pending uplinks\r\n", restored);
+}
 
 static bool aliyun_publish_sink(const char *params) {
     size_t len = params ? strlen(params) : 0;
@@ -436,13 +501,14 @@ static bool aliyun_publish_sink(const char *params) {
         centen_debug_printf("[ALIYUN] drop long uplink len=%u\r\n", (unsigned)len);
         return true;
     }
-    uint8_t next = (uint8_t)((gAliyunPendingHead + 1u) % ALIYUN_PENDING_MAX);
-    if (next == gAliyunPendingTail) {
+    if (gAliyunPendingCount >= ALIYUN_PENDING_MAX) {
         gAliyunPendingTail = (uint8_t)((gAliyunPendingTail + 1u) % ALIYUN_PENDING_MAX);
+        gAliyunPendingCount--;
     }
-    memcpy(gAliyunPending[gAliyunPendingHead], params, len);
-    gAliyunPending[gAliyunPendingHead][len] = 0;
-    gAliyunPendingHead = next;
+    memcpy(gAliyunPending[gAliyunPendingHead], params, len + 1u);
+    gAliyunPendingHead = (uint8_t)((gAliyunPendingHead + 1u) % ALIYUN_PENDING_MAX);
+    gAliyunPendingCount++;
+    gAliyunDirty = 1;
     return true;
 }
 
@@ -454,6 +520,7 @@ static void aliyun_downlink_sink(const char *topic, const char *payload) {
 
 static void service_aliyun(void) {
     uint32_t now = millis();
+    if (gAliyunDirty && now - gAliyunPersistTick >= ALIYUN_PERSIST_MS) aliyun_persist();
     if (!centen_wifi_connected()) {
         centen_set_cloud_ready(false);
         return;
@@ -484,13 +551,15 @@ static void service_aliyun(void) {
     AliyunIoTSDK::loop();
     bool cloudConnected = AliyunIoTSDK::connected();
     centen_set_cloud_ready(cloudConnected);
-    if (gAliyunPendingHead == gAliyunPendingTail || !cloudConnected) return;
+    if (!gAliyunPendingCount || !cloudConnected) return;
     if (now - gAliyunPublishTick < 150UL) return;
     gAliyunPublishTick = now;
     const char *pending = gAliyunPending[gAliyunPendingTail];
     if (AliyunIoTSDK::publish(pending)) {
-        centen_debug_printf("[ALIYUN TX] ok\r\n");
+        centen_debug_printf("[ALIYUN TX] ok (pending=%u)\r\n", (unsigned)(gAliyunPendingCount - 1u));
         gAliyunPendingTail = (uint8_t)((gAliyunPendingTail + 1u) % ALIYUN_PENDING_MAX);
+        gAliyunPendingCount--;
+        gAliyunDirty = 1;
     }
 }
 
@@ -510,6 +579,7 @@ void setup() {
     centen_set_aliyun_sink(aliyun_publish_sink);
     AliyunIoTSDK::setDownlinkCallback(aliyun_downlink_sink);
     centen_init(&Serial2);
+    aliyun_restore();   /* 恢复上次掉电/重启前未上报的阿里云数据 */
     centen_radio_init();
 
     /* BLE ?????= ?????+ ????????33/915???????????LED/DTU ????????     * ???????????????????????? deviceId ?????????????????*/

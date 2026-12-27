@@ -8,6 +8,7 @@ const LORA_RX_MAX = 1000                         // [LORA RX] 缓存上限
 const STORAGE_KEY_SOUND = 'setting_ble_sound'
 const STORAGE_KEY_LAST_DEVICE = 'bt_last_device'
 const STORAGE_KEY_AUTO_UPLOAD = 'bt_auto_upload'
+const STORAGE_KEY_WIFI_ALERT = 'setting_wifi_alert'
 const dataCache = require('../config/data-cache.js')
 const farm = require('./farm-scope.js')
 const aliyunProvision = require('./aliyun-provision.js')
@@ -847,7 +848,50 @@ function sendConnectedWifiConfig(session, done) {
 }
 
 function sendConnectedProvision(session) {
-  sendConnectedWifiConfig(session, () => sendConnectedAliyunTriple(session))
+  sendConnectedWifiConfig(session, () => {
+    sendConnectedAliyunTriple(session)
+    sendConnectedWifiAlert(session)
+  })
+}
+
+// ========== WiFi 断连提醒开关（下发到中继，控制是否经蓝牙弹窗提醒） ==========
+function getWifiAlert() {
+  try {
+    const v = wx.getStorageSync(STORAGE_KEY_WIFI_ALERT)
+    if (v === '' || v === undefined || v === null) return true
+    return v === true || v === 'true'
+  } catch (e) { return true }
+}
+
+function saveWifiAlert(val) {
+  try { wx.setStorageSync(STORAGE_KEY_WIFI_ALERT, val) } catch (e) { /* ignore */ }
+}
+
+function sendConnectedWifiAlert(session) {
+  if (!session || session !== activeSession || !state.writeDeviceInfo) return
+  const cmd = JSON.stringify({ cmd: 'walert', value: getWifiAlert() ? 1 : 0 })
+  send(cmd, () => {
+    console.log('[WIFI] 提醒开关已下发:', getWifiAlert() ? '开启' : '关闭')
+  }, (err) => {
+    console.warn('[WIFI] 提醒开关下发失败:', err)
+  })
+}
+
+// 设置页切换开关时立即下发到当前连接的中继
+function sendWifiAlert(val, onSuccess, onFail) {
+  saveWifiAlert(val)
+  if (!state.writeDeviceInfo) {
+    if (onSuccess) onSuccess(false)
+    return
+  }
+  const cmd = JSON.stringify({ cmd: 'walert', value: val ? 1 : 0 })
+  send(cmd, () => {
+    console.log('[WIFI] 提醒开关已下发:', val ? '开启' : '关闭')
+    if (onSuccess) onSuccess(true)
+  }, (err) => {
+    console.warn('[WIFI] 提醒开关下发失败:', err)
+    if (onFail) onFail(err)
+  })
 }
 
 // 页面手动配网：下发成功后缓存为当前中继专属配置，后续自动同步优先使用。
@@ -1333,6 +1377,8 @@ module.exports = {
   disconnect,
   send,
   sendWifiConfig,
+  sendWifiAlert,
+  getWifiAlert,
   sendAliyunTriple,
   toggleSync,
   toggleCenterUpload,

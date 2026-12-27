@@ -52,7 +52,7 @@ static uint8_t gBleQueryPause = 0;
 static char gName[16] = "v0-100";
 static char gBleAlias[48] = "";   /* BLE 广播名（设备名+频段后缀），命令 deviceId 也认它 */
 static char gBleAliasWire[48] = ""; /* 兼容旧小程序 charCodeAt&0xFF 编码的蓝牙别名 */
-static char gConfig[32] = "30,0M,0M";
+static char gConfig[32] = "2,0M,0M";
 static char gCenter[32] = "";
 static uint8_t gPower = DEFAULT_POWER;
 static uint16_t gCacheLimit = CENTEN_CACHE_LIMIT_DEF;
@@ -122,6 +122,8 @@ static uint32_t gSyncReportDue = 0;
 static uint32_t gPeriodicReportTick = 0;
 static uint8_t gPeriodicReportArmed = 0;
 static bool gCloudReady = false;
+/* 1 = WiFi 连接状态变化经 BLE 提醒小程序（可关闭，避免连不上时反复弹窗） */
+static uint8_t gWifiAlert = 1;
 
 #define CENTEN_RST_REASON_DTU_CMD   2u
 #define CENTEN_RST_REASON_PING      3u
@@ -705,8 +707,18 @@ static int config_code(const char *cfg, int n) {
 }
 
 static int config_period(const char *cfg) {
+    /* cfg 形如 "5,0M,0M"：第一段是周期分钟数，须先切出再解析。
+     * 直接把整串交给 parse_uint 会因逗号返回 0，导致周期上报间隔变成
+     * (uint32_t)(-1)*60000 ≈ 49.7 天，被 service_periodic_report 的上限拦截。 */
+    if (!cfg) return -1;
+    const char *comma = strchr(cfg, ',');
+    size_t n = comma ? (size_t)(comma - cfg) : strlen(cfg);
+    if (!n || n >= 8u) return -1;
+    char period[8];
+    memcpy(period, cfg, n);
+    period[n] = 0;
     uint32_t v = 0;
-    if (!cfg || !parse_uint(cfg, 5, 60, &v)) return -1;
+    if (!parse_uint(period, 2, 60, &v)) return -1;
     return (int)v;
 }
 
@@ -726,7 +738,7 @@ static bool config_valid(const char *cfg) {
     memcpy(win2, p2 + 1, 2); win2[2] = 0;
     uint32_t minutes = 0;
     int c1 = two_char_index(win1), c2 = two_char_index(win2);
-    return parse_uint(period, 5, 60, &minutes) && c1 >= 0 && c1 < 276 && c2 >= 0 && c2 < 276;
+    return parse_uint(period, 2, 60, &minutes) && c1 >= 0 && c1 < 276 && c2 >= 0 && c2 < 276;
 }
 
 static bool config_windows_valid(const char *cfg) {
@@ -786,6 +798,7 @@ void centen_save_settings(void) {
     prefs.putUChar("power", gPower);
     prefs.putUInt("freq", gFreqHz);
     prefs.putUInt("climit", gCacheLimit);
+    prefs.putUChar("walert", gWifiAlert);
     prefs.end();
     ++gSeq;
 }
@@ -803,6 +816,7 @@ static void load_settings(void) {
     gPower = prefs.getUChar("power", DEFAULT_POWER);
     gSeq = prefs.getUInt("seq", 0);
     gCacheLimit = prefs.getUInt("climit", CENTEN_CACHE_LIMIT_DEF);
+    gWifiAlert = prefs.getUChar("walert", 1);
     uint8_t savedReason = prefs.getUChar("rstreason", 0);
     if (savedReason) prefs.putUChar("rstreason", 0);
     gRebootReason = savedReason;
@@ -816,7 +830,7 @@ static void load_settings(void) {
     c.toCharArray(gConfig, sizeof(gConfig));
     ctr.toCharArray(gCenter, sizeof(gCenter));
     if (!device_name_valid(gName)) strcpy(gName, "v0-100");
-    if (!config_valid(gConfig) || !config_windows_valid(gConfig)) strcpy(gConfig, "30,0M,0M");
+    if (!config_valid(gConfig) || !config_windows_valid(gConfig)) strcpy(gConfig, "2,0M,0M");
     if (gFreqHz < 400000000UL || gFreqHz > 960000000UL) gFreqHz = DEFAULT_FREQ_HZ;
     if (gPower < 1 || gPower > max_tx_power()) gPower = DEFAULT_POWER;
     if (gCacheLimit < CENTEN_CACHE_LIMIT_MIN || gCacheLimit > CENTEN_CACHE_LIMIT_MAX)
@@ -857,11 +871,16 @@ static void schedule_network_sync_report(void) {
     gSyncReportDue = millis() + 10000UL;
 }
 
-static void wifi_reply(const char *state, const char *detail) {
+/* Manual config / status queries always report back; automatic state changes
+ * (boot auto-connect, retry, timeout) only notify BLE when gWifiAlert is on. */
+static void wifi_reply_ex(const char *state, const char *detail, bool force) {
     char line[200];
     snprintf(line, sizeof(line), "[WIFI] %s|%s|%s", state, gWifiSsid, detail ? detail : "");
-    queue_ble_reply(line);
+    if (force || gWifiAlert) queue_ble_reply(line);
     centen_debug_printf("[WIFI] %s|%s|%s\r\n", state, gWifiSsid, detail ? detail : "");
+}
+static void wifi_reply(const char *state, const char *detail) {
+    wifi_reply_ex(state, detail, false);
 }
 
 static void wifi_start_connect(void) {
@@ -920,11 +939,11 @@ static bool wifi_handle_command(const char *buf) {
         int ra = json_get_string(buf, "auto", autoBuf, sizeof(autoBuf));
         bool autoSync = (ra == 1 && atoi(autoBuf) != 0);
         if (rs != 1 || !ssid[0]) {
-            wifi_reply("failed", "bad-ssid");
+            wifi_reply_ex("failed", "bad-ssid", true);
             return true;
         }
         if (rp < 0) {
-            wifi_reply("failed", "bad-pass");
+            wifi_reply_ex("failed", "bad-pass", true);
             return true;
         }
         bool same = gWifiSsid[0] && strcmp(gWifiSsid, ssid) == 0 && strcmp(gWifiPass, pass) == 0;
@@ -932,10 +951,10 @@ static bool wifi_handle_command(const char *buf) {
             centen_debug_printf("[CMD] wifi unchanged ssid=%s state=%u%s\r\n",
                                 gWifiSsid, (unsigned)gWifiState, autoSync ? " auto" : "");
             if (autoSync) return true; /* 自动同步且配置未变：不写 NVS、不重连 */
-            if (gWifiState == 2) wifi_reply("connected", gWifiIp);
-            else if (gWifiState == 1) wifi_reply("connecting", "");
-            else if (gWifiState == 3) wifi_reply("failed", gWifiFailReason[0] ? gWifiFailReason : "timeout");
-            else wifi_reply("idle", gWifiSsid[0] ? "" : "no-ssid");
+            if (gWifiState == 2) wifi_reply_ex("connected", gWifiIp, true);
+            else if (gWifiState == 1) wifi_reply_ex("connecting", "", true);
+            else if (gWifiState == 3) wifi_reply_ex("failed", gWifiFailReason[0] ? gWifiFailReason : "timeout", true);
+            else wifi_reply_ex("idle", gWifiSsid[0] ? "" : "no-ssid", true);
             return true;
         }
         strncpy(gWifiSsid, ssid, sizeof(gWifiSsid) - 1); gWifiSsid[sizeof(gWifiSsid) - 1] = 0;
@@ -947,10 +966,23 @@ static bool wifi_handle_command(const char *buf) {
     }
     if (strcmp(cmd, "wifistatus") == 0) {
         /* 查询当前 WiFi 状态（蓝牙连上随时可查，用于补取开机自连结果） */
-        if (gWifiState == 2) wifi_reply("connected", gWifiIp);
-        else if (gWifiState == 1) wifi_reply("connecting", "");
-        else if (gWifiState == 3) wifi_reply("failed", gWifiFailReason[0] ? gWifiFailReason : "timeout");
-        else wifi_reply("idle", gWifiSsid[0] ? "" : "no-ssid");
+        if (gWifiState == 2) wifi_reply_ex("connected", gWifiIp, true);
+        else if (gWifiState == 1) wifi_reply_ex("connecting", "", true);
+        else if (gWifiState == 3) wifi_reply_ex("failed", gWifiFailReason[0] ? gWifiFailReason : "timeout", true);
+        else wifi_reply_ex("idle", gWifiSsid[0] ? "" : "no-ssid", true);
+        return true;
+    }
+    if (strcmp(cmd, "walert") == 0) {
+        /* 小程序设置是否通过蓝牙提醒 WiFi 状态变化（0=静默，1=提醒） */
+        char v[8] = "";
+        uint32_t on = 1;
+        if (json_get_string(buf, "value", v, sizeof(v)) == 1 && parse_uint(v, 0, 1, &on)) {
+            gWifiAlert = (uint8_t)on;
+            centen_save_settings();
+            centen_debug_printf("[CMD] walert %u\r\n", (unsigned)gWifiAlert);
+        } else {
+            centen_debug_printf("[CMD] walert bad\r\n");
+        }
         return true;
     }
     return false;
@@ -1288,7 +1320,10 @@ void centen_set_ble_alias(const char *alias) {
 uint32_t centen_freq_hz(void) { return gFreqHz; }
 uint8_t centen_tx_power(void) { return gPower; }
 bool centen_lora_enabled(void) { return gLoraSw != 0; }
-uint32_t centen_report_interval_ms(void) { return (uint32_t)config_period(gConfig) * 60000UL; }
+uint32_t centen_report_interval_ms(void) {
+    int p = config_period(gConfig);
+    return p > 0 ? (uint32_t)p * 60000UL : 0UL;
+}
 
 static void apply_nettime(uint32_t ts) {
     uint32_t nowMs = millis();
@@ -2298,7 +2333,17 @@ void centen_on_lora_tx_timeout(void) {
 
 /* ----------------------------- commands -------------------------------- */
 
-static void send_frame_to_dtu(const char *s) { send_to_dtu(s, gCsq, 0); }
+static void send_frame_to_dtu(const char *s) {
+    send_to_dtu(s, gCsq, 0);
+    /* 本机上报帧（含周期 2|）同样以 [LORA RX] 业务行推蓝牙，格式与定位器
+     * 数据一致，小程序 syncing 时进 loraRxList 缓存；不进 ESP32 onebyone 缓存。 */
+    if (!gCommandReplyDepth) {
+        char line[256];
+        snprintf(line, sizeof(line), "[LORA RX] %s dev=%s t=%lu rssi=%d snr=0\r\n",
+                 s, gName, (unsigned long)centen_now_sec(), gCsq);
+        centen_queue_ble_text(line);
+    }
+}
 
 static void send_center(void) {
     char s[64];
@@ -2324,10 +2369,6 @@ static void send_time_sync_to_dtu(void) {
     snprintf(s, sizeof(s), "%d|%s|%lu|99|%lu", CENTEN_MSG_TIME, gName,
              (unsigned long)centen_now_sec(), (unsigned long)count);
     send_frame_to_dtu(s);
-    /* STM32 restarts its query interval after each nettime exchange; anchor
-     * the next periodic 2| report to this send as well. */
-    gPeriodicReportTick = millis();
-    gPeriodicReportArmed = 1;
 }
 
 static void service_relay_info(void) {
@@ -2446,10 +2487,11 @@ static void service_periodic_report(void) {
     uint32_t interval = centen_report_interval_ms();
     if (interval < 60000UL || interval > 3600000UL) return;
     if ((uint32_t)(now - gPeriodicReportTick) < interval) return;
-    /* Keep the timer overdue while offline so MQTT reconnects trigger one
-     * fresh report instead of filling the small pending queue with stale ones. */
-    if (!gCloudReady) return;
+    /* WiFi 可能长期连不上，但本机已通过 LoRa/蓝牙对时，周期上报照常产生：
+     * send_to_dtu 会同时入阿里云待发队列（持久化/重连补发）并推蓝牙缓存，
+     * 不再依赖 gCloudReady，避免离线时完全没有自己的周期上报。 */
     send_time_sync_to_dtu();
+    gPeriodicReportTick = now;
     centen_debug_printf("[REPORT] periodic time sync\r\n");
 }
 

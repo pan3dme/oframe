@@ -70,7 +70,14 @@
       </view>
       <switch checked="{{wifiAutoSync}}" bindchange="onWifiAutoSyncChange" color="#07c160" />
     </view>
-    <view class="wifi-note">仅保存在当前小程序，不同步云端。蓝牙连接中继后自动下发：设备专属配置（蓝牙页手动配网缓存）优先，其次使用这里的全局配置；相同配置中继不会重连 WiFi。</view>
+    <view class="setting-row">
+      <view class="setting-left">
+        <text class="setting-icon">🔔</text>
+        <text class="setting-label">WiFi 断连提醒</text>
+      </view>
+      <switch checked="{{wifiAlert}}" bindchange="onWifiAlertChange" color="#07c160" />
+    </view>
+    <view class="wifi-note">仅保存在当前小程序，不同步云端。蓝牙连接中继后自动下发：设备专属配置（蓝牙页手动配网缓存）优先，其次使用这里的全局配置；相同配置中继不会重连 WiFi。「WiFi 断连提醒」关闭后，中继连不上 WiFi 时不再通过蓝牙弹窗提醒（手动配网与状态查询结果仍会回报）。</view>
     <view class="wifi-status-row">
       <text class="wifi-status">当前：{{wifiStatusText}}</text>
       <view class="wifi-link-btn" wx:if="{{wifiHasConfig}}" bindtap="onWifiClearTap">清除全局</view>
