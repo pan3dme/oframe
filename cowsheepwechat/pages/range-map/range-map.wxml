@@ -58,63 +58,13 @@
 
     <view class="context-line">
       <text>{{farmLabel || '未登录'}} · {{deployment ? '已部署' : '共址测试'}}{{result ? ' · ' + result.lastTime : ''}}</text>
-      <text class="action" bindtap="onEditDeployment">{{editing && panelExpanded ? '收起设置' : '设置部署起点'}}</text>
+      <text class="action" bindtap="onOpenAdvanced">高级分析 ›</text>
     </view>
-    <view class="move-alert" wx:if="{{suspect}}">
-      <view>{{suspect}}</view>
-      <view class="cloud-links">
-        <view class="action" bindtap="onMoveNo">没有移动</view>
-        <view class="action" data-suggest="1" bindtap="onMoveEdit">确认时间</view>
-      </view>
-    </view>
+    <!-- 简易模式：中继是否移动、指纹用哪些都由系统自动判断，普通用户只查看结果 -->
+    <view class="auto-info" wx:if="{{autoInfo}}">{{autoInfo}}</view>
     <!-- 展开态：完整详情 -->
     <block wx:if="{{panelExpanded}}">
-      <view wx:if="{{editing}}" class="deployment">
-        <view>全场首次部署或重新布设时设置。只有一台变动，请用「中继变更」。</view>
-        <view class="deploy-row">
-          <picker mode="date" value="{{editDate}}" end="{{today}}" bindchange="onDate"><view class="pick">{{editDate}}</view></picker>
-          <picker mode="time" value="{{editTime}}" bindchange="onTime"><view class="pick">{{editTime}}</view></picker>
-          <view class="save" bindtap="onSetStart">确认起点</view>
-        </view>
-      </view>
-      <view class="deploy-info">{{deployment ? '学习起点 ' + deployment + ' · 同一部署自动合并历史样本' : '共址测试只分析本机缓存，不上传指纹。中继就位后再设置部署起点。'}}</view>
-      <view wx:if="{{deployment && moveNames.length}}" class="move-panel">
-        <view class="cloud-row">
-          <text>单台移位、更换或调整天线</text>
-          <view class="action" bindtap="onMoveEdit">{{moving ? '收起' : '中继变更'}}</view>
-        </view>
-        <view wx:if="{{moving}}">
-          <picker range="{{moveNames}}" value="{{moveIndex}}" bindchange="onMoveRelay">
-            <view class="pick">中继　{{moveNames[moveIndex]}} ▾</view>
-          </picker>
-          <view wx:if="{{lastCut}}">当前起点 {{lastCut}}</view>
-          <view>选就位后的时间。系统建议的时间请核对后再保存。</view>
-          <view class="deploy-row">
-            <picker mode="date" value="{{editDate}}" end="{{today}}" bindchange="onDate"><view class="pick">{{editDate}}</view></picker>
-            <picker mode="time" value="{{editTime}}" bindchange="onTime"><view class="pick">{{editTime}}</view></picker>
-            <view class="save" bindtap="onMoveSave">{{cloudBusy ? '同步中' : '保存变更'}}</view>
-          </view>
-        </view>
-      </view>
-      <view class="cloud-box">
-        <view class="cloud-row">
-          <text class="cloud-title">指纹云备份</text>
-          <text>{{deployment ? '有变化时每 24 小时自动备份一次' : '正式备份未启用'}}</text>
-        </view>
-        <view class="{{cloudWarn ? 'cloud-warn' : 'cloud-state'}}">{{cloudBusy ? (cloudOp || '正在读取云端…') : (verifyText || cloudText)}}</view>
-        <view wx:if="{{cloudLast && !verifyText}}">上次确认备份 {{cloudLast}} · {{cloudCount}} 条</view>
-        <view wx:if="{{cloudNext}}">下次可自动备份 {{cloudNext}}</view>
-        <view class="cloud-links">
-          <view class="action" bindtap="onCloudTest">测试读写</view>
-          <view class="action" wx:if="{{deployment}}" bindtap="onVerifyCloud">核验云端</view>
-          <view class="action" bindtap="onHistory">历史备份</view>
-          <view class="action" bindtap="onBackupNow">{{conflict ? '采用本机部署' : (deployment ? '立即备份' : '检查云端')}}</view>
-        </view>
-      </view>
       <view class="tip" wx:if="{{error}}">{{error}}</view>
-      <view class="perf-row">
-        <text>{{timing}}</text>
-      </view>
       <view class="model-info" wx:if="{{modelInfo}}">{{modelInfo}}</view>
       <view class="cache-info" wx:if="{{cacheInfo}}">{{cacheInfo}}</view>
 
@@ -148,7 +98,7 @@
             <text class="res-sub">{{result.lastTime}}</text>
           </view>
           <view class="res-cell">
-            <text class="res-k">历史有效指纹</text>
+            <text class="res-k">自动选用指纹</text>
             <text class="res-v">{{result.training}}</text>
             <text class="res-sub">{{result.windowSummary}}</text>
             <text class="res-sub" wx:if="{{result.oldest}}">{{result.oldest}}</text>

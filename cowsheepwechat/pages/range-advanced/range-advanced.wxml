@@ -1,0 +1,112 @@
+<navigation-bar title="高级分析" back="{{true}}" color="black" background="#FFF"></navigation-bar>
+<scroll-view class="scrollarea" scroll-y type="list">
+  <view class="top-note">普通用户请直接使用「设备范围估计」简易页；这里用于不同时期分析、自动验证收敛和调整部署。</view>
+  <view class="error" wx:if="{{error}}">{{error}}</view>
+
+  <!-- 当前部署和数据概况 -->
+  <view class="card">
+    <view class="card-title">当前部署</view>
+    <view class="line">部署起点：{{startText}}</view>
+    <view class="pick-row">
+      <picker mode="date" value="{{startDate}}" end="{{today}}" bindchange="onStartDate"><view class="pick">{{startDate}}</view></picker>
+      <picker mode="time" value="{{startTime}}" bindchange="onStartTime"><view class="pick">{{startTime}}</view></picker>
+      <view class="btn small" bindtap="onSetStart">确认起点</view>
+    </view>
+    <view class="sub">{{startText === '未设置（共址测试）' ? '共址测试只分析本机缓存，不上传或应用自动策略。' : '同一部署自动合并历史样本；更改起点后旧部署的自动策略不再使用。'}}</view>
+    <view class="divider"></view>
+    <view class="line">{{farmLabel || '未登录'}} · 当前缓存 {{cacheInfo || '—'}}</view>
+    <view class="line">{{modelInfo || '暂无模型'}}</view>
+    <view class="auto">{{autoInfo}}</view>
+  </view>
+
+  <!-- 不同时期数据分析 + 自动验证收敛 -->
+  <view class="card">
+    <view class="card-title">验证 / 分析时段</view>
+    <view class="pick-row">
+      <picker range="{{windowLabels}}" value="{{winIndex}}" bindchange="onWindowChange"><view class="pick">时长 {{windowLabels[winIndex]}} ▾</view></picker>
+      <picker mode="date" value="{{endDate}}" end="{{today}}" bindchange="onEndDate"><view class="pick">{{endDate}}</view></picker>
+      <picker mode="time" value="{{endTime}}" bindchange="onEndTime"><view class="pick">{{endTime}}</view></picker>
+    </view>
+    <view class="sub">「截止时间」之前的所选时长作为分析/验证时段；训练使用截止时间之前、该时段之外的历史指纹。</view>
+    <view class="btn-row">
+      <view class="btn ghost" bindtap="onAnalyzePeriod">{{periodLoading ? '分析中…' : '查看该时期分析'}}</view>
+      <view class="btn primary {{converging || loading || !hasStart ? 'disabled' : ''}}" bindtap="onRunConverge">{{converging ? '验证中…' : '开始自动验证并收敛'}}</view>
+    </view>
+    <view wx:if="{{converging}}" class="progress-box">
+      <view class="progress"><view class="progress-in" style="width:{{progress}}%"></view></view>
+      <view class="progress-row">
+        <text>{{convergeText}}</text>
+        <text class="stop" bindtap="onStopConverge">停止</text>
+      </view>
+    </view>
+    <view wx:elif="{{convergeText}}" class="done-text">{{convergeText}}</view>
+
+    <view wx:if="{{periodLines.length}}" class="period-box">
+      <view class="period-title">时期分析结果</view>
+      <view class="line" wx:for="{{periodLines}}" wx:key="*this">{{item}}</view>
+    </view>
+  </view>
+
+  <!-- 自动收敛结果 -->
+  <view class="card">
+    <view class="card-title">已收敛的指纹策略</view>
+    <block wx:if="{{policyView}}">
+      <view class="line">更新时间：{{policyView.updatedAt}}</view>
+      <view class="line">验证时段：{{policyView.windowText}}</view>
+      <view class="line">{{policyView.trainText}}</view>
+      <view class="metric">
+        <text class="metric-k">收敛前</text>
+        <text class="metric-v">{{policyView.baselineText}}</text>
+      </view>
+      <view class="metric">
+        <text class="metric-k">收敛后</text>
+        <text class="metric-v green">{{policyView.finalText}}</text>
+      </view>
+      <view wx:if="{{policyView.accepted.length}}" class="accepted">
+        <view class="accepted-item" wx:for="{{policyView.accepted}}" wx:key="title">
+          <view class="accepted-title">{{item.title}}</view>
+          <view class="accepted-detail">{{item.detail}}</view>
+        </view>
+      </view>
+      <view wx:else class="sub">当前指纹已经较优，未发现需要额外排除的中继。</view>
+      <view class="sub">收敛结果会自动应用到简易模式；中继移动的判断仍会随新数据更新。</view>
+      <view class="btn-row">
+        <view class="btn ghost" bindtap="onClearPolicy">清除自动策略</view>
+      </view>
+    </block>
+    <view wx:else class="sub">尚未运行自动验证。点击上面的「开始自动验证并收敛」，程序会反复验证并自动选择指纹，不需要手工挑中继。</view>
+  </view>
+
+  <!-- 手动维护 -->
+  <view class="card">
+    <view class="card-title">手动维护（通常不需要）</view>
+    <view class="line">单台中继移位、换天线或整体停用时，可手动指定只采用某个时间之后的信号。</view>
+    <view class="pick-row">
+      <picker range="{{relayNames}}" value="{{relayIndex}}" bindchange="onCutRelay"><view class="pick">{{relayNames[relayIndex] || '中继'}} ▾</view></picker>
+      <picker mode="date" value="{{cutDate}}" end="{{today}}" bindchange="onCutDate"><view class="pick">{{cutDate}}</view></picker>
+      <picker mode="time" value="{{cutTime}}" bindchange="onCutTime"><view class="pick">{{cutTime}}</view></picker>
+    </view>
+    <view class="btn-row">
+      <view class="btn ghost" bindtap="onSaveCut">保存手动截止时间</view>
+    </view>
+
+    <view class="divider"></view>
+    <view class="cloud-head">
+      <view class="card-title no-margin">指纹云备份</view>
+      <view class="badge {{cloudWarn ? 'warn' : ''}}">{{cloudBusy ? (cloudOp || '处理中') : ('云端 · ' + cloudBadge)}}</view>
+    </view>
+    <view class="line">{{cloudText || '自动备份在后台进行，这里可手动核验或备份。'}}</view>
+    <view class="line" wx:if="{{cloudLast}}">上次确认备份：{{cloudLast}}</view>
+    <view class="line" wx:if="{{verifyText}}">{{verifyText}}</view>
+    <view class="link-row">
+      <text class="link" bindtap="onBackupNow">立即备份</text>
+      <text class="link" wx:if="{{hasStart}}" bindtap="onVerifyCloud">核验云端</text>
+      <text class="link" bindtap="onHistory">历史备份</text>
+      <text class="link" bindtap="onCloudTest">测试读写</text>
+    </view>
+  </view>
+
+  <view class="btn-row bottom-row">
+    <view class="btn primary wide" bindtap="onOpenSimple">返回简易模式</view>
+  </view>
+</scroll-view>

@@ -687,10 +687,14 @@ function train(payload, days, options) {
   for (const p of merged) for (const k of Object.keys(p.rx)) relayList.add(k)
   for (const k of Object.keys(cuts)) relayList.add(k)
   const lastGps = dict()
+  const lastUsable = dict()
+  const lastLocated = dict()
   for (const e of events) {
+    if (!e.ambiguous && usable(e).length > 0) lastUsable[e.id] = e
+    if (e.lat != null && !e.ambiguous) lastLocated[e.id] = e
     if (e.lat != null && !e.ambiguous && !e.reused && (e.stars == null || e.stars >= 4)) lastGps[e.id] = e
   }
-  return { days, start, lastEvent: last, lastGps, relayList: Array.from(relayList).sort(), samples, cuts, dismissed, changes, motion,
+  return { days, start, lastEvent: last, lastUsable, lastLocated, lastGps, relayList: Array.from(relayList).sort(), samples, cuts, dismissed, changes, motion,
     events: options.includeEvents ? events : undefined,
     stats: { rows: rows.length, repeated: stats.repeated, ble: payload.bleCount || 0,
       forwarded: payload.forwarded || 0, batches: events.length, gpsCount: events.filter(e => e.lat != null).length,
@@ -703,9 +707,18 @@ function area(lat, lng, radius) {
 }
 
 function infer(model, deviceId) {
-  const raw = model.lastEvent[deviceId]
+  const latest = model.lastEvent[deviceId]
+  let raw = model.lastUsable && model.lastUsable[deviceId]
+  if (!raw && model.lastLocated) raw = model.lastLocated[deviceId]
+  if (!raw) raw = latest
   if (!raw) return null
-  return estimate(model, raw, false)
+  const out = estimate(model, raw, false)
+  if (latest && latest !== raw) {
+    const gap = Math.max(0, Math.round((latest.ts - raw.ts) / SECOND))
+    const ago = gap < 60 ? gap + ' 秒' : Math.round(gap / 60) + ' 分钟'
+    out.tips.unshift('最新一条上报（' + reportLabel(latest) + '）没有可用信号或坐标，已改用 ' + ago + '前最近一条可用上报。')
+  }
+  return out
 }
 
 // 与地图使用同一条推理路径。评估时抹掉本次定位，且不允许回退到历史坐标。
@@ -821,4 +834,55 @@ function estimate(model, raw, evaluating) {
   return out
 }
 
-module.exports = { timeFactor, sampleWeight, train, infer, evaluate, visitSites, groupRows, annotate, learn, match, mergeSamples, calibrate }
+// 批量验证一个模型在带 GPS 真值的目标上报上的指纹表现。
+// 只使用模型样本建库，目标只提供无线信号和用于算误差的坐标，不参与建库。
+function validate(model, targets, options) {
+  options = options || {}
+  const list = (targets || []).filter(t => t && t.type === '5' && t.lat != null && t.lng != null &&
+    !t.ambiguous).sort((a, b) => a.ts - b.ts)
+  const at = options.at || (list.length ? list[list.length - 1].ts :
+    (model.samples.length ? model.samples[model.samples.length - 1].ts : 0))
+  const { changes, motion } = assessRelays(model.samples, at, options.dismissed || {})
+  const temporary = Object.assign(dict(), model.cuts || {}, motion)
+  for (const c of changes) temporary[c.name] = Math.max(temporary[c.name] || 0, c.ts)
+  const points = relayChange.filter(model.samples, temporary, at)
+  const result = { total: list.length, matched: 0, unmatched: list.length, near50: 0, near150: 0,
+    hits: 0, avg: null, q50: null, q90: null, cost: 300, zones: 0, points: points.length }
+  if (!list.length) return result
+  const { zones } = learn(points, at)
+  result.zones = zones.length
+  if (zones.length < 2) return result
+  const adjustment = options.adapt === false ? { active: false, bands: {} } :
+    feedback(Object.assign({}, model, { samples: points }), points, temporary)
+  const weights = adjustment.active ? adapt.bind(adjustment.policy, zones, distance) : null
+  const bands = adjustment.bands || {}
+  const errors = []
+  let cost = 0
+  for (const t of list) {
+    const e = { id: t.id, rx: t.rx || dict(), missing: t.missing || [], ambiguous: !!t.ambiguous }
+    let matches = match(e, zones, weights)
+    if (adjustment.active && (!matches.length || matches.length > 8 || !adjustment.verified ||
+        !adjustment.verified.includes(Math.min(3, matches[0].shared)))) {
+      matches = match(e, zones)
+    }
+    if (!matches.length || matches.length > 8) { cost += 300; continue }
+    const err = distance(t, matches[0])
+    result.matched++
+    errors.push(err)
+    if (err <= 50) result.near50++
+    if (err <= 150) result.near150++
+    if (err <= adapt.radius(matches[0], bands)) result.hits++
+    cost += Math.min(300, err)
+  }
+  result.unmatched = result.total - result.matched
+  result.cost = cost / result.total
+  if (errors.length) {
+    errors.sort((a, b) => a - b)
+    result.avg = errors.reduce((s, x) => s + x, 0) / errors.length
+    result.q50 = quantile(errors, 0.5)
+    result.q90 = quantile(errors, 0.9)
+  }
+  return result
+}
+
+module.exports = { timeFactor, sampleWeight, train, infer, evaluate, validate, visitSites, groupRows, annotate, learn, match, mergeSamples, calibrate }

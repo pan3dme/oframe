@@ -119,6 +119,8 @@ static uint8_t gRstDtuPending = 0;
 static uint8_t gBootReportPending = 0;
 static uint8_t gSyncReportPending = 0;
 static uint32_t gSyncReportDue = 0;
+static uint32_t gPeriodicReportTick = 0;
+static uint8_t gPeriodicReportArmed = 0;
 static bool gCloudReady = false;
 
 #define CENTEN_RST_REASON_DTU_CMD   2u
@@ -2322,6 +2324,10 @@ static void send_time_sync_to_dtu(void) {
     snprintf(s, sizeof(s), "%d|%s|%lu|99|%lu", CENTEN_MSG_TIME, gName,
              (unsigned long)centen_now_sec(), (unsigned long)count);
     send_frame_to_dtu(s);
+    /* STM32 restarts its query interval after each nettime exchange; anchor
+     * the next periodic 2| report to this send as well. */
+    gPeriodicReportTick = millis();
+    gPeriodicReportArmed = 1;
 }
 
 static void service_relay_info(void) {
@@ -2424,6 +2430,27 @@ static void service_sync_report(void) {
         gConfigBootSent = 0;
         send_config();
     }
+}
+
+/* STM32 polls nettime every config period and reports
+ * 2|deviceName|timestamp|battery|count on each reply. ESP32 replaces the DTU
+ * nettime query with SNTP, but keeps the same periodic 2| reporting cadence. */
+static void service_periodic_report(void) {
+    if (!gTimeValid) return;
+    uint32_t now = millis();
+    if (!gPeriodicReportArmed) {
+        gPeriodicReportTick = now;
+        gPeriodicReportArmed = 1;
+        return;
+    }
+    uint32_t interval = centen_report_interval_ms();
+    if (interval < 60000UL || interval > 3600000UL) return;
+    if ((uint32_t)(now - gPeriodicReportTick) < interval) return;
+    /* Keep the timer overdue while offline so MQTT reconnects trigger one
+     * fresh report instead of filling the small pending queue with stale ones. */
+    if (!gCloudReady) return;
+    send_time_sync_to_dtu();
+    centen_debug_printf("[REPORT] periodic time sync\r\n");
 }
 
 static void service_ping_watchdog(void) {
@@ -2850,6 +2877,7 @@ void centen_loop(void) {
     service_dtu_queries();
     service_ping_watchdog();
     service_sync_report();
+    service_periodic_report();
     service_pending_cleanup();
     service_dtu_queue();
     service_relay_info();

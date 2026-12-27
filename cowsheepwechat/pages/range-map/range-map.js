@@ -9,6 +9,7 @@ const cloud = require('../../utils/range-cloud.js')
 const farm = require('../../utils/farm-scope.js')
 const preview = require('../../utils/range-preview.js')
 const rangeBle = require('../../utils/range-ble.js')
+const rangePolicy = require('../../utils/range-policy.js')
 const layer = require('../../utils/range-layer.js')
 const hdMap = require('../../utils/hd-map.js')
 const DAY_OPTIONS = [1, 2, 7]
@@ -21,6 +22,7 @@ Page({
     cloudText: '登录后可同步指纹', cloudLast: '', cloudBusy: false, cloudWarn: false, conflict: false,
     noCache: false,
     cacheInfo: '',
+    autoInfo: '',          // 简易模式自动判断的中继排除与指纹选择说明
     modelInfo: '',         // 训练/命中状态说明
     deviceOptions: [],     // [{ id, label }]
     deviceLabels: [],
@@ -118,7 +120,7 @@ Page({
       centerLat: 26.529950, centerLng: 109.390224, scale: 14,
       moveNames: [], moving: false, moveIndex: 0, suspect: '', lastCut: '',
       deployment: '', editing: false, conflict: false, cloudBusy: false, cloudWarn: false,
-      cloudLast: '', cloudText: ctx ? '待检查云端' : '请重新登录', modelInfo: '', cacheInfo: '',
+      cloudLast: '', cloudText: ctx ? '待检查云端' : '请重新登录', modelInfo: '', cacheInfo: '', autoInfo: '',
       loading: false, noCache: false, error: ctx ? '' : '无法确认当前农场账号，请重新登录。' })
     if (!ctx) return
     this._updateDeployment()
@@ -330,8 +332,34 @@ Page({
       editTime: s.slice(11, 16), today: this._fmtWallFull(this._now()).slice(0, 10).replace(/\//g, '-') })
   },
 
+  _cuts() {
+    const manual = this._start ? store.cutoffs(this._start) : {}
+    return rangePolicy.effectiveCuts(this._start, manual)
+  },
+
+  _autoInfoText(model) {
+    const parts = []
+    const p = rangePolicy.read(this._start)
+    if (p) {
+      const n = (p.accepted || []).length
+      parts.push('自动验证收敛：' + (n ? '已应用 ' + n + ' 项中继调整' : '保持当前指纹'))
+    }
+    const cuts = this._cuts()
+    const manual = this._start ? store.cutoffs(this._start) : {}
+    const auto = Object.keys(cuts).filter(k => !manual[k] || cuts[k] > manual[k])
+    if (auto.length) parts.push('已自动排除 ' + auto.join('、'))
+    for (const c of (model && model.changes) || []) {
+      parts.push(c.name + ' 检测到移动，' + this._fmtWallFull(c.ts).slice(0, 16) + ' 前已排除')
+    }
+    const motion = (model && model.motion) || {}
+    const unstable = Object.keys(motion).filter(k => !Number.isFinite(motion[k]))
+    if (unstable.length) parts.push('信号不稳定暂不使用：' + unstable.join('、'))
+    const prefix = this._start ? '简易模式' : '简易模式（共址测试，可在高级分析设置部署起点）'
+    return prefix + ' · ' + (parts.length ? parts.join(' · ') : '未发现需要排除的中继')
+  },
+
   _loadRelays(model) {
-    const cuts = store.cutoffs(this._start)
+    const cuts = this._cuts()
     const names = new Set(Object.keys(cuts))
     for (const k of Object.keys(this._relaySet || {})) names.add(k)
     if (model) for (const k of model.relayList) names.add(k)
@@ -345,8 +373,8 @@ Page({
     const list = Array.from(names).sort()
     const name = change ? change.name : list[0]
     this.setData({ moveNames: list, moveIndex: Math.max(0, list.indexOf(name)), moving: false,
-      suspect: this._start && change ? change.name + ' 在多个地点信号持续变化，近期移动或更换过吗？' : '',
-      lastCut: name && cuts[name] ? this._fmtWallFull(cuts[name]).slice(0,16) : '' })
+      suspect: '', lastCut: name && cuts[name] ? this._fmtWallFull(cuts[name]).slice(0,16) : '',
+      autoInfo: this._autoInfoText(model) })
   },
 
   onMoveEdit(e) {
@@ -453,6 +481,13 @@ Page({
     }
   },
 
+  onOpenAdvanced() {
+    if (!this._activeFarm()) return
+    const days = this._model && this._model.days ? this._model.days : (this._preferredDays || 7)
+    this._reloadOnShow = true
+    wx.navigateTo({ url: '/pages/range-advanced/range-advanced?days=' + days })
+  },
+
   // 自动选缓存：优先数据分析页带入的天数，其次 7 天 → 2 天 → 1 天
   _cacheOrder() {
     const order = []
@@ -527,7 +562,7 @@ Page({
         try { previous = store.read(start) } catch (_) { warning = '历史指纹读取失败，本次只试算当前缓存。' }
         if (start && !warning && (!store.hasPrimary() || (!previous.length && !Object.keys(store.cutoffs(start)).length))) cloud.markMissing(start)
         const model = positionConverge.train(payload, days, {
-          cuts: store.cutoffs(start), dismissed: store.dismissed(start),
+          cuts: this._cuts(), dismissed: store.dismissed(start),
           relaySet: this._relaySet, start, previous, until: this._now() + 120000
         })
         if (start && !warning && model.samples.length && JSON.stringify(previous) !== JSON.stringify(model.samples)) {
@@ -706,7 +741,7 @@ Page({
         const combined = rows.concat(this._ble.rows)
         if (!combined.length && !previous.length) return fail('请先同步蓝牙或下载上报记录')
         show(positionConverge.train({rows:combined}, days || 0, {
-          start, previous, cuts:store.cutoffs(start), dismissed:store.dismissed(start),
+          start, previous, cuts:this._cuts(), dismissed:store.dismissed(start),
           relaySet:this._relaySet, until:this._now()+120000
         }))
       } catch (_) { fail('读取本场指纹失败') }

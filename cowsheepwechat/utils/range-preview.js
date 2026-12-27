@@ -3,7 +3,7 @@
 const farm = require('./farm-scope.js')
 const logs = require('./analysis-cache.js')
 const store = require('./range-store.js')
-const VERSION = 4
+const VERSION = 5
 let hot = null
 
 function pathFor(owner, days) {

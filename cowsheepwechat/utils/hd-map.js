@@ -1,10 +1,11 @@
-// 统一管理所有地图页的高德高清卫星瓦片叠加。
-// 开关存于 setting_hd_map（默认开启），由设置页「显示转换」下方控制。
+// 统一管理所有地图页的腾讯高清卫星瓦片叠加。
+// 开关存于 setting_hd_map（默认开启），由设置页控制。
 // 各地图页在 onLoad 调用 install(this, mapId) 即可获得一致的瓦片行为。
+// 使用腾讯卫星瓦片（与开发工具原生底图同源），解决 iPhone 原生底图/高德旧图源不一致问题。
 
 const KEY = 'setting_hd_map'
-const THRESHOLD = 15   // 15 级以上才叠加高德瓦片，低缩放仅用腾讯卫星底图
-const MAX_ZOOM = 16    // 高德卫星最高 16 级，更高缩放用 16 级瓦片放大
+const THRESHOLD = 15   // 15 级以上才叠加高清瓦片，低缩放仅用原生底图
+const MAX_ZOOM = 18    // 腾讯卫星瓦片最高 18 级
 const tileCache = require('./hd-tile-cache.js')
 
 function enabled() {
@@ -35,9 +36,14 @@ function tileToBounds(tx, ty, zoom) {
   }
 }
 
+// 腾讯卫星瓦片：路径参数需要 x>>4 / reverseY>>4，且文件名使用反置 y。
 function tileUrl(x, y, z) {
-  const s = ((x + y) % 4) + 1
-  return 'https://webst0' + s + '.is.autonavi.com/appmaptile?style=6&x=' + x + '&y=' + y + '&z=' + z
+  const n = Math.pow(2, z)
+  const reverseY = n - 1 - y
+  const sx = Math.floor(x / 16)
+  const sy = Math.floor(reverseY / 16)
+  const s = (x + y) % 4
+  return 'https://p' + s + '.map.gtimg.com/sateTiles/' + z + '/' + sx + '/' + sy + '/' + x + '_' + reverseY + '.jpg?version=400'
 }
 
 function tileKey(EZ, x, y) { return EZ + '_' + x + '_' + y }
@@ -56,7 +62,8 @@ function loadTiles(page, lat, lng, zoom) {
   if (!enabled() || page._unloaded) return
   const EZ = Math.max(8, Math.min(MAX_ZOOM, Math.floor(zoom)))
   const center = latLngToTile(lat, lng, EZ)
-  const range = EZ <= 9 ? 1 : (EZ <= 12 ? 2 : 3)
+  // 5x5 瓦片足够覆盖当前视口并留出拖动余量，避免一次下载 49 片造成卡顿。
+  const range = EZ <= 9 ? 1 : 2
   const newTiles = [], newSet = {}
   for (let dx = -range; dx <= range; dx++) {
     for (let dy = -range; dy <= range; dy++) {
@@ -107,18 +114,23 @@ function loadTiles(page, lat, lng, zoom) {
       })
       finish()
     }
-    // 优先命中本地持久化缓存（农场预缓存或过往浏览沉淀）
+    // 优先命中本地持久化缓存；使用独立目录避免命中旧高德缓存。
     const local = tileCache.getTilePath(EZ, t.x, t.y)
     if (local) return addOverlay(local)
+    const url = tileUrl(t.x, t.y, EZ)
     wx.downloadFile({
-      url: tileUrl(t.x, t.y, EZ),
+      url: url,
       success(res) {
         if (page._unloaded || seq !== page._tileSeq || !enabled()) return
         if (res.statusCode !== 200) return finish(true)
         tileCache.saveTile(EZ, t.x, t.y, res.tempFilePath)
         addOverlay(res.tempFilePath)
       },
-      fail() { finish(true) }
+      fail() {
+        // 下载接口被域名限制时，尝试直接交给地图组件加载网络图片。
+        if (page._unloaded || seq !== page._tileSeq || !enabled()) return
+        addOverlay(url)
+      }
     })
   })
 }

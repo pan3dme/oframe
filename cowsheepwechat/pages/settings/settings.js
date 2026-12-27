@@ -4,7 +4,6 @@ const STORAGE_KEY_IS_ADMIN = 'setting_is_admin'
 const STORAGE_KEY_SHOW_ALL_DEVICES = 'setting_show_all_devices'
 const STORAGE_KEY_SHOW_CONVERTED = 'setting_show_converted'
 const hdMap = require('../../utils/hd-map.js')
-const tileCache = require('../../utils/hd-tile-cache.js')
 const ADMIN_PASSWORD = '1234'
 const dataCache = require('../../config/data-cache.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
@@ -19,8 +18,7 @@ Page({
     isAdmin: false,           // 默认不是管理员
     showAllDevices: false,     // 默认不显示所有设备（仅显示visible=true的）
     showConverted: true,       // 默认显示转换（对时/配置记录显示换算后的可读内容）
-    hdMap: true,               // 默认开启高清地图（所有地图页叠加高德高清卫星瓦片）
-    tileCacheText: '未缓存',    // 农场瓦片缓存状态
+    hdMap: true,               // 默认开启高清地图（叠加腾讯高清卫星瓦片，与开发工具一致）
     mapCenterText: '—',        // 农场中心坐标（登录返回的 mapcenter 属性）
     showFarmCoord: false,      // "农场坐标"行是否显示（用户 level<=1 才显示）
     wifiSsid: '',
@@ -72,7 +70,6 @@ Page({
     this.setData({ showFarmCoord })
 
     this._readMapCenter()
-    this._readTileCacheStatus()
     this._readWifiSettings()
   },
 
@@ -164,15 +161,6 @@ Page({
         wx.showToast({ title: '设备专属 WiFi 已清除', icon: 'none' })
       }
     })
-  },
-
-  _readTileCacheStatus() {
-    const st = tileCache.status()
-    if (!st.radiusKm) {
-      this.setData({ tileCacheText: '未缓存' })
-    } else {
-      this.setData({ tileCacheText: st.radiusKm + '公里 · ' + st.count + '片' })
-    }
   },
 
   // 农场中心坐标：登录时服务器返回的 mapcenter 属性
@@ -438,63 +426,12 @@ Page({
     wx.showToast({ title: value ? '已显示转换时间' : '已恢复原始数据', icon: 'none', duration: 1000 })
   },
 
-  // 高清地图开关：统一控制所有地图页的高德高清卫星瓦片叠加
+  // 高清地图开关：控制所有地图页叠加腾讯高清卫星瓦片
   onHdMapChange(e) {
     const value = e.detail.value === true || e.detail.value === 'true'
     this.setData({ hdMap: value })
     hdMap.setEnabled(value)
     wx.showToast({ title: value ? '已开启高清地图' : '已关闭高清地图', icon: 'none', duration: 1000 })
-  },
-
-  // 农场瓦片缓存：以农场中心为圆心预缓存 5/10/20 公里高清卫星瓦片
-  onFarmTileCacheTap() {
-    const st = tileCache.status()
-    const items = ['缓存 5 公里', '缓存 10 公里', '缓存 20 公里']
-    if (st.count) items.push('清除缓存')
-    wx.showActionSheet({
-      itemList: items,
-      success: (res) => {
-        const i = res.tapIndex
-        if (i === 3) {
-          wx.showModal({
-            title: '清除农场瓦片缓存',
-            content: '将删除已缓存的 ' + st.count + ' 片瓦片，之后地图将重新下载。',
-            success: (r) => {
-              if (r.confirm) {
-                tileCache.clear()
-                this._readTileCacheStatus()
-                wx.showToast({ title: '已清除缓存', icon: 'none' })
-              }
-            }
-          })
-          return
-        }
-        const radiusKm = [5, 10, 20][i]
-        this._startTileCache(radiusKm)
-      }
-    })
-  },
-
-  _startTileCache(radiusKm) {
-    const that = this
-    wx.showLoading({ title: '准备缓存...', mask: true })
-    tileCache.prefetch(radiusKm, {
-      onProgress(done, total) {
-        wx.showLoading({ title: '缓存中 ' + done + '/' + total, mask: true })
-        that.setData({ tileCacheText: '缓存中 ' + done + '/' + total })
-      },
-      onDone(result) {
-        wx.hideLoading()
-        that._readTileCacheStatus()
-        if (!result.ok) {
-          wx.showToast({ title: result.msg || '缓存失败', icon: 'none', duration: 2000 })
-        } else if (result.failed > 0) {
-          wx.showToast({ title: '完成 ' + result.downloaded + ' 片，失败 ' + result.failed + ' 片', icon: 'none', duration: 2500 })
-        } else {
-          wx.showToast({ title: '已缓存 ' + result.total + ' 片', icon: 'none', duration: 2000 })
-        }
-      }
-    })
   },
 
   // 管理员开关 — 开启需密码，关闭直接关

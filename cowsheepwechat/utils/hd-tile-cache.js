@@ -1,11 +1,10 @@
-// 农场周围高德卫星瓦片本地持久化缓存（与 utils/hd-map.js 配套，所有地图页共享）。
-// 以登录返回的 mapcenter 为圆心、按半径预缓存 15 级瓦片（THRESHOLD=15，高清叠加起始级别），
-// 下载到 USER_DATA_PATH/hdtile/ 下；地图页加载瓦片时优先命中本地文件，未命中则下载并自动沉淀。
+// 腾讯卫星瓦片本地持久化缓存（与 utils/hd-map.js 配套，所有地图页共享）。
+// 下载到 USER_DATA_PATH/hdtile_tx/ 下；地图页加载瓦片时优先命中本地文件，未命中则下载并自动沉淀。
 const { wgs84ToGcj02 } = require('./coord-transform.js')
 
 const ZOOM = 15            // 预缓存级别：覆盖最广、体积可控（5/10/20km ≈ 65/260/1046 片）
 const CONC = 6             // 预缓存并发下载数
-const DIR = () => (wx.env.USER_DATA_PATH || '') + '/hdtile'
+const DIR = () => (wx.env.USER_DATA_PATH || '') + '/hdtile_tx'
 const META = () => DIR() + '/meta.json'
 
 let _known = null          // 已缓存 key 集合（按目录实扫，避免索引与实际不一致）
@@ -46,8 +45,12 @@ function tileToBounds(tx, ty, zoom) {
 }
 
 function tileUrl(x, y, z) {
-  const s = ((x + y) % 4) + 1
-  return 'https://webst0' + s + '.is.autonavi.com/appmaptile?style=6&x=' + x + '&y=' + y + '&z=' + z
+  const n = Math.pow(2, z)
+  const reverseY = n - 1 - y
+  const sx = Math.floor(x / 16)
+  const sy = Math.floor(reverseY / 16)
+  const s = (x + y) % 4
+  return 'https://p' + s + '.map.gtimg.com/sateTiles/' + z + '/' + sx + '/' + sy + '/' + x + '_' + reverseY + '.jpg?version=400'
 }
 
 // 读农场中心（登录返回的 mapcenter），WGS-84 → GCJ-02，与高德瓦片/地图坐标系一致

@@ -262,6 +262,7 @@ page {
 
 .context-line, .deploy-row { display: flex; justify-content: space-between; align-items: center; }
 .context-line { color: #65766d; font-size: 22rpx; margin-top: 8rpx; }
+.auto-info { margin-top: 8rpx; padding: 12rpx 16rpx; border-radius: 12rpx; background: #edf7f1; color: #254a3b; font-size: 22rpx; line-height: 1.55; }
 .action { color: #087e51; padding: 12rpx 0 12rpx 16rpx; }
 .deployment { background: #eef7f3; border-radius: 16rpx; padding: 20rpx; margin-bottom: 14rpx; font-size: 24rpx; color: #325444; line-height: 1.6; }
 .deploy-row { margin-top: 16rpx; }
