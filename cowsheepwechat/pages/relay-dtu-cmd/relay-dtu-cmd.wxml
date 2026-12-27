@@ -13,7 +13,7 @@
     <view wx:if="{{scope === 'one'}}">
       <view class="rm-line">
         <input class="rm-input" value="{{remoteName}}" maxlength="15" placeholder="中继名，如 v3-105" bindinput="onRemoteName" disabled="{{scanning || showConfigModal}}"/>
-        <button class="rm-scan" bindtap="onScanRelays" disabled="{{scanning || sending || waiting}}">{{scanning ? '搜索中…' : '搜索附近'}}</button>
+        <button class="rm-scan" bindtap="onScanRelays" disabled="{{scanning || sending || waiting}}">{{scanning ? '搜索中…' : (nearby.length ? '再扫一次' : '搜索附近')}}</button>
       </view>
       <view wx:for="{{nearby}}" wx:key="name" class="rm-device {{remoteName === item.name ? 'rm-selected' : ''}}" data-name="{{item.name}}" bindtap="onRemoteName">
         <text>{{item.name}} {{item.alias}}</text><text wx:if="{{item.rssi !== null}}">{{item.rssi}} dBm</text>

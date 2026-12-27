@@ -39,10 +39,13 @@ Page({
     wifiPass: '',
     wifiSending: false,
     loraHzValue: 433,     // LoRa 频段：433↔915 切换
-    // 中继名选择弹层（getallinfo 发现多个中继时由中继经蓝牙发来列表）
+    // 中继名选择弹层（雷达扫描逐步点亮 [ALLINFO] + rlist 收尾合并）
     relaySheetShow: false,
     pullImportant: false,
     relayNames: [],
+    radarScanning: false,
+    radarCountdown: 10,
+    radarRounds: 0,
     readInfoSheetShow: false,
     readinfoIndex: 0,
     readinfoOptions: relayInfo.options,
@@ -51,6 +54,9 @@ Page({
 
   _scanTimer: null,       // 扫描超时定时器
   _relaySeqSeen: 0,       // 已处理的中继名列表序号（避免同一批列表重复弹框）
+  _radarSeqSeen: 0,       // 已同步的雷达累积发现表序号
+  _radarTimer: null,      // 雷达 10s 扫描窗口计时
+  _radarTickTimer: null,  // 雷达倒计时 1s 定时器
   _wifiSeqSeen: 0,        // 已处理的 WiFi 回报序号（避免同一条反馈重复弹框）
 
   _deviceRenameMap: {},   // deviceId -> 云端别名（用于记录列表显示 设备(别名)）
@@ -65,6 +71,7 @@ Page({
     // 进入页面把已处理序号对齐到当前全局序号：上次已关闭的中继列表不再重复弹框。
     // （页面实例重建后 _relaySeqSeen 会归零，若不对齐，历史 relaylist 会再次触发弹框）
     this._relaySeqSeen = bleManager.getState().relayListSeq || 0
+    this._radarSeqSeen = bleManager.getState().discoveredRelaysSeq || 0
     // 读取"显示转换"设置，供列表解析时对时/设置记录时间转明文
     this._readShowConverted()
     // 加载云端设备别名表（deviceId -> rename），用于列表显示 设备(别名)
@@ -90,6 +97,7 @@ Page({
     if (this._fromManagement) {
       this._fromManagement = false
       this._relaySeqSeen = bleManager.getState().relayListSeq || 0
+      this._radarSeqSeen = bleManager.getState().discoveredRelaysSeq || 0
     }
     // 订阅全局状态：每次状态变化（收到数据、连接变化）自动刷新
     if (!this._onBleUpdateBound) {
@@ -124,6 +132,7 @@ Page({
     // 注意：不再断开蓝牙，连接与数据接收由全局 manager 保持
     if (this._onBleUpdateBound) bleManager.unsubscribe(this._onBleUpdateBound)
     if (this._scanTimer) { clearTimeout(this._scanTimer); this._scanTimer = null }
+    this._clearRadarTimers()
     wx.stopBluetoothDevicesDiscovery({ complete: () => {} })
     if (this._onDeviceFound) {
       try { wx.offBluetoothDeviceFound(this._onDeviceFound) } catch (e) { /* ignore */ }
@@ -138,11 +147,20 @@ Page({
   // 将全局状态同步到页面 data
   _syncFromManager() {
     const s = bleManager.getState()
-    // getallinfo 发现中继(1个或多个)：中继经蓝牙发来 relaylist(含信号强度)，弹列表让用户选一个转发 ONEBYONE
+    // 雷达逐条点亮：[ALLINFO] 每来一个中继就追加到累积列表，rlist 收尾也合并进同一表
+    if (s.discoveredRelaysSeq > this._radarSeqSeen) {
+      this._radarSeqSeen = s.discoveredRelaysSeq
+      if (this.data.relaySheetShow) {
+        this.setData({ relayNames: this._decorateRelayList(s.discoveredRelays) })
+      }
+    }
+    // getallinfo 窗口结束回传 rlist：结束雷达扫描态；若弹层未开则补开让用户选 ONEBYONE 目标
     if (s.relayListSeq > this._relaySeqSeen) {
       this._relaySeqSeen = s.relayListSeq
-      if (s.relayList && s.relayList.length >= 1) {
-        this.setData({ relaySheetShow: true, relayNames: this._decorateRelayList(s.relayList) })
+      this._clearRadarTimers()
+      if (this.data.radarScanning) this.setData({ radarScanning: false, radarCountdown: 0 })
+      if (s.relayList && s.relayList.length >= 1 && !this.data.relaySheetShow) {
+        this.setData({ relaySheetShow: true, relayNames: this._decorateRelayList(s.discoveredRelays) })
       }
     }
     // ESP32 WiFi 配网回报：连接中弹 toast，成功/失败/断开弹反馈框
@@ -355,18 +373,40 @@ Page({
     }
   },
 
-  // 中继列表附上云端别名（与记录列表 设备(别名) 一致；无别名/同名/- 不显示）
+  // 中继列表附上云端别名与雷达光点坐标（与记录列表 设备(别名) 一致；无别名/同名/- 不显示）
   _decorateRelayList(list) {
     const map = this._deviceRenameMap || {}
     return (list || []).map(r => {
       const al = map[r.name] || ''
+      const pos = this._radarBlipPos(r.name, r.rssi)
       return {
         name: r.name,
         rssi: r.rssi,
         snr: r.snr,
-        alias: (al && al !== '-' && al !== r.name) ? al : ''
+        alias: (al && al !== '-' && al !== r.name) ? al : '',
+        left: pos.left,
+        top: pos.top
       }
     })
+  },
+
+  // 由中继名哈希定角度、RSSI 定半径，给雷达盘上的光点一个稳定位置（强信号更靠近中心）
+  _radarBlipPos(name, rssi) {
+    const nm = String(name || '')
+    let h = 0
+    for (let i = 0; i < nm.length; i++) h = (h * 31 + nm.charCodeAt(i)) % 360
+    const angle = h * Math.PI / 180
+    let r = 22
+    if (typeof rssi === 'number' && !isNaN(rssi)) {
+      const k = Math.max(0, Math.min(1, (-rssi - 50) / 70))
+      r = 16 + k * 30
+    } else {
+      r = 16 + (h % 26)
+    }
+    return {
+      left: (50 + r * Math.cos(angle)).toFixed(1) + '%',
+      top: (50 + r * Math.sin(angle)).toFixed(1) + '%'
+    }
   },
 
   // 加载云端设备别名表（deviceId -> rename），用于记录列表显示 设备(别名)
@@ -806,12 +846,24 @@ Page({
       wx.showToast({ title: '未找到可写入特征值', icon: 'error' })
       return
     }
+    // 明文广播 find：立即打开雷达弹层，逐条点亮 [ALLINFO] 发现的中继
+    let isRawFind = false
+    let isInfo = false
+    try {
+      const obj = JSON.parse(sendText)
+      isRawFind = obj.cmd === 'raw' && obj.value === 'find'
+      isInfo = obj.cmd === 'info'
+    } catch (e) { /* 原始文本 */ }
     bleManager.send(sendText, () => {
+      if (isRawFind) {
+        console.log('雷达扫描指令已发送:', sendText)
+        this.setData({ showCmdModal: false })
+        this._startRadarScan(false)
+        return
+      }
       wx.showToast({ title: '指令已发送 → ' + deviceId, icon: 'success' })
       console.log('BLE指令已发送:', sendText)
       // 本机的命令回复不属于 LoRa 收包，切回全部消息以免被默认筛选隐藏。
-      let isInfo = false
-      try { isInfo = JSON.parse(sendText).cmd === 'info' } catch (e) { /* 原始文本 */ }
       if (isInfo) {
         this._seenKeys = null
         this.setData({ showCmdModal: false, loraRxOnly: false, displayMode: 'list' }, () => this._syncFromManager())
@@ -882,8 +934,60 @@ Page({
     } catch (err) { console.warn('保存中继回传偏好失败', err) }
   },
   onCloseRelaySheet() {
-    this.setData({ relaySheetShow: false })
+    this._clearRadarTimers()
+    this.setData({ relaySheetShow: false, radarScanning: false, radarCountdown: 0 })
   },
+
+  // ===== 雷达扫描（明文广播 find 的交互） =====
+  _clearRadarTimers() {
+    if (this._radarTimer) { clearTimeout(this._radarTimer); this._radarTimer = null }
+    if (this._radarTickTimer) { clearInterval(this._radarTickTimer); this._radarTickTimer = null }
+  },
+
+  // 打开雷达弹层并启动 10s 扫描态；isRescan=true 时保留已发现的中继，累积补扫
+  _startRadarScan(isRescan) {
+    if (!isRescan) bleManager.resetDiscoveredRelays()
+    const s = bleManager.getState()
+    this._radarSeqSeen = s.discoveredRelaysSeq || 0
+    this._relaySeqSeen = s.relayListSeq || 0
+    this._clearRadarTimers()
+    this.setData({
+      relaySheetShow: true,
+      radarScanning: true,
+      radarCountdown: 10,
+      radarRounds: (this.data.radarRounds || 0) + 1,
+      relayNames: this._decorateRelayList(s.discoveredRelays)
+    })
+    this._radarTickTimer = setInterval(() => {
+      const left = Math.max(0, (this.data.radarCountdown || 0) - 1)
+      this.setData({ radarCountdown: left })
+      if (left <= 0) { clearInterval(this._radarTickTimer); this._radarTickTimer = null }
+    }, 1000)
+    this._radarTimer = setTimeout(() => {
+      this._radarTimer = null
+      this._clearRadarTimers()
+      this.setData({ radarScanning: false, radarCountdown: 0 })
+    }, 10000)
+  },
+
+  // 再扫一次：重新发 raw find 补扫漏掉的中继，结果累积合并不清空
+  onRadarRescan() {
+    if (this.data.radarScanning) return
+    const deviceId = this.data.connectedDeviceName
+    if (!deviceId || !bleManager.getState().writeDeviceInfo) {
+      wx.showToast({ title: '未连接蓝牙设备', icon: 'none' })
+      return
+    }
+    const sendText = JSON.stringify({ cmd: 'raw', value: 'find', deviceId, time: 0 })
+    bleManager.send(sendText, () => {
+      console.log('雷达补扫指令已发送:', sendText)
+      this._startRadarScan(true)
+    }, (err) => {
+      console.error('雷达补扫失败:', err)
+      wx.showToast({ title: '发送失败', icon: 'error' })
+    })
+  },
+
   // 选中某个中继名：用明文广播发 "<name>|pull[|125]"，目标中继认出后回放缓存
   onSelectRelay(e) {
     const name = e.currentTarget.dataset.name
@@ -904,7 +1008,8 @@ Page({
     bleManager.send(sendText, () => {
       wx.showToast({ title: (important ? '已请求重要数据 · ' : '已请求全部数据 · ') + name, icon: 'none' })
       console.log('ONEBYONE 指令已发送:', sendText)
-      this.setData({ relaySheetShow: false })
+      this._clearRadarTimers()
+      this.setData({ relaySheetShow: false, radarScanning: false, radarCountdown: 0 })
     }, (err) => {
       console.error('ONEBYONE 指令发送失败:', err)
       wx.showToast({ title: '发送失败', icon: 'error' })

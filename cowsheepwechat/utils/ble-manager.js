@@ -42,8 +42,10 @@ const state = {
   loraRxQueue: [],           // [LORA RX] 纯文本队列（与 loraRxList 同步，便于上传/处理）
   cmdDeviceRawList: [],      // 指令弹窗设备原始列表
   cmdDeviceList: [],         // 指令弹窗显示列表（含 RENAME）
-  relayList: [],             // getallinfo 发现的中继名列表（供选择 ONEBYONE 目标）
+  relayList: [],             // getallinfo 窗口结束回传的中继名列表（权威收尾，供选择 ONEBYONE 目标）
   relayListSeq: 0,           // 列表更新序号，页面据此判断是否为新一批（避免重复弹框）
+  discoveredRelays: [],      // 雷达扫描累积去重中继表：[ALLINFO] 逐条点亮 + rlist 收尾合并
+  discoveredRelaysSeq: 0,    // 累积表更新序号，页面据此逐条刷新雷达列表
   wifiStatus: null,          // 最近一条 [WIFI] 配网回报 { state, ssid, detail, seq, ts }
   wifiStatusSeq: 0           // 回报序号，页面据此判断是否为新反馈（避免重复弹框）
 }
@@ -70,6 +72,8 @@ function getState() {
     cmdDeviceList: state.cmdDeviceList,
     relayList: state.relayList,
     relayListSeq: state.relayListSeq,
+    discoveredRelays: state.discoveredRelays,
+    discoveredRelaysSeq: state.discoveredRelaysSeq,
     wifiStatus: state.wifiStatus,
     wifiStatusSeq: state.wifiStatusSeq
   }
@@ -528,6 +532,8 @@ function handleBleData(res) {
         }
         return { name: String(r), rssi: null, snr: null }
       })
+      // 窗口结束的权威收尾：合并进累积去重表（补回可能漏掉的 [ALLINFO] 行）
+      state.relayList.forEach(r => upsertDiscoveredRelay(r.name, r.rssi, r.snr))
       state.relayListSeq++   // 序号递增，页面据此弹新框
       console.log('[蓝牙] relaylist 中继名:', state.relayList.map(x => x.name).join(', '))
     }
@@ -549,6 +555,49 @@ function handleBleData(res) {
   collectLoraRx(msg)
   // 解析 ESP32 的 [WIFI] 配网回报，供蓝牙首页弹窗反馈
   collectWifiStatus(msg)
+  // 解析 [ALLINFO] name|<dev> rssi=.. snr=.. 增量行，逐条点亮雷达中继表
+  collectAllInfo(msg)
+  emit()
+}
+
+// 累积去重写入雷达发现表；同一中继名只更新信号，seq 仅在新增或信号变化时递增。
+function upsertDiscoveredRelay(name, rssi, snr) {
+  if (!name) return false
+  const list = state.discoveredRelays
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].name === name) {
+      if (list[i].rssi === rssi && list[i].snr === snr) return false
+      list[i].rssi = rssi
+      list[i].snr = snr
+      list[i].ts = Date.now()
+      state.discoveredRelaysSeq++
+      return true
+    }
+  }
+  list.push({ name: name, rssi: rssi, snr: snr, ts: Date.now() })
+  state.discoveredRelaysSeq++
+  return true
+}
+
+// 解析 "[ALLINFO] name|<dev> rssi=<int> snr=<int>" 逐条回报；
+// 固件 centen_debug_printf 的 [ALLINFO] 行经 BLE force queue 强推，无视 syncing 门控。
+// 一次 notify 可能含多行，逐行解析。忽略 "[ALLINFO] window closed..." 等其它行。
+function collectAllInfo(msg) {
+  if (!msg) return
+  const lines = String(msg).split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim()
+    const m = t.match(/^\[ALLINFO\]\s*name\|([A-Za-z0-9_\-\.]+)\s+rssi=(-?\d+)\s+snr=(-?\d+)/)
+    if (!m) continue
+    upsertDiscoveredRelay(m[1], Number(m[2]), Number(m[3]))
+  }
+}
+
+// 开始一轮全新雷达扫描时清零累积表（补扫/再扫一次不清零，保留已发现的中继）
+function resetDiscoveredRelays() {
+  if (state.discoveredRelays.length === 0) return
+  state.discoveredRelays = []
+  state.discoveredRelaysSeq++
   emit()
 }
 
@@ -1379,6 +1428,7 @@ module.exports = {
   sendWifiConfig,
   sendWifiAlert,
   getWifiAlert,
+  resetDiscoveredRelays,
   sendAliyunTriple,
   toggleSync,
   toggleCenterUpload,

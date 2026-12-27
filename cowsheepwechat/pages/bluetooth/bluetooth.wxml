@@ -150,12 +150,28 @@
     </scroll-view>
   </view>
 
-  <!-- 中继名选择弹层：getallinfo 发现中继(1个或多个)时，选一个让中继转发 ONEBYONE -->
+  <!-- 中继名选择弹层：雷达扫描逐条点亮 [ALLINFO]，选一个让中继回放 ONEBYONE -->
   <view class="cmd-modal" wx:if="{{relaySheetShow}}">
     <view class="cmd-mask" bindtap="onCloseRelaySheet"></view>
     <view class="cmd-dialog pull-dialog">
       <view class="cmd-close" bindtap="onCloseRelaySheet">✕</view>
       <view class="cmd-title">回传中继缓存</view>
+      <view class="radar-wrap">
+        <view class="radar-scope {{radarScanning ? 'is-scanning' : ''}}">
+          <view class="radar-ring radar-ring-1"></view>
+          <view class="radar-ring radar-ring-2"></view>
+          <view class="radar-ring radar-ring-3"></view>
+          <view class="radar-axis radar-axis-x"></view>
+          <view class="radar-axis radar-axis-y"></view>
+          <view class="radar-sweep" wx:if="{{radarScanning}}"></view>
+          <view class="radar-center">📡</view>
+          <view class="radar-blip" wx:for="{{relayNames}}" wx:key="name" style="left:{{item.left}};top:{{item.top}}"></view>
+        </view>
+        <view class="radar-status">
+          <text wx:if="{{radarScanning}}">雷达扫描中 · {{radarCountdown}}s</text>
+          <text wx:else>扫描结束 · 第 {{radarRounds}} 轮</text>
+        </view>
+      </view>
       <view class="pull-modes">
         <button class="pull-mode {{!pullImportant ? 'is-active' : ''}}" data-mode="all" bindtap="onPullMode">全部数据</button>
         <button class="pull-mode {{pullImportant ? 'is-active' : ''}}" data-mode="important" bindtap="onPullMode">重要数据</button>
@@ -163,6 +179,7 @@
       <view wx:if="{{pullImportant}}" class="pull-hint pull-warn">最新优先，仅回传 1、2、5 类。其他类型直接清除，无法补取。</view>
       <view wx:else class="pull-hint">最新优先，逐条回传并清除所选中继的缓存。</view>
       <view class="cmd-label">发现 {{relayNames.length}} 个中继，请选择</view>
+      <view class="radar-empty" wx:if="{{relayNames.length === 0}}">{{radarScanning ? '正在通过 LoRa 寻找周边中继…' : '暂未发现其他中继，可点「再扫一次」补扫'}}</view>
       <view class="relay-opt" wx:for="{{relayNames}}" wx:key="name" data-name="{{item.name}}" bindtap="onSelectRelay">
         <view class="relay-opt-left">
           <text class="relay-opt-name">📡 {{item.name}}</text>
@@ -171,6 +188,7 @@
         <text class="relay-opt-signal" wx:if="{{item.rssi !== null}}">RSSI {{item.rssi}} · SNR {{item.snr}}</text>
         <text class="relay-opt-arrow">›</text>
       </view>
+      <button class="radar-rescan" bindtap="onRadarRescan" disabled="{{radarScanning}}">{{radarScanning ? '扫描中…' : '再扫一次（补扫漏掉的中继）'}}</button>
     </view>
   </view>
 

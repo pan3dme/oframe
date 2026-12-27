@@ -77,6 +77,7 @@ Page({
 
   onShow() {
     ble.init()
+    this._radarSeq = ble.getState().discoveredRelaysSeq || 0
     if (!this._listener) this._listener = state => this._syncLink(state)
     ble.subscribe(this._listener)
     this._syncLink(ble.getState())
@@ -106,6 +107,7 @@ Page({
     if (useBle !== this.data.useBle || id !== this._link || name !== this.data.bleName) {
       this._link = id
       this._seq = s.relayListSeq
+      this._radarSeq = s.discoveredRelaysSeq || 0
       this._latest = s.receivedList && s.receivedList[0]
       clearTimeout(this._scanTimer)
       // Switching transports invalidates the previous draft and pending confirmations.
@@ -113,12 +115,20 @@ Page({
       return
     }
     if (!id) return
+    const nearbyOf = list => (list || []).filter(x => validName(x.name) && x.name !== bare(name))
+      .map(x => Object.assign({}, x, { alias: (this._aliases || {})[x.name] || '' }))
+    // [ALLINFO] 逐条点亮：扫描中实时刷新附近中继列表（rlist 收尾也合入同一累积表）
+    if (s.discoveredRelaysSeq !== this._radarSeq) {
+      this._radarSeq = s.discoveredRelaysSeq
+      if (this.data.scanning) {
+        this.setData({ nearby: nearbyOf(s.discoveredRelays) })
+      }
+    }
     if (s.relayListSeq !== this._seq) {
       this._seq = s.relayListSeq
       if (this.data.scanning) {
         clearTimeout(this._scanTimer)
-        const nearby = (s.relayList || []).filter(x => validName(x.name) && x.name !== bare(name))
-          .map(x => Object.assign({}, x, { alias: (this._aliases || {})[x.name] || '' }))
+        const nearby = nearbyOf(s.discoveredRelays)
         this.setData({ nearby, scanning: false })
         this.addLog('info', '找到 ' + nearby.length + ' 台其他中继')
       }
@@ -218,8 +228,12 @@ Page({
   },
   onScanRelays() {
     if (this.data.scanning || this.data.sending || this.data.waiting) return
+    // 首次搜索清零累积表；再次点「搜索附近」为补扫，保留已发现的中继
+    if (!this.data.nearby.length) ble.resetDiscoveredRelays()
     this._resetRoute({ remoteName: '', nearby: [] })
-    this._seq = ble.getState().relayListSeq
+    const s = ble.getState()
+    this._seq = s.relayListSeq
+    this._radarSeq = s.discoveredRelaysSeq
     // 用明文广播协议发 "find"：本机中继发 find 并开 7s 窗口收集 name|，回传 rlist
     this._sendBle({ cmd: 'raw', value: 'find', time: 0 }, '搜索中继', () => {
       this.setData({ scanning: true })
