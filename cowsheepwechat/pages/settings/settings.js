@@ -8,6 +8,7 @@ const tileCache = require('../../utils/hd-tile-cache.js')
 const ADMIN_PASSWORD = '1234'
 const dataCache = require('../../config/data-cache.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
+const wifiProvision = require('../../utils/wifi-provision.js')
 
 // 中继DTU指令转发云函数地址（与 中继DTU指令页/地图中心一致）
 const RELAY_FC_URL = 'https://gpsmoveinfo.cn/fc/sendtodtucmd'
@@ -21,7 +22,13 @@ Page({
     hdMap: true,               // 默认开启高清地图（所有地图页叠加高德高清卫星瓦片）
     tileCacheText: '未缓存',    // 农场瓦片缓存状态
     mapCenterText: '—',        // 农场中心坐标（登录返回的 mapcenter 属性）
-    showFarmCoord: false       // "农场坐标"行是否显示（用户 level<=1 才显示）
+    showFarmCoord: false,      // "农场坐标"行是否显示（用户 level<=1 才显示）
+    wifiSsid: '',
+    wifiPass: '',
+    wifiAutoSync: false,
+    wifiStatusText: '未配置',
+    wifiHasConfig: false,
+    wifiOverrideCount: 0
   },
 
   _readSettings() {
@@ -66,6 +73,97 @@ Page({
 
     this._readMapCenter()
     this._readTileCacheStatus()
+    this._readWifiSettings()
+  },
+
+  _readWifiSettings() {
+    const cfg = wifiProvision.loadGlobalConfig()
+    const overrideCount = wifiProvision.getDeviceOverrideCount()
+    const hasConfig = !!cfg.ssid
+    const statusText = hasConfig
+      ? cfg.ssid + ' · 自动同步' + (cfg.enabled ? '已开启' : '已关闭')
+      : '未配置'
+    this.setData({
+      wifiSsid: cfg.ssid,
+      wifiPass: cfg.pass,
+      wifiAutoSync: cfg.enabled,
+      wifiStatusText: statusText,
+      wifiHasConfig: hasConfig,
+      wifiOverrideCount: overrideCount
+    })
+  },
+
+  onWifiSsidInput(e) {
+    this.setData({ wifiSsid: e.detail.value })
+  },
+
+  onWifiPassInput(e) {
+    this.setData({ wifiPass: e.detail.value })
+  },
+
+  onWifiAutoSyncChange(e) {
+    this.setData({ wifiAutoSync: e.detail.value === true || e.detail.value === 'true' })
+  },
+
+  _commitWifiConfig(valid, enabled) {
+    const cfg = wifiProvision.saveGlobalConfig(valid.ssid, valid.pass, enabled)
+    if (!cfg) {
+      wx.showToast({ title: '保存失败，请重试', icon: 'none' })
+      return
+    }
+    this._readWifiSettings()
+    wx.showToast({
+      title: cfg.enabled ? '已保存，自动同步已开启' : '已保存，自动同步未开启',
+      icon: 'none',
+      duration: 1800
+    })
+  },
+
+  onWifiSaveTap() {
+    const valid = wifiProvision.validateWifiCredentials(this.data.wifiSsid, this.data.wifiPass)
+    if (!valid.ok) {
+      wx.showToast({ title: valid.msg, icon: 'none' })
+      return
+    }
+    const enabled = this.data.wifiAutoSync === true || this.data.wifiAutoSync === 'true'
+    if (!valid.pass) {
+      wx.showModal({
+        title: '保存开放网络 WiFi？',
+        content: '密码为空，将按开放网络下发到中继。',
+        success: (res) => {
+          if (res.confirm) this._commitWifiConfig(valid, enabled)
+        }
+      })
+      return
+    }
+    this._commitWifiConfig(valid, enabled)
+  },
+
+  onWifiClearTap() {
+    wx.showModal({
+      title: '清除全局 WiFi 配置？',
+      content: '仅清除当前小程序本机保存的全局 WiFi 配置，设备专属配置不受影响。',
+      success: (res) => {
+        if (!res.confirm) return
+        wifiProvision.clearGlobalConfig()
+        this.setData({ wifiAutoSync: false })
+        this._readWifiSettings()
+        wx.showToast({ title: '全局 WiFi 配置已清除', icon: 'none' })
+      }
+    })
+  },
+
+  onWifiOverridesClearTap() {
+    wx.showModal({
+      title: '清除全部设备专属 WiFi？',
+      content: '清除后，各中继下次蓝牙连接将按设置页全局 WiFi 配置自动同步。',
+      success: (res) => {
+        if (!res.confirm) return
+        wifiProvision.clearDeviceOverrides()
+        this._readWifiSettings()
+        wx.showToast({ title: '设备专属 WiFi 已清除', icon: 'none' })
+      }
+    })
   },
 
   _readTileCacheStatus() {

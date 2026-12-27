@@ -862,11 +862,10 @@ Page({
       this.onCloseWifiModal()
       return
     }
-    const cmd = wifiProvision.buildWifiCommand(ssid, pass, deviceId)
     this.setData({ wifiSending: true })
-    bleManager.send(cmd, () => {
+    bleManager.sendWifiConfig(ssid, pass, () => {
       this.setData({ showWifiModal: false, wifiSending: false })
-      wx.showToast({ title: '已下发配网，等待中继反馈', icon: 'none', duration: 2000 })
+      wx.showToast({ title: '已下发配网，并缓存为当前中继专属配置', icon: 'none', duration: 2000 })
     }, () => {
       this.setData({ wifiSending: false })
       wx.showToast({ title: '发送失败', icon: 'error' })

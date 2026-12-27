@@ -11,6 +11,7 @@ const STORAGE_KEY_AUTO_UPLOAD = 'bt_auto_upload'
 const dataCache = require('../config/data-cache.js')
 const farm = require('./farm-scope.js')
 const aliyunProvision = require('./aliyun-provision.js')
+const wifiProvision = require('./wifi-provision.js')
 
 // LoRa 业务数据行前缀：中心收到的 [LORA RX] 与中继转发的 [RELAY] 待遇完全一致。
 // 统一识别，供声音/缓存/解析/下游复用。
@@ -166,12 +167,32 @@ function abToHex(buffer) {
   return hexArr.join(' ')
 }
 
-// 文本转 ArrayBuffer
+// 文本转 ArrayBuffer（标准 UTF-8，避免全角括号等非 ASCII 字符被截成控制字节）
 function textToAb(text) {
   if (!text) return new ArrayBuffer(0)
-  const uint8 = new Uint8Array(text.length)
-  for (let i = 0; i < text.length; i++) { uint8[i] = text.charCodeAt(i) }
-  return uint8.buffer
+  const s = String(text)
+  const bytes = []
+  for (let i = 0; i < s.length; i++) {
+    let code = s.charCodeAt(i)
+    if (code >= 0xD800 && code <= 0xDBFF && i + 1 < s.length) {
+      const next = s.charCodeAt(i + 1)
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        code = 0x10000 + ((code - 0xD800) << 10) + (next - 0xDC00)
+        i++
+      }
+    }
+    if (code < 0x80) {
+      bytes.push(code)
+    } else if (code < 0x800) {
+      bytes.push(0xC0 | (code >> 6), 0x80 | (code & 0x3F))
+    } else if (code < 0x10000) {
+      bytes.push(0xE0 | (code >> 12), 0x80 | ((code >> 6) & 0x3F), 0x80 | (code & 0x3F))
+    } else {
+      bytes.push(0xF0 | (code >> 18), 0x80 | ((code >> 12) & 0x3F),
+        0x80 | ((code >> 6) & 0x3F), 0x80 | (code & 0x3F))
+    }
+  }
+  return new Uint8Array(bytes).buffer
 }
 
 // 播放蓝牙接收提示音（开关在设置页面控制）
@@ -336,13 +357,13 @@ function setupCharacteristics(session, serviceId) {
           const syncText = JSON.stringify({ syncing: false, time: getApp().formatTime() })
           send(syncText, () => {
             console.log('连接后同步时间已发送:', syncText)
-            sendConnectedAliyunTriple(session)
+            sendConnectedProvision(session)
           }, (err) => {
             console.warn('连接后同步时间发送失败:', err)
-            sendConnectedAliyunTriple(session)
+            sendConnectedProvision(session)
           })
         } else {
-          sendConnectedAliyunTriple(session)
+          sendConnectedProvision(session)
         }
       }
       emit()
@@ -799,6 +820,56 @@ function send(text, onSuccess, onFail) {
       console.error('BLE写入失败:', err)
       if (onFail) onFail(err)
     }
+  })
+}
+
+// ========== WiFi 配置蓝牙下发 ==========
+// 蓝牙连接后自动下发配置：全局自动开关打开时，设备专属配置优先于全局配置。
+function sendConnectedWifiConfig(session, done) {
+  const finish = typeof done === 'function' ? done : function () {}
+  if (!session || session !== activeSession || !state.writeDeviceInfo) {
+    finish()
+    return
+  }
+  const cfg = wifiProvision.resolveConfigForConnected(state.connectedDeviceName)
+  if (!cfg) {
+    finish()
+    return
+  }
+  const cmd = wifiProvision.buildWifiCommand(cfg.ssid, cfg.pass, state.connectedDeviceName, { auto: true })
+  send(cmd, () => {
+    console.log('[WIFI] 自动同步已下发:', cfg.source === 'device' ? '设备专属' : '全局', cfg.ssid)
+    finish()
+  }, (err) => {
+    console.warn('[WIFI] 自动同步下发失败:', cfg.ssid, err)
+    finish()
+  })
+}
+
+function sendConnectedProvision(session) {
+  sendConnectedWifiConfig(session, () => sendConnectedAliyunTriple(session))
+}
+
+// 页面手动配网：下发成功后缓存为当前中继专属配置，后续自动同步优先使用。
+function sendWifiConfig(ssid, pass, onSuccess, onFail) {
+  const v = wifiProvision.validateWifiCredentials(ssid, pass)
+  if (!v.ok) {
+    if (onFail) onFail(new Error(v.msg))
+    return
+  }
+  if (!state.writeDeviceInfo) {
+    if (onFail) onFail(new Error('未找到可写入特征值'))
+    return
+  }
+  const connectedName = state.connectedDeviceName
+  const cmd = wifiProvision.buildWifiCommand(v.ssid, v.pass, connectedName)
+  send(cmd, () => {
+    const saved = wifiProvision.saveDeviceOverride(connectedName, v.ssid, v.pass)
+    if (saved) console.log('[WIFI] 已缓存为当前中继专属配置:', wifiProvision.relayStorageKey(connectedName), v.ssid)
+    if (onSuccess) onSuccess(saved)
+  }, (err) => {
+    console.warn('[WIFI] 手动配网下发失败:', v.ssid, err)
+    if (onFail) onFail(err)
   })
 }
 
@@ -1261,6 +1332,7 @@ module.exports = {
   connect,
   disconnect,
   send,
+  sendWifiConfig,
   sendAliyunTriple,
   toggleSync,
   toggleCenterUpload,

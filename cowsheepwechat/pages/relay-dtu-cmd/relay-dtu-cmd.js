@@ -559,12 +559,11 @@ Page({
       this.onCloseWifiModal()
       return
     }
-    const cmd = wifiProvision.buildWifiCommand(ssid, pass, deviceId)
     this.setData({ wifiSending: true })
-    ble.send(cmd, () => {
+    ble.sendWifiConfig(ssid, pass, () => {
       this.setData({ showWifiModal: false, wifiSending: false })
-      this.addLog('info', 'WiFi 配网已下发 · ' + ssid)
-      wx.showToast({ title: '已下发配网，等待中继反馈', icon: 'none', duration: 2000 })
+      this.addLog('info', 'WiFi 配网已下发并缓存为当前中继专属配置 · ' + ssid)
+      wx.showToast({ title: '已下发配网，并缓存为当前中继专属配置', icon: 'none', duration: 2000 })
     }, () => {
       this.setData({ wifiSending: false })
       this.addLog('error', 'WiFi 配网发送失败')

@@ -67,6 +67,8 @@ bool centen_peek_status(char *out, size_t size);
 void centen_feed_debug(uint8_t byte);
 void centen_feed_ble(uint8_t byte);
 void centen_feed_dtu(uint8_t byte);
+/* Aliyun property/set downlink JSON, parsed like a DTU command frame. */
+void centen_feed_aliyun(const char *payload);
 
 /* Called by centen_radio.cpp on SX1262 receive. */
 void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr);

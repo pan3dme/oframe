@@ -446,6 +446,12 @@ static bool aliyun_publish_sink(const char *params) {
     return true;
 }
 
+static void aliyun_downlink_sink(const char *topic, const char *payload) {
+    if (!topic || !payload) return;
+    if (!strstr(topic, AliyunIoTSDK::ALINK_TOPIC_PROP_SET)) return;
+    centen_feed_aliyun(payload);
+}
+
 static void service_aliyun(void) {
     uint32_t now = millis();
     if (!centen_wifi_connected()) {
@@ -502,6 +508,7 @@ void setup() {
     digitalWrite(PA_TX_EN, LOW);
 
     centen_set_aliyun_sink(aliyun_publish_sink);
+    AliyunIoTSDK::setDownlinkCallback(aliyun_downlink_sink);
     centen_init(&Serial2);
     centen_radio_init();
 

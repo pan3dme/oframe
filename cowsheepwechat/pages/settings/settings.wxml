@@ -62,6 +62,36 @@
     </view>
   </view>
 
+  <!-- 中继 WiFi 配置（仅本机保存） -->
+  <view class="section">
+    <view class="section-title">中继 WiFi 配置（仅本机保存）</view>
+    <view class="wifi-input-row">
+      <text class="wifi-input-label">WiFi 名称</text>
+      <input class="wifi-input" value="{{wifiSsid}}" placeholder="输入路由器 WiFi 名称" bindinput="onWifiSsidInput" />
+    </view>
+    <view class="wifi-input-row">
+      <text class="wifi-input-label">WiFi 密码</text>
+      <input class="wifi-input" password="{{true}}" value="{{wifiPass}}" placeholder="开放网络可留空" bindinput="onWifiPassInput" />
+    </view>
+    <view class="setting-row">
+      <view class="setting-left">
+        <text class="setting-icon">📡</text>
+        <text class="setting-label">连接蓝牙自动同步</text>
+      </view>
+      <switch checked="{{wifiAutoSync}}" bindchange="onWifiAutoSyncChange" color="#07c160" />
+    </view>
+    <view class="wifi-note">仅保存在当前小程序，不同步云端。蓝牙连接中继后自动下发：设备专属配置（蓝牙页手动配网缓存）优先，其次使用这里的全局配置；相同配置中继不会重连 WiFi。</view>
+    <view class="wifi-status-row">
+      <text class="wifi-status">当前：{{wifiStatusText}}</text>
+      <view class="wifi-link-btn" wx:if="{{wifiHasConfig}}" bindtap="onWifiClearTap">清除全局</view>
+    </view>
+    <view class="wifi-status-row" wx:if="{{wifiOverrideCount > 0}}">
+      <text class="wifi-status">设备专属：{{wifiOverrideCount}} 台中继</text>
+      <view class="wifi-link-btn danger" bindtap="onWifiOverridesClearTap">清除全部专属</view>
+    </view>
+    <view class="wifi-save-btn" bindtap="onWifiSaveTap">保存 WiFi 配置</view>
+  </view>
+
   <!-- 权限设置 -->
   <view class="section">
     <view class="section-title">权限设置</view>

@@ -75,9 +75,9 @@
         </view>
         <view class="action-input-row">
           <text class="action-input-label">密码</text>
-          <input class="action-input" value="{{wifiPass}}" placeholder="开放网络可留空" bindinput="onWifiPassInput" />
+          <input class="action-input" password="{{true}}" value="{{wifiPass}}" placeholder="开放网络可留空" bindinput="onWifiPassInput" />
         </view>
-        <view class="action-hint">仅 ESP32 中继支持；连接成功/失败会通过蓝牙弹窗反馈。</view>
+        <view class="action-hint">仅 ESP32 中继支持。下发成功后会缓存为当前中继专属 WiFi（仅本机），以后连接优先使用并覆盖设置页全局 WiFi；连接结果由蓝牙弹窗反馈。</view>
       </view>
       <view class="modal-footer">
         <button class="modal-btn modal-btn-cancel" bindtap="onCloseWifiModal">取消</button>

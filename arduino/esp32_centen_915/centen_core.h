@@ -67,6 +67,8 @@ bool centen_peek_status(char *out, size_t size);
 void centen_feed_debug(uint8_t byte);
 void centen_feed_ble(uint8_t byte);
 void centen_feed_dtu(uint8_t byte);
+/* Aliyun property/set downlink JSON, parsed like a DTU command frame. */
+void centen_feed_aliyun(const char *payload);
 
 /* Called by centen_radio.cpp on SX1262 receive. */
 void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr);
@@ -84,8 +86,8 @@ bool centen_lora_enabled(void);
 uint32_t centen_freq_hz(void);
 uint8_t centen_tx_power(void);
 const char *centen_device_name(void);
-/* LoRa �6X
-P10~100ؤ100	1 DTU � cache �nvE */
+/* LoRa �6X
+P10~100ؤ100	1 DTU � cache �nvE */
 uint16_t centen_cache_limit(void);
 uint16_t centen_cache_count(void);
 /* BLE 广播名（设备名+频段后缀），让小程序用它作 deviceId 发的命令也能被识别。 */
@@ -93,6 +95,16 @@ void centen_set_ble_alias(const char *alias);
 uint32_t centen_report_interval_ms(void);
 uint32_t centen_now_sec(void);
 bool centen_time_valid(void);
+bool centen_wifi_connected(void);
+/* Aliyun MQTT connected-state hint: STM32 waits for DTU PING after nettime;
+ * on ESP32 the live Aliyun MQTT link is the equivalent end-to-end proof. */
+void centen_set_cloud_ready(bool ready);
+/* Aliyun IoT MQTT triple supplied over BLE and stored in NVS.
+ * Generation increments on every accepted BLE update so the MQTT layer knows
+ * when to reconnect with the new credentials. */
+uint32_t centen_aliyun_config_generation(void);
+bool centen_aliyun_get_config(char *pk, size_t pk_size, char *dn, size_t dn_size,
+                              char *ds, size_t ds_size, char *region, size_t region_size);
 void centen_debug_printf(const char *fmt, ...);
 
 /* onebyone 逐条转发：core 负责状态机与发送，sketch 提供缓存帧访问。
@@ -119,6 +131,13 @@ void centen_queue_ble_text(const char *text);
 bool centen_pop_ble_reply_notify(char *out, size_t size);
 void centen_clear_ble_reply_notify(void);
 void centen_set_ble_sink(void (*sink)(const char *text));
+/* Aliyun IoT uplink sink: params is the complete JSON object, e.g.
+ * {"lorainfo":"...","upDateDevice":"...","tm":...,"rssi":...,"snr":...},
+ * ready to be placed after "params": in thing.event.property.post. Return
+ * true when accepted (queued/published) so the legacy DTU UART output is
+ * skipped. NULL keeps the DTU path. */
+typedef bool (*CentenAliyunSink)(const char *params);
+void centen_set_aliyun_sink(CentenAliyunSink sink);
 void centen_set_ble_linked(bool linked);
 
 #endif

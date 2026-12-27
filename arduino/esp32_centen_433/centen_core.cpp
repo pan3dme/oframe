@@ -51,6 +51,7 @@ static uint8_t gBleQueryPause = 0;
 
 static char gName[16] = "v0-100";
 static char gBleAlias[48] = "";   /* BLE 广播名（设备名+频段后缀），命令 deviceId 也认它 */
+static char gBleAliasWire[48] = ""; /* 兼容旧小程序 charCodeAt&0xFF 编码的蓝牙别名 */
 static char gConfig[32] = "30,0M,0M";
 static char gCenter[32] = "";
 static uint8_t gPower = DEFAULT_POWER;
@@ -70,6 +71,7 @@ static uint32_t gWifiConnectStart = 0;
 static uint32_t gWifiRetryTick = 0;
 static bool gWifiBootPending = false;
 static char gWifiIp[16] = "";
+static char gWifiFailReason[16] = "";
 /* WiFi NTP is an optional clock source; missing network/NTP is not a fault
  * and must never trigger a reboot. */
 static uint8_t gWifiNtpStarted = 0;
@@ -90,6 +92,10 @@ static bool gCenterValid = false;
 static bool gTimeValid = false;   /* real timestamp from DTU/app */
 static uint32_t gNetTime = 0;
 static uint32_t gNetTick = 0;
+/* Legacy STM32/DTU time base: network time is returned as local wall-clock
+ * (UTC+8) and converted as if UTC. Server formats relay tm as UTC and the app
+ * parses that string as local, so NTP true-UTC must be shifted to match. */
+#define CENTEN_LOCAL_TIME_OFFSET_SEC (8UL * 3600UL)
 static uint32_t gCsqTick = 0;
 static uint32_t gQueryTick = 0;
 static uint8_t gQueryStage = 0;
@@ -362,6 +368,12 @@ static bool device_name_valid(const char *s) {
     return ident_valid(s) && strlen(s) <= 15u;
 }
 
+static bool ble_alias_match(const char *s) {
+    if (!s || !gBleAlias[0]) return false;
+    if (strcmp(s, gBleAlias) == 0) return true;
+    return gBleAliasWire[0] && strcmp(s, gBleAliasWire) == 0;
+}
+
 static bool frame_field_valid(const char *s, bool required) {
     if (!s || (!*s && required)) return false;
     for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
@@ -498,6 +510,72 @@ static int json_get_string(const char *json, const char *key, char *out, size_t 
     return n ? 1 : 0;
 }
 
+static bool log_secret_key(const char *key) {
+    static const char *keys[] = {
+        "pass", "Pass", "wifiPass", "password",
+        "DeviceSecret", "deviceSecret", "device_secret", "secret"
+    };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        if (strcmp(key, keys[i]) == 0) return true;
+    }
+    return false;
+}
+
+/* 串口日志脱敏：保留调试信息，但把 WiFi 密码、阿里云 DeviceSecret 等值替换为 ***。 */
+static void debug_log_redacted(const char *tag, const char *src) {
+    char out[CENTEN_FRAME_SIZE * 2u];
+    size_t n = 0;
+    const char *p = src ? src : "";
+    while (*p) {
+        if (*p != '"') {
+            if (n + 1u < sizeof(out)) out[n++] = *p;
+            ++p;
+            continue;
+        }
+        const char *keyStart = p++;
+        char key[32];
+        size_t kl = 0;
+        while (*p && *p != '"') {
+            unsigned char c = (unsigned char)*p++;
+            if (c == '\\' && *p) c = (unsigned char)*p++;
+            if (kl + 1u < sizeof(key)) key[kl++] = (char)c;
+        }
+        if (*p == '"') ++p;
+        key[kl] = 0;
+        while (keyStart < p && n + 1u < sizeof(out)) out[n++] = *keyStart++;
+        if (!log_secret_key(key)) continue;
+
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+            if (n + 1u < sizeof(out)) out[n++] = *p;
+            ++p;
+        }
+        if (*p != ':') continue;
+        if (n + 1u < sizeof(out)) out[n++] = *p;
+        ++p;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+            if (n + 1u < sizeof(out)) out[n++] = *p;
+            ++p;
+        }
+        if (*p == '"') {
+            ++p;
+            while (*p && *p != '"') {
+                if (*p == '\\' && p[1]) ++p;
+                ++p;
+            }
+            if (*p == '"') ++p;
+            const char *mask = "\"***\"";
+            while (*mask && n + 1u < sizeof(out)) out[n++] = *mask++;
+        } else {
+            while (*p && *p != ',' && *p != '}' && *p != ' ' && *p != '\r' && *p != '\n') {
+                if (n + 1u < sizeof(out)) out[n++] = *p;
+                ++p;
+            }
+        }
+    }
+    out[n] = 0;
+    centen_debug_printf("%s %s\r\n", tag, out);
+}
+
 static int json_escape(const char *in, char *out, size_t size) {
     if (!size) return -1;
     size_t n = 0;
@@ -581,7 +659,11 @@ static bool parse_command(const char *json, CentenCommand *cmd, int *scope) {
             (got && strcmp(flag,"0") && strcmp(flag,"1"))) return false;
         *scope = got ? flag[0] - '0' : -1;
     }
-    return ident_valid(cmd->cmd) && ident_valid(cmd->deviceId);
+    if (!ident_valid(cmd->cmd)) return false;
+    if (ident_valid(cmd->deviceId)) return true;
+    /* BLE 侧 deviceId 可能是广播名（如 v3-119（915）），含全角括号；
+     * 只对本机已知蓝牙别名放行，且仅限 BLE 命令（scope 非空）。 */
+    return scope && ble_alias_match(cmd->deviceId);
 }
 
 /* -------------------------- config / windows -------------------------- */
@@ -784,6 +866,7 @@ static void wifi_start_connect(void) {
     gWifiNtpStarted = 0;
     gWifiNtpConfirmed = 0;
     gWifiNtpPollTick = 0;
+    gWifiFailReason[0] = 0;
     if (!gWifiSsid[0]) {
         gWifiState = 0;
         wifi_reply("idle", "no-ssid");
@@ -831,7 +914,10 @@ static bool wifi_handle_command(const char *buf) {
     if (strcmp(cmd, "wifi") == 0) {
         int rs = json_get_string(buf, "ssid", ssid, sizeof(ssid));
         int rp = json_get_string(buf, "pass", pass, sizeof(pass));
-        if (rs != 1) {
+        char autoBuf[4] = "";
+        int ra = json_get_string(buf, "auto", autoBuf, sizeof(autoBuf));
+        bool autoSync = (ra == 1 && atoi(autoBuf) != 0);
+        if (rs != 1 || !ssid[0]) {
             wifi_reply("failed", "bad-ssid");
             return true;
         }
@@ -839,18 +925,29 @@ static bool wifi_handle_command(const char *buf) {
             wifi_reply("failed", "bad-pass");
             return true;
         }
+        bool same = gWifiSsid[0] && strcmp(gWifiSsid, ssid) == 0 && strcmp(gWifiPass, pass) == 0;
+        if (same) {
+            centen_debug_printf("[CMD] wifi unchanged ssid=%s state=%u%s\r\n",
+                                gWifiSsid, (unsigned)gWifiState, autoSync ? " auto" : "");
+            if (autoSync) return true; /* 自动同步且配置未变：不写 NVS、不重连 */
+            if (gWifiState == 2) wifi_reply("connected", gWifiIp);
+            else if (gWifiState == 1) wifi_reply("connecting", "");
+            else if (gWifiState == 3) wifi_reply("failed", gWifiFailReason[0] ? gWifiFailReason : "timeout");
+            else wifi_reply("idle", gWifiSsid[0] ? "" : "no-ssid");
+            return true;
+        }
         strncpy(gWifiSsid, ssid, sizeof(gWifiSsid) - 1); gWifiSsid[sizeof(gWifiSsid) - 1] = 0;
         strncpy(gWifiPass, pass, sizeof(gWifiPass) - 1); gWifiPass[sizeof(gWifiPass) - 1] = 0;
         wifi_save_settings();
         wifi_start_connect();
-        centen_debug_printf("[CMD] wifi ssid=%s\r\n", gWifiSsid);
+        centen_debug_printf("[CMD] wifi changed ssid=%s\r\n", gWifiSsid);
         return true;
     }
     if (strcmp(cmd, "wifistatus") == 0) {
         /* 查询当前 WiFi 状态（蓝牙连上随时可查，用于补取开机自连结果） */
         if (gWifiState == 2) wifi_reply("connected", gWifiIp);
         else if (gWifiState == 1) wifi_reply("connecting", "");
-        else if (gWifiState == 3) wifi_reply("failed", "timeout");
+        else if (gWifiState == 3) wifi_reply("failed", gWifiFailReason[0] ? gWifiFailReason : "timeout");
         else wifi_reply("idle", gWifiSsid[0] ? "" : "no-ssid");
         return true;
     }
@@ -1050,7 +1147,9 @@ static void wifi_ntp_service(uint32_t now) {
     if (sntp_get_sync_status() != SNTP_SYNC_STATUS_COMPLETED) return;
     struct timeval tv;
     if (gettimeofday(&tv, NULL) != 0 || tv.tv_sec < 1577836800) return; /* 2020 */
-    uint32_t ts = (uint32_t)tv.tv_sec;
+    /* SNTP/gettimeofday gives true UTC; relay protocol uses local wall-clock
+     * (same as DTU nettime and STM32 getCurrentTimestamp). */
+    uint32_t ts = (uint32_t)tv.tv_sec + CENTEN_LOCAL_TIME_OFFSET_SEC;
     uint32_t cur = centen_now_sec();
     bool firstNetwork = !gWifiNtpConfirmed;
     gWifiNtpConfirmed = 1;
@@ -1086,6 +1185,7 @@ static void wifi_service(void) {
     if (st == WL_CONNECTED) {
         if (gWifiState != 2) {
             gWifiState = 2;
+            gWifiFailReason[0] = 0;
             IPAddress ip = WiFi.localIP();
             snprintf(gWifiIp, sizeof(gWifiIp), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
             wifi_reply("connected", gWifiIp);
@@ -1104,18 +1204,24 @@ static void wifi_service(void) {
         if (st == WL_NO_SSID_AVAIL) {
             gWifiState = 3;
             gWifiRetryTick = now;
+            strncpy(gWifiFailReason, "no-ap", sizeof(gWifiFailReason) - 1);
+            gWifiFailReason[sizeof(gWifiFailReason) - 1] = 0;
             wifi_reply("failed", "no-ap");
             return;
         }
         if (st == WL_CONNECT_FAILED || st == WL_CONNECTION_LOST) {
             gWifiState = 3;
             gWifiRetryTick = now;
+            strncpy(gWifiFailReason, "auth", sizeof(gWifiFailReason) - 1);
+            gWifiFailReason[sizeof(gWifiFailReason) - 1] = 0;
             wifi_reply("failed", "auth");
             return;
         }
         if (now - gWifiConnectStart > 20000UL) {
             gWifiState = 3;
             gWifiRetryTick = now;
+            strncpy(gWifiFailReason, "timeout", sizeof(gWifiFailReason) - 1);
+            gWifiFailReason[sizeof(gWifiFailReason) - 1] = 0;
             wifi_reply("failed", "timeout");
             return;
         }
@@ -1123,6 +1229,7 @@ static void wifi_service(void) {
     }
     /* 失败/断开后每 10s 自动重连一次 */
     if (now - gWifiRetryTick >= 10000UL) {
+        gWifiFailReason[0] = 0;
         WiFi.begin(gWifiSsid, gWifiPass);
         gWifiState = 1;
         gWifiConnectStart = now;
@@ -1142,12 +1249,39 @@ bool centen_wifi_connected(void) { return gWifiState == 2u; }
 void centen_set_cloud_ready(bool ready) { gCloudReady = ready; }
 const char *centen_device_name(void) { return gName; }
 void centen_set_ble_alias(const char *alias) {
-    if (alias) {
-        strncpy(gBleAlias, alias, sizeof(gBleAlias) - 1);
-        gBleAlias[sizeof(gBleAlias) - 1] = 0;
-    } else {
-        gBleAlias[0] = 0;
+    gBleAlias[0] = 0;
+    gBleAliasWire[0] = 0;
+    if (!alias) return;
+    strncpy(gBleAlias, alias, sizeof(gBleAlias) - 1);
+    gBleAlias[sizeof(gBleAlias) - 1] = 0;
+
+    /* 旧版小程序 textToAb 逐 UTF-16 字符取低 8 位，全角括号会变成
+     * 0x08/0x09；这里生成同形别名，便于新旧小程序都能下发命令。 */
+    size_t j = 0;
+    const unsigned char *p = (const unsigned char *)gBleAlias;
+    while (*p && j + 1u < sizeof(gBleAliasWire)) {
+        uint32_t cp = *p++;
+        if (cp < 0x80u) {
+            /* ASCII */
+        } else if ((cp & 0xE0u) == 0xC0u && (p[0] & 0xC0u) == 0x80u) {
+            cp = ((cp & 0x1Fu) << 6) | (p[0] & 0x3Fu);
+            p += 1;
+        } else if ((cp & 0xF0u) == 0xE0u && (p[0] & 0xC0u) == 0x80u &&
+                   (p[1] & 0xC0u) == 0x80u) {
+            cp = ((cp & 0x0Fu) << 12) | ((p[0] & 0x3Fu) << 6) | (p[1] & 0x3Fu);
+            p += 2;
+        } else if ((cp & 0xF8u) == 0xF0u && (p[0] & 0xC0u) == 0x80u &&
+                   (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u) {
+            cp = ((cp & 0x07u) << 18) | ((p[0] & 0x3Fu) << 12) |
+                 ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
+            p += 3;
+        } else {
+            cp = '?';
+        }
+        char lb = (char)(cp & 0xFFu);
+        if (lb) gBleAliasWire[j++] = lb;
     }
+    gBleAliasWire[j] = 0;
 }
 uint32_t centen_freq_hz(void) { return gFreqHz; }
 uint8_t centen_tx_power(void) { return gPower; }
@@ -1160,10 +1294,8 @@ static void apply_nettime(uint32_t ts) {
     gNetTick = nowMs;
     gTimeValid = true;
     if (gCacheTimeSync) gCacheTimeSync(ts, nowMs);
-    struct timeval tv;
-    tv.tv_sec = (time_t)ts;
-    tv.tv_usec = 0;
-    settimeofday(&tv, NULL);
+    /* Do not overwrite the ESP32 system clock: SNTP owns it in true UTC and
+     * wifi_ntp_service reads it back via gettimeofday() to detect resync. */
 }
 
 /* ------------------------------- DTU out ------------------------------- */
@@ -1187,7 +1319,14 @@ static void send_to_dtu(const char *lora, int rssi, int snr) {
     char esc[CENTEN_FRAME_SIZE * 2u];
     char params[512];
     char out[768];
-    if (json_escape(lora, esc, sizeof(esc)) < 0) return;
+    int elen = json_escape(lora, esc, sizeof(esc) - 1u);
+    if (elen < 0) return;
+    /* Every relay uplink lorastr must end with '|', whether sent over DTU
+     * or published through Aliyun. Avoid duplicating an existing delimiter. */
+    if (elen == 0 || esc[elen - 1] != '|') {
+        esc[elen++] = '|';
+        esc[elen] = '\0';
+    }
     int plen = snprintf(params, sizeof(params),
                         "{\"lorainfo\":\"%s\",\"upDateDevice\":\"%s\","
                         "\"tm\":%lu,\"rssi\":%d,\"snr\":%d}",
@@ -1925,7 +2064,8 @@ static void manage_received(char *frame) {
 static void manage_from_ble(const char *json, const CentenCommand *cmd) {
     char target[16], op[10], check[34];
     RelayMgmt m;
-    if ((strcmp(cmd->deviceId, gName) && (!gBleAlias[0] || strcmp(cmd->deviceId,gBleAlias))) ||
+    if ((strcmp(cmd->deviceId, gName) && !ble_alias_match(cmd->deviceId)) ||
+
         json_get_string(json, "relay", target, sizeof(target)) != 1 ||
         json_get_string(json, "op", op, sizeof(op)) != 1 ||
         !strcmp(target,gName) || strchr(target,'|') || strchr(op,'|')) {
@@ -2167,7 +2307,7 @@ static void send_center(void) {
 static void send_config(void) {
     char s[80];
     uint32_t count = gSendCount++;
-    /* STM32 format: 6|deviceName|config|count (no trailing pipe). */
+    /* Format: 6|deviceName|config|count; send_to_dtu appends trailing '|'. */
     snprintf(s, sizeof(s), "%d|%s|%s|%lu", CENTEN_MSG_CONFIG, gName, gConfig,
              (unsigned long)count);
     send_frame_to_dtu(s);
@@ -2176,9 +2316,9 @@ static void send_config(void) {
 static void send_time_sync_to_dtu(void) {
     char s[80];
     uint32_t count = gSendCount++;
-    /* STM32 format: 2|deviceName|timestamp|battery|count (no trailing pipe).
-     * ESP32 board has no battery ADC measurement wired in this firmware, so
-     * keep the existing 99 sentinel for battery. */
+    /* Format: 2|deviceName|timestamp|battery|count; send_to_dtu appends
+     * the trailing '|'. ESP32 board has no battery ADC measurement wired in
+     * this firmware, so keep the existing 99 sentinel for battery. */
     snprintf(s, sizeof(s), "%d|%s|%lu|99|%lu", CENTEN_MSG_TIME, gName,
              (unsigned long)centen_now_sec(), (unsigned long)count);
     send_frame_to_dtu(s);
@@ -2498,13 +2638,13 @@ static void process_command_frame(char *buf, bool from_ble) {
         centen_debug_printf("[CMD] bad cmd\r\n");
         return;
     }
-    centen_debug_printf("[DBG CMD] %s\r\n", buf);
+    debug_log_redacted("[DBG CMD]", buf);
     if (!strcmp(cmd.cmd,"rc")) {
         if (from_ble) manage_from_ble(buf, &cmd);
         return;
     }
     if (strcmp(cmd.deviceId, gName) != 0 &&
-        !(gBleAlias[0] && strcmp(cmd.deviceId, gBleAlias) == 0) &&
+        !ble_alias_match(cmd.deviceId) &&
         strcmp(cmd.cmd, "bind") != 0) {
         if (!strcmp(cmd.cmd, "batch")) return; /* relay-local only */
         accept_single(cmd.deviceId,cmd.cmd,cmd.value,cmd.timeMin,from_ble,scope != 0);
@@ -2516,8 +2656,20 @@ static void process_command_frame(char *buf, bool from_ble) {
 
 /* ------------------------------ DTU in -------------------------------- */
 
+void centen_feed_aliyun(const char *payload) {
+    if (!payload || payload[0] != '{') return;
+    size_t len = strlen(payload);
+    if (len >= CENTEN_FRAME_SIZE) {
+        centen_debug_printf("[ALIYUN CMD] drop long len=%u\r\n", (unsigned)len);
+        return;
+    }
+    char buf[CENTEN_FRAME_SIZE];
+    memcpy(buf, payload, len + 1u);
+    process_command_frame(buf, false);
+}
+
 static void process_dtu_frame(char *buf) {
-    centen_debug_printf("[DTU RX] %s\r\n", buf);
+    debug_log_redacted("[DTU RX]", buf);
     if (buf[0] == '{') { process_command_frame(buf, false); return; }
     bool handled = false;
     if (strncmp(buf, "PING", 4) == 0) {
@@ -2593,7 +2745,7 @@ void centen_feed_dtu(uint8_t b) {
 
 void centen_feed_debug(uint8_t b) {
     if (frame_feed(&gDbgFrame, b)) {
-        centen_debug_printf("[DBG RX] %s\r\n", gDbgFrame.data);
+        debug_log_redacted("[DBG RX]", gDbgFrame.data);
         process_command_frame(gDbgFrame.data, false);
     }
 }
@@ -2602,7 +2754,7 @@ void centen_feed_debug(uint8_t b) {
  * dedicated framer buffer so BLE and serial frames never interleave. */
 void centen_feed_ble(uint8_t b) {
     if (frame_feed(&gBleFrame, b)) {
-        centen_debug_printf("[BLE RX] %s\r\n", gBleFrame.data);
+        debug_log_redacted("[BLE RX]", gBleFrame.data);
         process_command_frame(gBleFrame.data, true);
     }
 }

@@ -2,14 +2,16 @@
 #include "centen_info.h"
 #include "centen_manage.h"
 #include <esp_timer.h>
-#define RELAY_VERSION "V1.7.2"
-#include "centen_forward.h"
+#define RELAY_VERSION "V1.12"
 
+#include "centen_forward.h"
 #include <stdarg.h>
 #include <Preferences.h>
+#include <WiFi.h>
 #include <esp_system.h>
 #include <esp_sleep.h>
 #include <esp_task_wdt.h>
+#include <esp_sntp.h>
 #include <sys/time.h>
 #include <time.h>
 
@@ -43,11 +45,13 @@ static Preferences prefs;
 #define CENTEN_CACHE_LIMIT_MAX   100u
 #define CENTEN_CACHE_LIMIT_DEF   100u
 static void (*gSerialBleSink)(const char *) = NULL;
+static CentenAliyunSink gAliyunSink = NULL;
 static uint8_t gBleLinked = 0;
 static uint8_t gBleQueryPause = 0;
 
 static char gName[16] = "v0-100";
 static char gBleAlias[48] = "";   /* BLE 广播名（设备名+频段后缀），命令 deviceId 也认它 */
+static char gBleAliasWire[48] = ""; /* 兼容旧小程序 charCodeAt&0xFF 编码的蓝牙别名 */
 static char gConfig[32] = "30,0M,0M";
 static char gCenter[32] = "";
 static uint8_t gPower = DEFAULT_POWER;
@@ -58,6 +62,26 @@ static uint8_t gPrevLoraWin = 1;
 static uint8_t gPrevDtuWin = 1;
 static uint32_t gSeq = 0;
 static uint32_t gBootMs = 0;
+
+/* WiFi STA 配网（仅 ESP32）：SSID/密码存 NVS，开机自动重连，状态经 [WIFI] 回包上报。 */
+static char gWifiSsid[64] = "";
+static char gWifiPass[64] = "";
+static uint8_t gWifiState = 0;      /* 0=未连接/idle 1=连接中 2=已连接 3=失败 */
+static uint32_t gWifiConnectStart = 0;
+static uint32_t gWifiRetryTick = 0;
+static bool gWifiBootPending = false;
+static char gWifiIp[16] = "";
+/* WiFi NTP is an optional clock source; missing network/NTP is not a fault
+ * and must never trigger a reboot. */
+static uint8_t gWifiNtpStarted = 0;
+static uint8_t gWifiNtpConfirmed = 0; /* SNTP sync completed on this WiFi link */
+static uint32_t gWifiNtpPollTick = 0;
+/* Aliyun IoT MQTT triple set over BLE and persisted in NVS ("centen"). */
+static char gAliyunPk[24] = "";
+static char gAliyunDn[48] = "";
+static char gAliyunDs[96] = "";
+static char gAliyunRegion[24] = "";
+static uint32_t gAliyunCfgGen = 0;
 static uint32_t gSendCount = 0;
 static uint8_t gConfigBootSent = 1;
 static uint8_t gPowerDirty = 0;
@@ -67,6 +91,10 @@ static bool gCenterValid = false;
 static bool gTimeValid = false;   /* real timestamp from DTU/app */
 static uint32_t gNetTime = 0;
 static uint32_t gNetTick = 0;
+/* Legacy STM32/DTU time base: network time is returned as local wall-clock
+ * (UTC+8) and converted as if UTC. Server formats relay tm as UTC and the app
+ * parses that string as local, so NTP true-UTC must be shifted to match. */
+#define CENTEN_LOCAL_TIME_OFFSET_SEC (8UL * 3600UL)
 static uint32_t gCsqTick = 0;
 static uint32_t gQueryTick = 0;
 static uint8_t gQueryStage = 0;
@@ -84,9 +112,13 @@ static RelayQuery relayInfo;
 static char gIccid[24] = "";
 static char gImsi[24] = "";
 static uint8_t gRebootReason = 0;
+static uint8_t gResetPorPending = 0;
+static uint8_t gResetIwdgPending = 0;
+static uint8_t gRstDtuPending = 0;
 static uint8_t gBootReportPending = 0;
 static uint8_t gSyncReportPending = 0;
 static uint32_t gSyncReportDue = 0;
+static bool gCloudReady = false;
 
 #define CENTEN_RST_REASON_DTU_CMD   2u
 #define CENTEN_RST_REASON_PING      3u
@@ -211,10 +243,6 @@ void centen_set_cache_time_sink(CentenCacheTimeSync sync) {
 }
 bool centen_onebyone_tx_active(void) { return gOneByOneActive != 0; }
 
-static uint8_t gGpstmActive = 0;
-static uint32_t gGpstmTick = 0;
-static uint32_t gGpstmMin = 30;
-
 static char gBleQueue[8][176];
 static uint8_t gBleHead = 0, gBleTail = 0;
 /* 命令回包专用 BLE 队列（256B/条）：与受 syncing 门控的普通队列分开，
@@ -296,6 +324,10 @@ void centen_set_ble_sink(void (*sink)(const char *text)) {
     gSerialBleSink = sink;
 }
 
+void centen_set_aliyun_sink(CentenAliyunSink sink) {
+    gAliyunSink = sink;
+}
+
 void centen_set_ble_linked(bool linked) {
     gBleLinked = linked ? 1u : 0u;
     if (!linked) {
@@ -333,6 +365,12 @@ static bool ident_valid(const char *s) {
 
 static bool device_name_valid(const char *s) {
     return ident_valid(s) && strlen(s) <= 15u;
+}
+
+static bool ble_alias_match(const char *s) {
+    if (!s || !gBleAlias[0]) return false;
+    if (strcmp(s, gBleAlias) == 0) return true;
+    return gBleAliasWire[0] && strcmp(s, gBleAliasWire) == 0;
 }
 
 static bool frame_field_valid(const char *s, bool required) {
@@ -554,7 +592,11 @@ static bool parse_command(const char *json, CentenCommand *cmd, int *scope) {
             (got && strcmp(flag,"0") && strcmp(flag,"1"))) return false;
         *scope = got ? flag[0] - '0' : -1;
     }
-    return ident_valid(cmd->cmd) && ident_valid(cmd->deviceId);
+    if (!ident_valid(cmd->cmd)) return false;
+    if (ident_valid(cmd->deviceId)) return true;
+    /* BLE 侧 deviceId 可能是广播名（如 v3-119（915）），含全角括号；
+     * 只对本机已知蓝牙别名放行，且仅限 BLE 命令（scope 非空）。 */
+    return scope && ble_alias_match(cmd->deviceId);
 }
 
 /* -------------------------- config / windows -------------------------- */
@@ -692,8 +734,14 @@ static void load_settings(void) {
     gPower = prefs.getUChar("power", DEFAULT_POWER);
     gSeq = prefs.getUInt("seq", 0);
     gCacheLimit = prefs.getUInt("climit", CENTEN_CACHE_LIMIT_DEF);
-    gRebootReason = prefs.getUChar("rstreason", 0);
-    if (gRebootReason) prefs.putUChar("rstreason", 0);
+    uint8_t savedReason = prefs.getUChar("rstreason", 0);
+    if (savedReason) prefs.putUChar("rstreason", 0);
+    gRebootReason = savedReason;
+    gRstDtuPending = 0;
+    if (gRebootReason == CENTEN_RST_REASON_DTU_CMD) {
+        gRstDtuPending = 1;
+        gRebootReason = 0;
+    }
     prefs.end();
     n.toCharArray(gName, sizeof(gName));
     c.toCharArray(gConfig, sizeof(gConfig));
@@ -705,7 +753,15 @@ static void load_settings(void) {
     if (gCacheLimit < CENTEN_CACHE_LIMIT_MIN || gCacheLimit > CENTEN_CACHE_LIMIT_MAX)
         gCacheLimit = CENTEN_CACHE_LIMIT_DEF;
     sync_relay_center();
-    gBootReportPending = (gRebootReason != 0);
+    /* Match STM32 wdg_capture_boot(): remember POR / IWDG causes and report
+     * them once after network time is available. Software/command resets use
+     * the persisted rstreason above. */
+    esp_reset_reason_t rr = esp_reset_reason();
+    gResetPorPending = (rr == ESP_RST_POWERON || rr == ESP_RST_BROWNOUT) ? 1u : 0u;
+    gResetIwdgPending = (rr == ESP_RST_TASK_WDT || rr == ESP_RST_INT_WDT ||
+                         rr == ESP_RST_WDT || rr == ESP_RST_PANIC) ? 1u : 0u;
+    gBootReportPending = (gRebootReason || gResetPorPending ||
+                          gResetIwdgPending || gRstDtuPending) ? 1u : 0u;
     gConfigBootSent = 1;
     gPingGraceStart = millis();
 }
@@ -716,6 +772,381 @@ void centen_print_settings(void) {
                         (unsigned long)(gFreqHz / 1000000UL));
 }
 
+/* ---------------------------- WiFi STA 配网 ----------------------------
+ * 蓝牙下发 {"cmd":"wifi","ssid":"...","pass":"..."} 配网，凭据存 NVS("centen"
+ * 命名空间的 wssid/wpass)，开机自动重连；状态经 [WIFI] 命令回包队列回报，
+ * 不受小程序 syncing 门控（蓝牙连上即推）。
+ * 回报格式：[WIFI] <state>|<ssid>|<ip或原因>
+ *   state = connecting | connected | failed | disconnected | idle
+ */
+static void apply_nettime(uint32_t ts);
+
+/* Same event-driven sync report as STM32 DTU nettime success: wait for the
+ * cloud link proof (here Aliyun MQTT connected), with a 10s fallback. */
+static void schedule_network_sync_report(void) {
+    gSyncReportPending = 1;
+    gSyncReportDue = millis() + 10000UL;
+}
+
+static void wifi_reply(const char *state, const char *detail) {
+    char line[200];
+    snprintf(line, sizeof(line), "[WIFI] %s|%s|%s", state, gWifiSsid, detail ? detail : "");
+    queue_ble_reply(line);
+    centen_debug_printf("[WIFI] %s|%s|%s\r\n", state, gWifiSsid, detail ? detail : "");
+}
+
+static void wifi_start_connect(void) {
+    gWifiNtpStarted = 0;
+    gWifiNtpConfirmed = 0;
+    gWifiNtpPollTick = 0;
+    if (!gWifiSsid[0]) {
+        gWifiState = 0;
+        wifi_reply("idle", "no-ssid");
+        return;
+    }
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(false);   /* 由本状态机可控重连，避免与回报状态脱节 */
+    WiFi.disconnect(false);
+    WiFi.begin(gWifiSsid, gWifiPass);
+    gWifiState = 1;
+    gWifiConnectStart = millis();
+    wifi_reply("connecting", "");
+}
+
+static void wifi_load_settings(void) {
+    prefs.begin("centen", false);
+    String ss = prefs.getString("wssid", "");
+    String ps = prefs.getString("wpass", "");
+    prefs.end();
+    ss.toCharArray(gWifiSsid, sizeof(gWifiSsid));
+    ps.toCharArray(gWifiPass, sizeof(gWifiPass));
+    if (gWifiSsid[0]) {
+        /* Defer WiFi.begin() until the main loop runs, after LoRa/BLE/OLED are
+         * initialized. Starting WiFi during centen_init() was aborted by the
+         * following BLE init and always hit the 20s timeout, while the 30s
+         * retry connected immediately. */
+        gWifiState = 0;
+        gWifiBootPending = true;
+        centen_debug_printf("[WIFI] boot auto-connect %s\r\n", gWifiSsid);
+    }
+}
+
+static void wifi_save_settings(void) {
+    prefs.begin("centen", false);
+    prefs.putString("wssid", gWifiSsid);
+    prefs.putString("wpass", gWifiPass);
+    prefs.end();
+}
+
+/* 处理蓝牙 wifi 配网命令；返回 true 表示已消费该帧（不进入通用命令解析）。 */
+static bool wifi_handle_command(const char *buf) {
+    char cmd[16] = "";
+    if (json_get_string(buf, "cmd", cmd, sizeof(cmd)) != 1) return false;
+    char ssid[64] = "", pass[64] = "";
+    if (strcmp(cmd, "wifi") == 0) {
+        int rs = json_get_string(buf, "ssid", ssid, sizeof(ssid));
+        int rp = json_get_string(buf, "pass", pass, sizeof(pass));
+        if (rs != 1) {
+            wifi_reply("failed", "bad-ssid");
+            return true;
+        }
+        if (rp < 0) {
+            wifi_reply("failed", "bad-pass");
+            return true;
+        }
+        strncpy(gWifiSsid, ssid, sizeof(gWifiSsid) - 1); gWifiSsid[sizeof(gWifiSsid) - 1] = 0;
+        strncpy(gWifiPass, pass, sizeof(gWifiPass) - 1); gWifiPass[sizeof(gWifiPass) - 1] = 0;
+        wifi_save_settings();
+        wifi_start_connect();
+        centen_debug_printf("[CMD] wifi ssid=%s\r\n", gWifiSsid);
+        return true;
+    }
+    if (strcmp(cmd, "wifistatus") == 0) {
+        /* 查询当前 WiFi 状态（蓝牙连上随时可查，用于补取开机自连结果） */
+        if (gWifiState == 2) wifi_reply("connected", gWifiIp);
+        else if (gWifiState == 1) wifi_reply("connecting", "");
+        else if (gWifiState == 3) wifi_reply("failed", "timeout");
+        else wifi_reply("idle", gWifiSsid[0] ? "" : "no-ssid");
+        return true;
+    }
+    return false;
+}
+
+/* ------------------------- Aliyun IoT triple (BLE) ---------------------
+ * BLE JSON consumed locally (never forwarded over LoRa):
+ *   {"cmd":"aliyun","ProductKey":"...","DeviceName":"...",
+ *    "DeviceSecret":"...","region":"cn-shanghai"}
+ * Lowercase aliases productKey/deviceName/deviceSecret/pk/dn/ds are also
+ * accepted, as is the raw triple JSON without "cmd". DeviceName may be
+ * omitted to use the relay's own name; region defaults to cn-shanghai.
+ * Credentials are persisted in NVS namespace "centen" (apk/adn/ads/areg).
+ */
+static int aliyun_get_alias(const char *json, const char *a, const char *b,
+                            const char *c, char *out, size_t size) {
+    const char *keys[3] = { a, b, c };
+    for (size_t i = 0; i < 3; ++i) {
+        if (!keys[i]) continue;
+        int r = json_get_string(json, keys[i], out, size);
+        if (r != 0) return r;
+    }
+    out[0] = 0;
+    return 0;
+}
+
+static bool aliyun_ident_valid(const char *s, size_t cap) {
+    size_t n = strlen(s);
+    if (!n || n >= cap) return false;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '@'))
+            return false;
+    }
+    return true;
+}
+
+static bool aliyun_secret_valid(const char *s, size_t cap) {
+    size_t n = strlen(s);
+    if (!n || n >= cap) return false;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x21u || c > 0x7eu || c == '"' || c == '\\' || c == '|' || c == '&')
+            return false;
+    }
+    return true;
+}
+
+static bool aliyun_region_valid(const char *s, size_t cap) {
+    size_t n = strlen(s);
+    if (!n || n >= cap) return false;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+static void aliyun_reply(const char *state, const char *detail) {
+    char line[192];
+    snprintf(line, sizeof(line), "[ALIYUN] %s|%s|%s", state, gAliyunDn, detail ? detail : "");
+    queue_ble_reply(line);
+    centen_debug_printf("%s\r\n", line);
+}
+
+static void aliyun_save_settings(void) {
+    prefs.begin("centen", false);
+    prefs.putString("apk", gAliyunPk);
+    prefs.putString("adn", gAliyunDn);
+    prefs.putString("ads", gAliyunDs);
+    prefs.putString("areg", gAliyunRegion);
+    prefs.end();
+}
+
+static void aliyun_load_settings(void) {
+    prefs.begin("centen", false);
+    String pk = prefs.getString("apk", "");
+    String dn = prefs.getString("adn", "");
+    String ds = prefs.getString("ads", "");
+    String rg = prefs.getString("areg", "");
+    prefs.end();
+    if (!pk.length() || !dn.length() || !ds.length()) {
+        gAliyunCfgGen = 0;
+        return;
+    }
+    pk.toCharArray(gAliyunPk, sizeof(gAliyunPk));
+    dn.toCharArray(gAliyunDn, sizeof(gAliyunDn));
+    ds.toCharArray(gAliyunDs, sizeof(gAliyunDs));
+    if (!rg.length()) rg = "cn-shanghai";
+    rg.toCharArray(gAliyunRegion, sizeof(gAliyunRegion));
+    gAliyunCfgGen = 1;
+    centen_debug_printf("[ALIYUN] stored triple loaded pk=%s dev=%s region=%s\r\n",
+                        gAliyunPk, gAliyunDn, gAliyunRegion);
+}
+
+static bool aliyun_handle_command(const char *buf) {
+    char cmd[16] = "";
+    int rc = json_get_string(buf, "cmd", cmd, sizeof(cmd));
+    if (rc < 0) return false;
+    if (rc == 1) {
+        if (strcmp(cmd, "aliyun") != 0) return false;
+    } else if (!strstr(buf, "\"ProductKey\"") && !strstr(buf, "\"productKey\"") &&
+               !strstr(buf, "\"pk\"")) {
+        return false;
+    }
+
+    char pk[24] = "", dn[48] = "", ds[96] = "", reg[24] = "";
+    int r = aliyun_get_alias(buf, "productKey", "ProductKey", "pk", pk, sizeof(pk));
+    if (r != 1 || !aliyun_ident_valid(pk, sizeof(pk))) {
+        aliyun_reply("failed", "bad-productKey");
+        return true;
+    }
+    r = aliyun_get_alias(buf, "deviceName", "DeviceName", "dn", dn, sizeof(dn));
+    if (r < 0) {
+        aliyun_reply("failed", "bad-deviceName");
+        return true;
+    }
+    if (r == 0) {
+        strncpy(dn, gName, sizeof(dn) - 1);
+        dn[sizeof(dn) - 1] = 0;
+    }
+    if (!aliyun_ident_valid(dn, sizeof(dn))) {
+        aliyun_reply("failed", "bad-deviceName");
+        return true;
+    }
+    r = aliyun_get_alias(buf, "deviceSecret", "DeviceSecret", "ds", ds, sizeof(ds));
+    if (r != 1 || !aliyun_secret_valid(ds, sizeof(ds))) {
+        aliyun_reply("failed", "bad-deviceSecret");
+        return true;
+    }
+    r = aliyun_get_alias(buf, "region", "RegionId", "regionId", reg, sizeof(reg));
+    if (r < 0) {
+        aliyun_reply("failed", "bad-region");
+        return true;
+    }
+    if (r == 0 || !reg[0]) strcpy(reg, "cn-shanghai");
+    if (!aliyun_region_valid(reg, sizeof(reg))) {
+        aliyun_reply("failed", "bad-region");
+        return true;
+    }
+
+    bool changed = strcmp(gAliyunPk, pk) != 0 || strcmp(gAliyunDn, dn) != 0 ||
+                   strcmp(gAliyunDs, ds) != 0 || strcmp(gAliyunRegion, reg) != 0;
+    char detail[48];
+    snprintf(detail, sizeof(detail), "%s@%s", pk, reg);
+    if (!changed) {
+        /* Mini-program may resend the same triple on every BLE connect:
+         * acknowledge without touching NVS or reconnecting MQTT. */
+        aliyun_reply("saved", detail);
+        return true;
+    }
+
+    strncpy(gAliyunPk, pk, sizeof(gAliyunPk) - 1); gAliyunPk[sizeof(gAliyunPk) - 1] = 0;
+    strncpy(gAliyunDn, dn, sizeof(gAliyunDn) - 1); gAliyunDn[sizeof(gAliyunDn) - 1] = 0;
+    strncpy(gAliyunDs, ds, sizeof(gAliyunDs) - 1); gAliyunDs[sizeof(gAliyunDs) - 1] = 0;
+    strncpy(gAliyunRegion, reg, sizeof(gAliyunRegion) - 1);
+    gAliyunRegion[sizeof(gAliyunRegion) - 1] = 0;
+    aliyun_save_settings();
+    if (!++gAliyunCfgGen) gAliyunCfgGen = 1;
+    aliyun_reply("saved", detail);
+    return true;
+}
+
+uint32_t centen_aliyun_config_generation(void) { return gAliyunCfgGen; }
+
+bool centen_aliyun_get_config(char *pk, size_t pk_size, char *dn, size_t dn_size,
+                              char *ds, size_t ds_size, char *region, size_t region_size) {
+    if (!gAliyunPk[0] || !gAliyunDn[0] || !gAliyunDs[0]) return false;
+    if (pk && pk_size) snprintf(pk, pk_size, "%s", gAliyunPk);
+    if (dn && dn_size) snprintf(dn, dn_size, "%s", gAliyunDn);
+    if (ds && ds_size) snprintf(ds, ds_size, "%s", gAliyunDs);
+    if (region && region_size) snprintf(region, region_size, "%s",
+                                       gAliyunRegion[0] ? gAliyunRegion : "cn-shanghai");
+    return true;
+}
+
+/* Start Arduino/ESP-IDF SNTP once per WiFi connection and fold its UTC time
+ * into the same clock used by BLE/app/LoRa time sync. No network just means
+ * no NTP here; it never resets the relay or the DTU code path. */
+static void wifi_ntp_service(uint32_t now) {
+    if (!gWifiNtpStarted) {
+        gWifiNtpConfirmed = 0;
+        configTime(0, 0, "ntp.aliyun.com", "ntp.tencent.com", "pool.ntp.org");
+        gWifiNtpStarted = 1;
+        gWifiNtpPollTick = now;
+        centen_debug_printf("[WIFI] ntp start\r\n");
+        return;
+    }
+    if (now - gWifiNtpPollTick < 1000UL) return;
+    gWifiNtpPollTick = now;
+    /* Do not treat a BLE/app-synced system clock as network time: wait for
+     * the actual SNTP exchange to complete on WiFi. */
+    if (sntp_get_sync_status() != SNTP_SYNC_STATUS_COMPLETED) return;
+    struct timeval tv;
+    if (gettimeofday(&tv, NULL) != 0 || tv.tv_sec < 1577836800) return; /* 2020 */
+    /* SNTP/gettimeofday gives true UTC; relay protocol uses local wall-clock
+     * (same as DTU nettime and STM32 getCurrentTimestamp). */
+    uint32_t ts = (uint32_t)tv.tv_sec + CENTEN_LOCAL_TIME_OFFSET_SEC;
+    uint32_t cur = centen_now_sec();
+    bool firstNetwork = !gWifiNtpConfirmed;
+    gWifiNtpConfirmed = 1;
+    bool needApply = firstNetwork || !gTimeValid || !cur;
+    uint32_t diff = 0;
+    if (gTimeValid && cur) {
+        diff = ts > cur ? ts - cur : cur - ts;
+        if (diff > 5u) needApply = true;
+    }
+    if (!needApply) return;
+    bool hadTime = gTimeValid;
+    apply_nettime(ts);
+    schedule_network_sync_report();
+    if (!hadTime)
+        centen_debug_printf("[TIME] sync from wifi ntp -> %lu\r\n", (unsigned long)ts);
+    else
+        centen_debug_printf("[TIME] resync from wifi ntp -> %lu\r\n", (unsigned long)ts);
+}
+
+static void wifi_service(void) {
+    uint32_t now = millis();
+    if (!gWifiSsid[0]) return;
+    if (gWifiBootPending) {
+        gWifiBootPending = false;
+        wifi_start_connect();
+        return;
+    }
+    wl_status_t st = WiFi.status();
+    if (st != WL_CONNECTED) {
+        gWifiNtpStarted = 0;
+        gWifiNtpConfirmed = 0;
+    }
+    if (st == WL_CONNECTED) {
+        if (gWifiState != 2) {
+            gWifiState = 2;
+            IPAddress ip = WiFi.localIP();
+            snprintf(gWifiIp, sizeof(gWifiIp), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+            wifi_reply("connected", gWifiIp);
+        }
+        wifi_ntp_service(now);
+        return;
+    }
+    if (gWifiState == 2) {
+        /* 已连接后掉线：回报断开并尝试重连 */
+        gWifiState = 0;
+        gWifiRetryTick = now;
+        wifi_reply("disconnected", "");
+        return;
+    }
+    if (gWifiState == 1) {
+        if (st == WL_NO_SSID_AVAIL) {
+            gWifiState = 3;
+            gWifiRetryTick = now;
+            wifi_reply("failed", "no-ap");
+            return;
+        }
+        if (st == WL_CONNECT_FAILED || st == WL_CONNECTION_LOST) {
+            gWifiState = 3;
+            gWifiRetryTick = now;
+            wifi_reply("failed", "auth");
+            return;
+        }
+        if (now - gWifiConnectStart > 20000UL) {
+            gWifiState = 3;
+            gWifiRetryTick = now;
+            wifi_reply("failed", "timeout");
+            return;
+        }
+        return;
+    }
+    /* 失败/断开后每 10s 自动重连一次 */
+    if (now - gWifiRetryTick >= 10000UL) {
+        WiFi.begin(gWifiSsid, gWifiPass);
+        gWifiState = 1;
+        gWifiConnectStart = now;
+        wifi_reply("connecting", "");
+    }
+}
+
 /* ---------------------------- time / reports --------------------------- */
 
 uint32_t centen_now_sec(void) {
@@ -724,14 +1155,43 @@ uint32_t centen_now_sec(void) {
 }
 
 bool centen_time_valid(void) { return gTimeValid; }
+bool centen_wifi_connected(void) { return gWifiState == 2u; }
+void centen_set_cloud_ready(bool ready) { gCloudReady = ready; }
 const char *centen_device_name(void) { return gName; }
 void centen_set_ble_alias(const char *alias) {
-    if (alias) {
-        strncpy(gBleAlias, alias, sizeof(gBleAlias) - 1);
-        gBleAlias[sizeof(gBleAlias) - 1] = 0;
-    } else {
-        gBleAlias[0] = 0;
+    gBleAlias[0] = 0;
+    gBleAliasWire[0] = 0;
+    if (!alias) return;
+    strncpy(gBleAlias, alias, sizeof(gBleAlias) - 1);
+    gBleAlias[sizeof(gBleAlias) - 1] = 0;
+
+    /* 旧版小程序 textToAb 逐 UTF-16 字符取低 8 位，全角括号会变成
+     * 0x08/0x09；这里生成同形别名，便于新旧小程序都能下发命令。 */
+    size_t j = 0;
+    const unsigned char *p = (const unsigned char *)gBleAlias;
+    while (*p && j + 1u < sizeof(gBleAliasWire)) {
+        uint32_t cp = *p++;
+        if (cp < 0x80u) {
+            /* ASCII */
+        } else if ((cp & 0xE0u) == 0xC0u && (p[0] & 0xC0u) == 0x80u) {
+            cp = ((cp & 0x1Fu) << 6) | (p[0] & 0x3Fu);
+            p += 1;
+        } else if ((cp & 0xF0u) == 0xE0u && (p[0] & 0xC0u) == 0x80u &&
+                   (p[1] & 0xC0u) == 0x80u) {
+            cp = ((cp & 0x0Fu) << 12) | ((p[0] & 0x3Fu) << 6) | (p[1] & 0x3Fu);
+            p += 2;
+        } else if ((cp & 0xF8u) == 0xF0u && (p[0] & 0xC0u) == 0x80u &&
+                   (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u) {
+            cp = ((cp & 0x07u) << 18) | ((p[0] & 0x3Fu) << 12) |
+                 ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
+            p += 3;
+        } else {
+            cp = '?';
+        }
+        char lb = (char)(cp & 0xFFu);
+        if (lb) gBleAliasWire[j++] = lb;
     }
+    gBleAliasWire[j] = 0;
 }
 uint32_t centen_freq_hz(void) { return gFreqHz; }
 uint8_t centen_tx_power(void) { return gPower; }
@@ -744,10 +1204,8 @@ static void apply_nettime(uint32_t ts) {
     gNetTick = nowMs;
     gTimeValid = true;
     if (gCacheTimeSync) gCacheTimeSync(ts, nowMs);
-    struct timeval tv;
-    tv.tv_sec = (time_t)ts;
-    tv.tv_usec = 0;
-    settimeofday(&tv, NULL);
+    /* Do not overwrite the ESP32 system clock: SNTP owns it in true UTC and
+     * wifi_ntp_service reads it back via gettimeofday() to detect resync. */
 }
 
 /* ------------------------------- DTU out ------------------------------- */
@@ -769,18 +1227,35 @@ static void queue_dtu(const char *text) {
 
 static void send_to_dtu(const char *lora, int rssi, int snr) {
     char esc[CENTEN_FRAME_SIZE * 2u];
+    char params[512];
     char out[768];
-    if (json_escape(lora, esc, sizeof(esc)) < 0) return;
+    int elen = json_escape(lora, esc, sizeof(esc) - 1u);
+    if (elen < 0) return;
+    /* Every relay uplink lorastr must end with '|', whether sent over DTU
+     * or published through Aliyun. Avoid duplicating an existing delimiter. */
+    if (elen == 0 || esc[elen - 1] != '|') {
+        esc[elen++] = '|';
+        esc[elen] = '\0';
+    }
+    int plen = snprintf(params, sizeof(params),
+                        "{\"lorainfo\":\"%s\",\"upDateDevice\":\"%s\","
+                        "\"tm\":%lu,\"rssi\":%d,\"snr\":%d}",
+                        esc, gName, (unsigned long)centen_now_sec(), rssi, snr);
+    if (plen <= 0 || (size_t)plen >= sizeof(params)) return;
     snprintf(out, sizeof(out),
              "{\"version\":\"1.0\",\"method\":\"thing.event.property.post\","
-             "\"params\":{\"lorainfo\":\"%s\",\"upDateDevice\":\"%s\","
-             "\"tm\":%lu,\"rssi\":%d,\"snr\":%d}}",
-             esc, gName, (unsigned long)centen_now_sec(), rssi, snr);
-    queue_dtu(out);
+             "\"params\":%s}",
+             params);
+    bool iot = gAliyunSink && gAliyunSink(params);
+    if (iot) {
+        centen_debug_printf("[ALIYUN Q TX] %s\r\n", out);
+    } else {
+        queue_dtu(out);
+        centen_debug_printf("[DTU Q TX] %s\r\n", out);
+    }
     /* 指令执行期间产生的输出属于命令回包：走不受 syncing 门控的独立队列。 */
     if (gCommandReplyDepth) queue_ble_reply(out);
     else queue_ble(out);
-    centen_debug_printf("[DTU Q TX] %s\r\n", out);
 }
 
 static void service_dtu_queue(void) {
@@ -812,17 +1287,12 @@ static void service_dtu_queries(void) {
     uint32_t now = millis();
     if (!CENTEN_DTU_ENABLE || !gDtu) return;
     if (gQueryPending && now - gQueryTick >= 5000UL) {
-        /* Reboot only when the DTU proved alive (sent PING). A cloud-only
-         * pass-through DTU that never answers "config,get,nettime" would
-         * otherwise put the relay into a ~40s reboot loop. */
-        uint8_t netFail = (gQueryStage == 2 && !gTimeValid && !gBleQueryPause && gPingGot);
+        /* Time-query failure is a service condition, never a reboot cause:
+         * count it for diagnostics and keep running offline. */
+        uint8_t netFail = (gQueryStage == 2 && !gTimeValid && !gBleQueryPause);
         gQueryPending = 0;
         gQueryTick = now;
-        if (netFail && ++gNetTimeFailCount >= 5) {
-            gNetTimeFailCount = 0;
-            soft_reset_dtu(CENTEN_RST_REASON_DTU_CMD);
-            return;
-        }
+        if (netFail && gNetTimeFailCount < 7u) ++gNetTimeFailCount;
     }
     if (gQueryPending) return;
     if (gQueryStage == 1 && now - gQueryTick >= DTU_QUERY_GAP_MS) {
@@ -1060,16 +1530,14 @@ static void service_replies(void) {
         return;
     }
     char out[80];
+    int batchLen;
     int slot = find_pending_slot(j->dev);
     if (slot >= 0) {
         snprintf(out, sizeof(out), "%d|%s|%s|%s", CENTEN_MSG_COM,
                  gPending[slot].dev, gPending[slot].cmd, gPending[slot].val);
         send_lora_now(out, slot);
-    } else if (batch_reply(&gBatch, j->batchGeneration, now, j->dev,
-                           CENTEN_LORA_TX_MAX, out, sizeof(out)) > 0) {
-        send_lora_now(out);
-    } else if (gGpstmActive && now - gGpstmTick < gGpstmMin * 60000UL) {
-        snprintf(out, sizeof(out), "%d|%s|gps|0", CENTEN_MSG_COM, j->dev);
+    } else if ((batchLen = batch_reply(&gBatch, j->batchGeneration, now, j->dev,
+                                        CENTEN_LORA_TX_MAX, out, sizeof(out))) > 0) {
         send_lora_now(out);
     } else if (gTimeValid) {
         uint32_t ts = centen_now_sec();
@@ -1506,7 +1974,8 @@ static void manage_received(char *frame) {
 static void manage_from_ble(const char *json, const CentenCommand *cmd) {
     char target[16], op[10], check[34];
     RelayMgmt m;
-    if ((strcmp(cmd->deviceId, gName) && (!gBleAlias[0] || strcmp(cmd->deviceId,gBleAlias))) ||
+    if ((strcmp(cmd->deviceId, gName) && !ble_alias_match(cmd->deviceId)) ||
+
         json_get_string(json, "relay", target, sizeof(target)) != 1 ||
         json_get_string(json, "op", op, sizeof(op)) != 1 ||
         !strcmp(target,gName) || strchr(target,'|') || strchr(op,'|')) {
@@ -1689,12 +2158,11 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
         gProtectRx = true;
         gUplinkMs = now;
         uint16_t batch = batch_for_uplink(&gBatch, now, seg[1], CENTEN_LORA_TX_MAX);
-        bool hasCommand = find_pending(seg[1]) || batch ||
-                          (gGpstmActive && now - gGpstmTick < gGpstmMin * 60000UL);
+        bool hasCommand = find_pending(seg[1]) || batch;
         if (hasCommand || gTimeValid) {
             schedule_reply(seg[1], hasCommand, batch);
         } else {
-            /* No pending command, no gpstm window and no valid relay clock:
+            /* No pending or batch command and no valid relay clock:
              * the STM32 relay stays silent here too, but say why instead of
              * looking like the uplink was ignored. */
             static uint32_t lastWarn = 0;
@@ -1749,7 +2217,8 @@ static void send_center(void) {
 static void send_config(void) {
     char s[80];
     uint32_t count = gSendCount++;
-    snprintf(s, sizeof(s), "%d|%s|%s|%lu|", CENTEN_MSG_CONFIG, gName, gConfig,
+    /* Format: 6|deviceName|config|count; send_to_dtu appends trailing '|'. */
+    snprintf(s, sizeof(s), "%d|%s|%s|%lu", CENTEN_MSG_CONFIG, gName, gConfig,
              (unsigned long)count);
     send_frame_to_dtu(s);
 }
@@ -1757,7 +2226,10 @@ static void send_config(void) {
 static void send_time_sync_to_dtu(void) {
     char s[80];
     uint32_t count = gSendCount++;
-    snprintf(s, sizeof(s), "%d|%s|%lu|99|%lu|", CENTEN_MSG_TIME, gName,
+    /* Format: 2|deviceName|timestamp|battery|count; send_to_dtu appends
+     * the trailing '|'. ESP32 board has no battery ADC measurement wired in
+     * this firmware, so keep the existing 99 sentinel for battery. */
+    snprintf(s, sizeof(s), "%d|%s|%lu|99|%lu", CENTEN_MSG_TIME, gName,
              (unsigned long)centen_now_sec(), (unsigned long)count);
     send_frame_to_dtu(s);
 }
@@ -1800,12 +2272,6 @@ static void report_relay_item(unsigned item, bool cache) {
     if (item == 11 && batch_active(&gBatch, now)) {
         v.batch = gBatch.tail;
         v.remainingSec = (gBatch.duration - (now - gBatch.start) + 999u) / 1000u;
-    } else if (item == 11) {
-        uint32_t elapsed = now - gGpstmTick;
-        if (gGpstmActive && elapsed < gGpstmMin * 60000u) {
-            v.batch = "gwin";
-            v.remainingSec = (gGpstmMin * 60000u - elapsed + 999u) / 1000u;
-        }
     }
     char text[96];
     if (!relay_info_frame(text,sizeof(text),item,&v,&relayStats)) return;
@@ -1817,26 +2283,50 @@ static void report_relay_item(unsigned item, bool cache) {
 }
 
 static void report_boot_reason(void) {
-    if (!gBootReportPending) return;
+    if (!gBootReportPending && !gRebootReason &&
+        !gResetIwdgPending && !gResetPorPending && !gRstDtuPending) return;
     char s[80];
-    if (gRebootReason == CENTEN_RST_REASON_RELAY) {
-        snprintf(s, sizeof(s), "%d|%s|RECBOOT|%u|", CENTEN_MSG_READINFO, gName,
-                 (unsigned int)gRebootReason);
+    /* STM32 order after sendTimeSyncToDtu(): recovery RECBOOT, then IWDG,
+     * then POR, then rst_dtu. Caller sends time sync first and config last. */
+    if (gRebootReason) {
+        if (gRebootReason == CENTEN_RST_REASON_RELAY) {
+            snprintf(s, sizeof(s), "%d|%s|RECBOOT|%u|", CENTEN_MSG_READINFO, gName,
+                     (unsigned int)gRebootReason);
+            send_frame_to_dtu(s);
+        } else if (gRebootReason == CENTEN_RST_REASON_PING) {
+            snprintf(s, sizeof(s), "%d|%s|DTURST|PING%lu|", CENTEN_MSG_READINFO, gName,
+                     (unsigned long)(gPingWinMs / 1000UL));
+            send_frame_to_dtu(s);
+        } else {
+            snprintf(s, sizeof(s), "%d|%s|RECBOOT|%u|", CENTEN_MSG_READINFO, gName,
+                     (unsigned int)gRebootReason);
+            send_frame_to_dtu(s);
+        }
+        gRebootReason = 0;
+    }
+    if (gResetIwdgPending) {
+        snprintf(s, sizeof(s), "%d|%s|rst_iwdg", CENTEN_MSG_READINFO, gName);
         send_frame_to_dtu(s);
-    } else if (gRebootReason == CENTEN_RST_REASON_PING) {
-        snprintf(s, sizeof(s), "%d|%s|DTURST|PING%lu|", CENTEN_MSG_READINFO, gName,
-                 (unsigned long)(gPingWinMs / 1000UL));
+        gResetIwdgPending = 0;
+    }
+    if (gResetPorPending) {
+        snprintf(s, sizeof(s), "%d|%s|rst_por", CENTEN_MSG_READINFO, gName);
         send_frame_to_dtu(s);
-    } else if (gRebootReason == CENTEN_RST_REASON_DTU_CMD) {
+        gResetPorPending = 0;
+    }
+    if (gRstDtuPending) {
         snprintf(s, sizeof(s), "%d|%s|rst_dtu", CENTEN_MSG_READINFO, gName);
         send_frame_to_dtu(s);
+        gRstDtuPending = 0;
     }
     gBootReportPending = 0;
 }
 
 static void service_sync_report(void) {
     if (!gSyncReportPending || !gTimeValid) return;
-    if (!gPingGot && millis() < gSyncReportDue) return;
+    /* STM32 waits for DTU PING (cloud link proof) or 10s fallback. Here the
+     * connected Aliyun MQTT session is the equivalent proof. */
+    if (!gPingGot && !gCloudReady && millis() < gSyncReportDue) return;
     gSyncReportPending = 0;
     send_time_sync_to_dtu();
     report_boot_reason();
@@ -1847,17 +2337,8 @@ static void service_sync_report(void) {
 }
 
 static void service_ping_watchdog(void) {
-    /* ESP32 中继无 DTU：不做 PING 超时检查/重启。原逻辑见 #if 0。 */
-#if 0
-    uint32_t now = millis();
-    if (!CENTEN_DTU_ENABLE) return; /* no DTU -> no PING->reboot watchdog */
-    if (now - gPingGraceStart < 180000UL) return;
-    /* Only judge a DTU that has already sent PING at least once; a module in
-     * cloud pass-through mode never sends PING and must not be rebooted. */
-    if (gPingGot && now - gLastPingTick > gPingWinMs) {
-        soft_reset_dtu(CENTEN_RST_REASON_PING);
-    }
-#endif
+    /* ESP32 has no DTU and may legitimately run offline: missing PING or
+     * network time is never a reason to restart the relay. */
 }
 
 static void execute_command_impl(CentenCommand *cmd, bool from_ble, bool forward) {
@@ -1909,13 +2390,8 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble, bool forward
         } else {
             centen_debug_printf("[CMD] badwin %s\r\n", v);
         }
-    } else if (from_ble && strcmp(c, "batch") == 0) {
-        accept_batch(v, cmd->timeMin, true, forward);
-    } else if (strcmp(c, "gwin") == 0) {
-        if (parse_uint(v, 0, 120, &gGpstmMin)) {
-            if (!gGpstmMin) gGpstmMin = 30;
-            gGpstmActive = 1; gGpstmTick = millis();
-        }
+    } else if (strcmp(c, "batch") == 0) {
+        accept_batch(v, cmd->timeMin, from_ble, forward);
     } else if (strcmp(c, "rfsw") == 0) {
         uint32_t on = 0;
         if (parse_uint(v, 0, 1, &on)) {
@@ -2046,6 +2522,10 @@ static void execute_command(CentenCommand *cmd, bool from_ble, bool forward) {
 static void process_command_frame(char *buf, bool from_ble) {
     CentenCommand cmd;
 
+    /* WiFi 配网 / 状态查询只走蓝牙本机，value 存不下 SSID+密码，直接解析原始帧。 */
+    if (from_ble && buf[0] == '{' && wifi_handle_command(buf)) return;
+    if (from_ble && buf[0] == '{' && aliyun_handle_command(buf)) return;
+
     /* App/BLE time stamp JSON: {"syncing":..,"time":"2026/12/12 15:18:14"}
      * A "time" holding a full datetime (contains ':') is a clock source, not a
      * command; apply it so gTimeValid turns on and the relay hands SYN_TIME
@@ -2074,9 +2554,9 @@ static void process_command_frame(char *buf, bool from_ble) {
         return;
     }
     if (strcmp(cmd.deviceId, gName) != 0 &&
-        !(gBleAlias[0] && strcmp(cmd.deviceId, gBleAlias) == 0) &&
+        !ble_alias_match(cmd.deviceId) &&
         strcmp(cmd.cmd, "bind") != 0) {
-        if (from_ble && !strcmp(cmd.cmd,"batch")) return;
+        if (!strcmp(cmd.cmd, "batch")) return; /* relay-local only */
         accept_single(cmd.deviceId,cmd.cmd,cmd.value,cmd.timeMin,from_ble,scope != 0);
         return;
     }
@@ -2085,6 +2565,18 @@ static void process_command_frame(char *buf, bool from_ble) {
 }
 
 /* ------------------------------ DTU in -------------------------------- */
+
+void centen_feed_aliyun(const char *payload) {
+    if (!payload || payload[0] != '{') return;
+    size_t len = strlen(payload);
+    if (len >= CENTEN_FRAME_SIZE) {
+        centen_debug_printf("[ALIYUN CMD] drop long len=%u\r\n", (unsigned)len);
+        return;
+    }
+    char buf[CENTEN_FRAME_SIZE];
+    memcpy(buf, payload, len + 1u);
+    process_command_frame(buf, false);
+}
 
 static void process_dtu_frame(char *buf) {
     centen_debug_printf("[DTU RX] %s\r\n", buf);
@@ -2239,6 +2731,8 @@ void centen_init(HardwareSerial *dtu) {
     gDtu = dtu;
     gBootMs = millis();
     load_settings();
+    wifi_load_settings();
+    aliyun_load_settings();
     esp_task_wdt_config_t wdtCfg;
     wdtCfg.timeout_ms = 10000;
     wdtCfg.idle_core_mask = 0;
@@ -2282,5 +2776,6 @@ void centen_loop(void) {
     service_onebyone();
     service_relay_reasm();
     service_windows();
+    wifi_service();
     if (gRadioTxActive && millis() - gRadioTxTick > 3000UL) centen_on_lora_tx_timeout();
 }

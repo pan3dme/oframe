@@ -78,8 +78,8 @@
         <view class="cmd-label">WiFi 名称（自动填入当前网络，可手动修改）</view>
         <input class="wifi-input" value="{{wifiSsid}}" placeholder="请输入 WiFi 名称" bindinput="onWifiSsidInput" />
         <view class="cmd-label">WiFi 密码（开放网络可留空）</view>
-        <input class="wifi-input" value="{{wifiPass}}" placeholder="请输入 WiFi 密码" bindinput="onWifiPassInput" />
-        <view class="wifi-hint">配网后中继会自动连接并在连接成功/失败时返回提示，仅 ESP32 中继支持。</view>
+        <input class="wifi-input" password="{{true}}" value="{{wifiPass}}" placeholder="请输入 WiFi 密码" bindinput="onWifiPassInput" />
+        <view class="wifi-hint">下发成功后会缓存为当前中继专属 WiFi（仅本机），以后连接优先使用并覆盖设置页全局 WiFi。中继连接成功/失败会通过蓝牙提示。</view>
         <button class="cmd-send-btn" disabled="{{wifiSending}}" bindtap="onWifiSubmit">{{wifiSending ? '下发中...' : '发送配网'}}</button>
       </view>
     </view>
