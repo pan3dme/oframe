@@ -1,0 +1,1 @@
+click 400 330;;sleep 0.4;;type ls -l /tmp/a.py;;key Return;;sleep 0.5;;type ss -ltnp | grep 9101;;key Return;;sleep 0.5;;type curl -s http://127.0.0.1:9101/ping;;key Return;;sleep 0.5;;type ps aux | grep -c "a.py";;key Return;;sleep 1

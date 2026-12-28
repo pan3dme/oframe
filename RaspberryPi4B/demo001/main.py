@@ -64,7 +64,7 @@ class MainWindow(QMainWindow):
         # USB 串口页：显示单片机输出，可发送文本
         self.serial_page = SerialPage()
         self.tabs.addTab(self.serial_page, "串口")
-        # LoRa 页：PAN3029 只接收，显示收到的 LoRa 帧
+        # LoRa 页：ESP32 CENTEN 完整中继引擎（PAN3029 + BLE GATT + 云端上下行）
         self.lora_page = LoRaPage(api=self.api, notify=notify)
         self.tabs.addTab(self.lora_page, "LoRa")
         self.tabs.currentChanged.connect(self._on_tab_changed)

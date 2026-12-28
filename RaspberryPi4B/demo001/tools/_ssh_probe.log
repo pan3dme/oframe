@@ -1,0 +1,7 @@
+1798410862.50 start
+1798410862.50 TRY pan
+1798410862.98 auth ok pan
+1798410878.05 fwd err pan SSHException Timeout opening channel.
+1798410878.05 TRY root
+1798410880.43 connect err root AuthenticationException Authentication failed.
+1798410880.43 done

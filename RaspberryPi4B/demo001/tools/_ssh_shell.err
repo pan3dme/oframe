@@ -1,0 +1,21 @@
+Socket exception: 远程主机强迫关闭了一个现有的连接。 (10054)
+Traceback (most recent call last):
+  File "D:\oframesrc\RaspberryPi4B\demo001\tools\_ssh_shell.py", line 15, in <module>
+    ch.invoke_shell()
+  File "D:\oframesrc\RaspberryPi4B\demo001\.venv\Lib\site-packages\paramiko\channel.py", line 70, in _check
+    return func(self, *args, **kwds)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\oframesrc\RaspberryPi4B\demo001\.venv\Lib\site-packages\paramiko\channel.py", line 228, in invoke_shell
+    self._wait_for_event()
+  File "D:\oframesrc\RaspberryPi4B\demo001\.venv\Lib\site-packages\paramiko\channel.py", line 1224, in _wait_for_event
+    raise e
+  File "D:\oframesrc\RaspberryPi4B\demo001\.venv\Lib\site-packages\paramiko\transport.py", line 2059, in run
+    ptype, m = self.packetizer.read_message()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\oframesrc\RaspberryPi4B\demo001\.venv\Lib\site-packages\paramiko\packet.py", line 496, in read_message
+    header = self.read_all(self.__block_size_in, check_rekey=True)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\oframesrc\RaspberryPi4B\demo001\.venv\Lib\site-packages\paramiko\packet.py", line 322, in read_all
+    x = self.__socket.recv(n)
+        ^^^^^^^^^^^^^^^^^^^^^
+ConnectionResetError: [WinError 10054] 远程主机强迫关闭了一个现有的连接。

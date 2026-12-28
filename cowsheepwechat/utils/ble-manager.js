@@ -318,8 +318,16 @@ function setupSession(session) {
     success(res) {
       if (session !== activeSession) return
       console.log('设备服务列表:', res.services)
-      if (res.services.length > 0) {
-        setupCharacteristics(session, res.services[0].uuid)
+      const services = (res.services || []).slice()
+      // BlueZ 会先暴露 GAP(1800)/GATT(1801)，目标服务 FFE0 可能排在后面；
+      // 优先选择含 ffe0 的自定义服务，避免只取 services[0] 导致找不到可写特征。
+      services.sort(function (a, b) {
+        const aScore = String(a.uuid || '').toLowerCase().indexOf('ffe0') >= 0 ? 0 : 1
+        const bScore = String(b.uuid || '').toLowerCase().indexOf('ffe0') >= 0 ? 0 : 1
+        return aScore - bScore
+      })
+      if (services.length > 0) {
+        setupCharacteristics(session, services[0].uuid)
       }
     },
     fail(err) { console.error('获取服务失败:', err) }

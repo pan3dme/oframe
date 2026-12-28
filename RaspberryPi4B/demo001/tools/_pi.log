@@ -1,0 +1,5 @@
+FAIL attempt=1 ConnectionResetError: [WinError 10054] 远程主机强迫关闭了一个现有的连接。
+FAIL attempt=2 ConnectionResetError: [WinError 10054] 远程主机强迫关闭了一个现有的连接。
+FAIL attempt=3 ConnectionResetError: [WinError 10054] 远程主机强迫关闭了一个现有的连接。
+FAIL attempt=4 ConnectionResetError: [WinError 10054] 远程主机强迫关闭了一个现有的连接。
+ALL_FAILED [WinError 10054] 远程主机强迫关闭了一个现有的连接。

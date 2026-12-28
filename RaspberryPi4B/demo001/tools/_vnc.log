@@ -1,0 +1,2 @@
+SERVER 1024 600 bpp 32 depth 24 be 0 tc 1 shifts 16 8 0 b'WayVNC'
+SAVED tools/_vnc.png

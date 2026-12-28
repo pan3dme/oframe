@@ -1,0 +1,1 @@
+{"cmd":"pkill -f \"http.server 9100\" ; curl -s --max-time 3 http://127.0.0.1:9101/ping >/dev/null; pkill -f \"/tmp/a.py\"; sleep 0.5; ss -ltn | grep -E \"9100|9101\" || echo PI_CLEAN","timeout":10}
