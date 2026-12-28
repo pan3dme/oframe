@@ -9,7 +9,7 @@ const cache = { getDeviceList: cb => cb({ recordList: [{ deviceId: 'v3-108', ren
 let state = { connected: true, connectedDeviceName: device, writeDeviceInfo: { deviceId: 'link1' }, receivedList: [], relayListSeq: 0 }
 let page, listener, modal, timer, sheet
 const sent = [], cloud = []
-const ble = { init() {}, subscribe(fn) { listener = fn }, unsubscribe() {}, getState: () => state,
+const ble = { init() {}, resetDiscoveredRelays() { state.discoveredRelays = []; state.discoveredRelaysSeq = 0 }, subscribe(fn) { listener = fn }, unsubscribe() {}, getState: () => state,
   send(text, success) { sent.push(JSON.parse(text)); success() } }
 const wx = { getStorageSync: () => '', showToast() {}, showLoading() {}, hideLoading() {},
   showModal(opts) { modal = opts }, showActionSheet(opts) { sheet = opts }, request(opts) { cloud.push(JSON.parse(opts.data.msg)) } }
@@ -38,8 +38,8 @@ receive(JSON.stringify({params:{upDateDevice:'v3-110',lorainfo:'8|v3-110|NEW||Mi
 assert.equal(page.data.relayRows[0].raw,'8|v3-110|NEW||MixedCase|')
 select('one')
 page.onScanRelays()
-assert.equal(sent.pop().cmd,'scan')
-listener(Object.assign(state,{relayListSeq:1,relayList:[{name:'v3-108',rssi:-65}]}))
+assert.deepEqual(sent.pop(),{cmd:'raw',value:'find',deviceId:device,time:0})
+listener(Object.assign(state,{relayListSeq:1,discoveredRelaysSeq:1,discoveredRelays:[{name:'v3-108',rssi:-65}]}))
 assert.equal(page.data.nearby[0].alias,'北坡')
 target('v3-108')
 page.onQuickLoraHz()

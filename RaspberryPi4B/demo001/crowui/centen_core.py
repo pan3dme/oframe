@@ -13,6 +13,7 @@ from concurrent.futures import Future
 import datetime
 import json
 import random
+import re
 import threading
 
 from . import centen_wifi
@@ -554,6 +555,39 @@ def _json_get_string(text, key):
     return None
 
 
+def pull_fix(field):
+    """已还原的小数经纬度。未还原的整数偏移和零坐标不算定位。"""
+    if not re.fullmatch(r'[+-]?[0-9]+\.[0-9]+,[+-]?[0-9]+\.[0-9]+', field):
+        return False
+    lat, lng = map(float, field.split(','))
+    return abs(lat) <= 90 and abs(lng) <= 180 and (lat != 0 or lng != 0)
+
+
+def select_pull_pair(entries):
+    """输入从新到旧，每台最多两条，保留整批的最新优先顺序。"""
+    devices = {}
+    for i, (body, epoch) in enumerate(entries):
+        parts = body.split('|', 3)
+        if len(parts) < 3 or parts[0] not in ('1','2','5') or not 0 < len(parts[1]) < 32:
+            continue
+        if not parts[2] and len(parts) == 3:
+            continue
+        recent, fixes, syncs = devices.setdefault(parts[1], (i, [], []))
+        if parts[0] == '2':
+            syncs.append(i)
+        elif pull_fix(parts[2]):
+            fixes.append(i)
+    selected = []
+    for recent, fixes, syncs in devices.values():
+        if not fixes:
+            selected.extend(syncs[:2])
+            continue
+        selected.append(recent)
+        others = [i for i in fixes if i != recent]
+        selected.extend((others or syncs)[:1])
+    return collections.deque(entries[i] for i in sorted(selected))
+
+
 class CentenCore:
     """ESP32 CENTEN 中继引擎（Pi 版）。
 
@@ -661,6 +695,7 @@ class CentenCore:
         # onebyone 发送/重组
         self.status_only = False
         self.pull_important = False
+        self.pull_pair = None
         self.one_by_one_active = False
         self.one_by_one_due = 0
         self.relay_sid = 0
@@ -1614,16 +1649,22 @@ class CentenCore:
             return
         bar = frame.find('|')
         if (bar == len(self.name) and frame[:bar] == self.name
-                and frame[bar:] in ('|pull', '|pull|125')):
+                and frame[bar:] in ('|pull', '|pull|125', '|pull|2')):
             if not self.one_by_one_active:
                 self.pull_important = (frame[bar:] == '|pull|125')
+                self.pull_pair = None
+                if frame[bar:] == '|pull|2':
+                    # 从本次缓存单独生成发送队列，回传期间新入库的记录留给下一轮。
+                    self._finish_notify(cancel=True)
+                    entries = [self.cache_pop_frame() for _ in range(len(self.rx_cache))]
+                    self.pull_pair = select_pull_pair(entries)
                 self.one_by_one_active = True
                 self.one_by_one_due = self.now_ms()
                 self.relay_sid = (self.relay_sid + 1) % 36
                 self.relay_send_rec = self.relay_send_idx = 0
                 self._debug('[ONE] newest first sid=%s filter=%s',
                             RELAY_CODES[self.relay_sid],
-                            '125' if self.pull_important else 'all')
+                            '2' if self.pull_pair is not None else '125' if self.pull_important else 'all')
             return
 
     # ---------- onebyone 发送 / 重组 ----------
@@ -1639,8 +1680,12 @@ class CentenCore:
                 self._radio_hw_wake()
                 return
             while True:
-                body, epoch = self.cache_pop_frame()
+                if self.pull_pair is not None:
+                    body, epoch = self.pull_pair.popleft() if self.pull_pair else (None, 0)
+                else:
+                    body, epoch = self.cache_pop_frame()
                 if body is None:
+                    self.pull_pair = None
                     self.one_by_one_active = False
                     self._radio_hw_wake()
                     self._debug('[ONE] done, rx re-armed')
@@ -1897,7 +1942,7 @@ class CentenCore:
         if with_scope:
             if cmd == 'pull':
                 filt = obj.get('filter')
-                if filt is not None and filt != '125':
+                if filt is not None and filt not in ('125', '2'):
                     return None
                 pull_important = (filt == '125')
             fwd = obj.get('fwd')
@@ -1913,6 +1958,7 @@ class CentenCore:
             return None
         return {'cmd': cmd, 'deviceId': dev, 'value': val,
                 'timeMin': time_min, 'pullImportant': pull_important,
+                'pullPair': with_scope and cmd == 'pull' and obj.get('filter') == '2',
                 'scope': scope}
 
     def process_command_frame(self, raw, from_ble=False):
@@ -2084,7 +2130,7 @@ class CentenCore:
             if not found:
                 self._debug('[CMD] pull bad name: %s', v)
             else:
-                suffix = '|pull|125' if cmd.get('pullImportant') else '|pull'
+                suffix = '|pull|2' if cmd.get('pullPair') else '|pull|125' if cmd.get('pullImportant') else '|pull'
                 if len(v) + len(suffix) > FWD_TEXT_MAX:
                     self._debug('[CMD] pull name too long')
                     return True

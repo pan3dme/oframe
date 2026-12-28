@@ -112,7 +112,116 @@ static void cache_set_text_time(char *line, size_t cap, uint32_t epoch) {
     memcpy(digits, num, (size_t)n);
 }
 
+/* Snapshot indices, not a second copy of the relay data. */
+static uint8_t pairKeep[RX_CACHE_MAX];
+static uint16_t pairNext, pairTotal, pairLeft, pairRetained;
+static uint16_t pair_slot(unsigned i) {
+    uint16_t limit = centen_cache_limit();
+    return (uint16_t)((pairNext + limit - 1u - i) % limit);
+}
+
+static const char *pair_read(unsigned i) {
+    const char *s = gRxCache[pair_slot(i)].text;
+    return !strncmp(s, "[LORA RX] ", 10) ? s+10 : s;
+}
+
+/* pull|2: indexes are newest first. No float parser or per-device table.
+ * A failed 1/5 may be the latest report, but never counts as a GPS fix. */
+static int pair_coord(const char **src, unsigned limit, int *nonzero) {
+    const char *p = *src;
+    unsigned v = 0;
+    int frac = 0;
+    if (*p == '-' || *p == '+') ++p;
+    if (*p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10u + (unsigned)(*p++ - '0');
+        if (v > limit) return 0;
+    }
+    /* Bare integers can be offsets that the relay could not restore. */
+    if (*p++ != '.' || *p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') if (*p++ != '0') frac = 1;
+    if (v == limit && frac) return 0;
+    if (v || frac) *nonzero = 1;
+    *src = p;
+    return 1;
+}
+
+static int pair_fix(const char *p) {
+    int nonzero = 0;
+    return pair_coord(&p,90,&nonzero) && *p++ == ',' &&
+           pair_coord(&p,180,&nonzero) && (*p == '|' || *p == ' ' || !*p) && nonzero;
+}
+
+/* pair_read(i) returns scratch text valid until the next read. */
+static void pair_select(unsigned total, uint8_t *keep) {
+    uint8_t seen[100] = {0};
+    char id[32];
+    unsigned i, j;
+    memset(keep, 0, 100);
+    for (i = 0; i < total; ++i) {
+        const char *row, *bar;
+        unsigned len, gps = total, sync1 = total, sync2 = total;
+        int newestFix;
+        if (seen[i]) continue;
+        row = pair_read(i);
+        if (!row || (row[0]!='1' && row[0]!='2' && row[0]!='5') || row[1]!='|') continue;
+        bar = strchr(row+2, '|');
+        if (!bar || bar == row+2 || !bar[1]) continue;
+        len = (unsigned)(bar-row-2);
+        if (len >= sizeof(id)) continue;
+        memcpy(id, row+2, len);
+        id[len] = 0;
+        newestFix = row[0]!='2' && pair_fix(bar+1);
+        if (row[0]=='2') sync1 = i;
+        for (j = i+1; j < total; ++j) {
+            if (seen[j]) continue;
+            row = pair_read(j);
+            if (!row || (row[0]!='1' && row[0]!='2' && row[0]!='5') || row[1]!='|' ||
+                strncmp(row+2,id,len) || row[2+len]!='|' || !row[3+len]) continue;
+            seen[j] = 1;
+            if (row[0]=='2') {
+                if (sync1==total) sync1=j;
+                else if (sync2==total) sync2=j;
+            } else if (gps==total && pair_fix(row+3+len)) gps=j;
+        }
+        if (newestFix || gps < total) {
+            keep[i] = 1;
+            if (gps < total) keep[gps] = 1;
+            else if (sync1 < total) keep[sync1] = 1;
+        } else {
+            if (sync1 < total) keep[sync1] = 1;
+            if (sync2 < total) keep[sync2] = 1;
+        }
+    }
+}
+
+void centen_pair_begin(void) {
+    pairNext = gRxCacheNext;
+    pairTotal = pairLeft = pairRetained = gRxCacheCount;
+    pair_select(pairTotal, pairKeep);
+}
+
+bool centen_pair_next(char *buf, size_t size, uint32_t *epoch) {
+    while (pairLeft) {
+        unsigned i = pairTotal - pairLeft--;
+        if (i >= pairRetained || !pairKeep[i]) continue;
+        const char *body = pair_read(i);
+        size_t n = strcspn(body, " \r\n");
+        if (n >= size) continue;
+        memcpy(buf, body, n);
+        buf[n] = 0;
+        *epoch = gRxCache[pair_slot(i)].epoch;
+        return true;
+    }
+    /* New arrivals (including local status frames) are outside this batch. */
+    if (pairRetained <= gRxCacheCount) gRxCacheCount -= pairRetained;
+    pairRetained = 0;
+    pairTotal = 0;
+    return false;
+}
+
 static void cache_lora_rx(const char *text) {
+    if (pairRetained && gRxCacheCount == centen_cache_limit()) --pairRetained;
     RxCacheRec *r = &gRxCache[gRxCacheNext];
     uint32_t nowMs = millis();
     uint8_t valid = centen_time_valid() ? 1u : 0u;
@@ -197,6 +306,7 @@ bool centen_peek_status(char *out, size_t size) {
 }
 
 static void cache_clear_all(void) {
+    pairLeft = pairTotal = pairRetained = 0;
     gRxCacheCount = 0;
     gRxCacheNext = 0;
 }

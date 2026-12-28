@@ -303,3 +303,29 @@ assert g.string('deviceName')=='v3-109'
 assert not g.drain('R|'+NAME+'|read8|1')
 assert decode(g.drain('R|v3-109|read8|1'),'2')[0].startswith('8|v3-109|INFO|')
 print('PASS: remote + broadcast scope, no unsolicited RF, DTU, read8, pull, rename and power')
+
+g = Gateway()
+rows=['2|a|1|90|','1|b|26.1,109.1|80|','2|a|2|88|','2|b|3|82|',
+      '2|a|4|85|','5|a|0.0,0.0|70|','2|b|5|88|','8|b|diag|']
+for i,row in enumerate(rows):
+    g.now=(i+1)*1000
+    g.receive(row)
+for invalid in ('other|pull|2',POLL+'|20',POLL+'|2|'):
+    assert not g.drain(invalid)
+assert g.call('centen_relay_count')==8
+assert decode(g.drain(POLL+'|2'))==[rows[i]+' dev='+NAME+' t='+str(i+1) for i in (6,4,2,1)]
+assert not g.call('centen_relay_count') and not g.drain()
+g=Gateway()
+for row in ['2|v3-1|1|90|','5|v3-1|26.1,109.1|90|','2|v3-10|3|90|',
+            '2|v3-1|4|90|','1|v3-1|26.2,109.0|80|','1|v3-10|0.0,0.0|80|']:
+    g.receive(row)
+assert [r.split(' dev=')[0] for r in decode(g.drain(POLL+'|2'))]==[
+    '1|v3-1|26.2,109.0|80|','2|v3-10|3|90|','5|v3-1|26.1,109.1|90|']
+g=Gateway()
+for i in range(140):
+    g.receive('2|v3-%d|%d|80|'%(i%10,i))
+assert g.call('centen_relay_count')==100
+assert [r.split(' dev=')[0] for r in decode(g.drain(POLL+'|2'))]==[
+    '2|v3-%d|%d|80|'%(i%10,i) for i in range(139,119,-1)]
+assert not g.call('centen_relay_count')
+print('PASS: pull|2 mixed devices, fallback, valid GPS, original times and wrapped 100-row cache')

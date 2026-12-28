@@ -173,10 +173,12 @@
         </view>
       </view>
       <view class="pull-modes">
-        <button class="pull-mode {{!pullImportant ? 'is-active' : ''}}" data-mode="all" bindtap="onPullMode">全部数据</button>
-        <button class="pull-mode {{pullImportant ? 'is-active' : ''}}" data-mode="important" bindtap="onPullMode">重要数据</button>
+        <button class="pull-mode {{pullMode === 'all' ? 'is-active' : ''}}" data-mode="all" bindtap="onPullMode">全部数据</button>
+        <button class="pull-mode {{pullMode === '125' ? 'is-active' : ''}}" data-mode="125" bindtap="onPullMode">重要数据</button>
+        <button class="pull-mode {{pullMode === '2' ? 'is-active' : ''}}" data-mode="2" bindtap="onPullMode">每台两条</button>
       </view>
-      <view wx:if="{{pullImportant}}" class="pull-hint pull-warn">最新优先，仅回传 1、2、5 类。其他类型直接清除，无法补取。</view>
+      <view wx:if="{{pullMode === '2'}}" class="pull-hint pull-warn">每台最多两条，最新上报优先，再补有效定位。无有效定位只取最近两条对时。本批缓存将清空，无法补取。</view>
+      <view wx:elif="{{pullMode === '125'}}" class="pull-hint pull-warn">最新优先，仅回传 1、2、5 类。其他类型直接清除，无法补取。</view>
       <view wx:else class="pull-hint">最新优先，逐条回传并清除所选中继的缓存。</view>
       <view class="cmd-label">发现 {{relayNames.length}} 个中继，请选择</view>
       <view class="radar-empty" wx:if="{{relayNames.length === 0}}">{{radarScanning ? '正在通过 LoRa 寻找周边中继…' : '暂未发现其他中继，可点「再扫一次」补扫'}}</view>

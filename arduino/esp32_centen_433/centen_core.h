@@ -49,6 +49,7 @@ typedef struct {
     char value[32];
     uint32_t timeMin;
     bool pullImportant;  /* BLE pull filter=125 */
+    bool pullPair;       /* BLE pull filter=2 */
 } CentenCommand;
 
 typedef struct {
@@ -90,6 +91,8 @@ const char *centen_device_name(void);
 P10~100ؤ100	1 DTU � cache �nvE */
 uint16_t centen_cache_limit(void);
 uint16_t centen_cache_count(void);
+void centen_pair_begin(void);
+bool centen_pair_next(char *buf, size_t size, uint32_t *epoch);
 /* BLE 广播名（设备名+频段后缀），让小程序用它作 deviceId 发的命令也能被识别。 */
 void centen_set_ble_alias(const char *alias);
 uint32_t centen_report_interval_ms(void);

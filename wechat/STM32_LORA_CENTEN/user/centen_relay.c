@@ -156,6 +156,96 @@ int centen_relay_read_status(const char *name, uint32_t now)
     return 1;
 }
 
+/* Index only, never copy the 3200-byte cache. Filled once at point of call. */
+static uint16_t pairPos[100];
+static uint8_t pairKeep[100], pairIndex, pairMode;
+static const char *pair_read(unsigned i) {
+    unsigned pos = pairPos[i], n = cache[pos] & 0x7Fu, k;
+    for (k=0; k<n; ++k) record[k] = (char)cache[(pos+5u+k)%CACHE_BYTES];
+    record[n] = 0;
+    return record;
+}
+
+/* pull|2: indexes are newest first. No float parser or per-device table.
+ * A failed 1/5 may be the latest report, but never counts as a GPS fix. */
+static int pair_coord(const char **src, unsigned limit, int *nonzero) {
+    const char *p = *src;
+    unsigned v = 0;
+    int frac = 0;
+    if (*p == '-' || *p == '+') ++p;
+    if (*p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10u + (unsigned)(*p++ - '0');
+        if (v > limit) return 0;
+    }
+    /* Bare integers can be offsets that the relay could not restore. */
+    if (*p++ != '.' || *p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') if (*p++ != '0') frac = 1;
+    if (v == limit && frac) return 0;
+    if (v || frac) *nonzero = 1;
+    *src = p;
+    return 1;
+}
+
+static int pair_fix(const char *p) {
+    int nonzero = 0;
+    return pair_coord(&p,90,&nonzero) && *p++ == ',' &&
+           pair_coord(&p,180,&nonzero) && (*p == '|' || !*p) && nonzero;
+}
+
+/* pair_read(i) returns scratch text valid until the next read. */
+static void pair_select(unsigned total, uint8_t *keep) {
+    uint8_t seen[100] = {0};
+    char id[32];
+    unsigned i, j;
+    memset(keep, 0, 100);
+    for (i = 0; i < total; ++i) {
+        const char *row, *bar;
+        unsigned len, gps = total, sync1 = total, sync2 = total;
+        int newestFix;
+        if (seen[i]) continue;
+        row = pair_read(i);
+        if (!row || (row[0]!='1' && row[0]!='2' && row[0]!='5') || row[1]!='|') continue;
+        bar = strchr(row+2, '|');
+        if (!bar || bar == row+2 || !bar[1]) continue;
+        len = (unsigned)(bar-row-2);
+        if (len >= sizeof(id)) continue;
+        memcpy(id, row+2, len);
+        id[len] = 0;
+        newestFix = row[0]!='2' && pair_fix(bar+1);
+        if (row[0]=='2') sync1 = i;
+        for (j = i+1; j < total; ++j) {
+            if (seen[j]) continue;
+            row = pair_read(j);
+            if (!row || (row[0]!='1' && row[0]!='2' && row[0]!='5') || row[1]!='|' ||
+                strncmp(row+2,id,len) || row[2+len]!='|' || !row[3+len]) continue;
+            seen[j] = 1;
+            if (row[0]=='2') {
+                if (sync1==total) sync1=j;
+                else if (sync2==total) sync2=j;
+            } else if (gps==total && pair_fix(row+3+len)) gps=j;
+        }
+        if (newestFix || gps < total) {
+            keep[i] = 1;
+            if (gps < total) keep[gps] = 1;
+            else if (sync1 < total) keep[sync1] = 1;
+        } else {
+            if (sync1 < total) keep[sync1] = 1;
+            if (sync2 < total) keep[sync2] = 1;
+        }
+    }
+}
+
+static void pair_prepare(void) {
+    unsigned pos = head, i = count;
+    while (i) {
+        pairPos[--i] = (uint16_t)pos;
+        pos = (pos + 5u + (cache[pos] & 0x7Fu)) % CACHE_BYTES;
+    }
+    pairIndex = 0;
+    pair_select(count, pairKeep);
+}
+
 int centen_relay_control(const char *text, const char *name, uint32_t now)
 {
     size_t n = strlen(name);
@@ -171,15 +261,17 @@ int centen_relay_control(const char *text, const char *name, uint32_t now)
         return 1;
     }
     if (n && !strncmp(text, name, n) &&
-        (!strcmp(text + n, "|pull") || !strcmp(text + n, "|pull|125"))) {
+        (!strcmp(text + n, "|pull") || !strcmp(text + n, "|pull|125") || !strcmp(text + n, "|pull|2"))) {
         if (!centen_relay_active()) {
             namePending = 0;
             sid = (sid + 1u) % 36u;
             rec = 0;
             importantOnly = !strcmp(text + n, "|pull|125");
+            pairMode = !strcmp(text + n, "|pull|2");
+            if (pairMode) pair_prepare();
             remaining = count;
             nextTx = now;
-            printf("[ONE] sid=%c count=%u filter=%s\r\n", codes[sid], remaining, importantOnly ? "125" : "all");
+            printf("[ONE] sid=%c count=%u filter=%s\r\n", codes[sid], remaining, pairMode ? "2" : importantOnly ? "125" : "all");
         }
         return 1;
     }
@@ -225,6 +317,7 @@ int centen_relay_next(char *out, const char *name, uint32_t now)
         int suffix;
         if (!remaining) return 0;
         n = pop_newest(&epoch);
+        if (pairMode && !pairKeep[pairIndex++]) continue;
         if (importantOnly && (n < 2 || record[1] != '|' ||
             (record[0] != '1' && record[0] != '2' && record[0] != '5'))) continue;
         suffix = snprintf(record + n, sizeof(record) - n, " dev=%s t=%lu",

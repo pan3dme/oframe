@@ -41,7 +41,7 @@ Page({
     loraHzValue: 433,     // LoRa 频段：433↔915 切换
     // 中继名选择弹层（雷达扫描逐步点亮 [ALLINFO] + rlist 收尾合并）
     relaySheetShow: false,
-    pullImportant: false,
+    pullMode: 'all',
     relayNames: [],
     radarScanning: false,
     radarCountdown: 10,
@@ -64,7 +64,8 @@ Page({
   // ========== 页面生命周期 ==========
   onLoad() {
     try {
-      this.setData({ pullImportant: wx.getStorageSync('relay_pull_filter') === '125' })
+      const mode = wx.getStorageSync('relay_pull_filter')
+      this.setData({ pullMode: ['125','2'].includes(mode) ? mode : 'all' })
     } catch (err) { console.warn('读取中继回传偏好失败', err) }
     // 初始化全局蓝牙管理（幂等，只注册一次数据接收回调）
     bleManager.init()
@@ -927,10 +928,11 @@ Page({
 
   // ===== 中继名选择弹层（getallinfo → 选一个 → ONEBYONE 转发）=====
   onPullMode(e) {
-    const pullImportant = e.currentTarget.dataset.mode === 'important'
-    this.setData({ pullImportant })
+    const mode = e.currentTarget.dataset.mode
+    if (!['all','125','2'].includes(mode)) return
+    this.setData({ pullMode: mode })
     try {
-      wx.setStorageSync('relay_pull_filter', pullImportant ? '125' : 'all')
+      wx.setStorageSync('relay_pull_filter', mode)
     } catch (err) { console.warn('保存中继回传偏好失败', err) }
   },
   onCloseRelaySheet() {
@@ -988,7 +990,7 @@ Page({
     })
   },
 
-  // 选中某个中继名：用明文广播发 "<name>|pull[|125]"，目标中继认出后回放缓存
+  // 选中中继名后由目标中继过滤本批缓存，保留原类型 3 分片协议。
   onSelectRelay(e) {
     const name = e.currentTarget.dataset.name
     if (!name) return
@@ -997,8 +999,9 @@ Page({
       wx.showToast({ title: '未连接蓝牙设备', icon: 'none' })
       return
     }
-    const important = this.data.pullImportant
-    const suffix = important ? '|pull|125' : '|pull'
+    const mode = this.data.pullMode
+    if (!['all','125','2'].includes(mode)) return
+    const suffix = mode === 'all' ? '|pull' : '|pull|' + mode
     if (name.length + suffix.length > 31) {
       wx.showToast({ title: '中继名过长，无法点名', icon: 'none' })
       return
@@ -1006,7 +1009,8 @@ Page({
     const request = { cmd: 'raw', value: name + suffix, deviceId, time: 0 }
     const sendText = JSON.stringify(request)
     bleManager.send(sendText, () => {
-      wx.showToast({ title: (important ? '已请求重要数据 · ' : '已请求全部数据 · ') + name, icon: 'none' })
+      const label = mode === '2' ? '每台两条' : mode === '125' ? '重要数据' : '全部数据'
+      wx.showToast({ title: '已请求' + label + ' · ' + name, icon: 'none' })
       console.log('ONEBYONE 指令已发送:', sendText)
       this._clearRadarTimers()
       this.setData({ relaySheetShow: false, radarScanning: false, radarCountdown: 0 })

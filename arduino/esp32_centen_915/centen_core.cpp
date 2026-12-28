@@ -220,6 +220,7 @@ static CentenCacheClear gCacheClear = NULL;
 static CentenCacheTimeSync gCacheTimeSync = NULL;
 static bool gStatusOnly = false;
 static bool gPullImportant = false;
+static bool gPullPair = false;
 static uint8_t gOneByOneActive = 0;        /* 正在逐条转发中 */
 static uint32_t gOneByOneDue = 0;
 static uint8_t gRelaySid = 0;              /* 批次计数，每次转发 +1 */
@@ -582,9 +583,10 @@ static bool parse_command(const char *json, CentenCommand *cmd, int *scope) {
         if (!strcmp(cmd->cmd, "pull")) {
             char filter[4] = "";
             int has = json_get_string(src, "filter", filter, sizeof(filter));
-            if (has < 0 || (has && strcmp(filter, "125")) ||
+            if (has < 0 || (has && strcmp(filter, "125") && strcmp(filter, "2")) ||
                 (!has && strstr(src, "\"filter\""))) return false;
-            cmd->pullImportant = (has == 1);
+            cmd->pullImportant = has == 1 && !strcmp(filter, "125");
+            cmd->pullPair = has == 1 && !strcmp(filter, "2");
         }
         char flag[3] = "";
         int got = json_get_string(src, "fwd", flag, sizeof(flag));
@@ -1661,7 +1663,8 @@ static void service_onebyone(void) {
         uint32_t epoch = 0;
         // Consume skipped records too. Only transmitted records get a fragment ID.
         do {
-            if (!gCachePop || !gCachePop(body, sizeof(body), &epoch)) {
+            if (gPullPair ? !centen_pair_next(body, sizeof(body), &epoch) :
+                (!gCachePop || !gCachePop(body, sizeof(body), &epoch))) {
                 gOneByOneActive = 0;
                 centenRadioWake();
                 centen_debug_printf("[ONE] done, rx re-armed\r\n");
@@ -2101,15 +2104,17 @@ static void handle_raw_rx_frame(const char *frame, int16_t rssi, int8_t snr) {
     const char *pullBar = strchr(frame, '|');
     if (pullBar && (size_t)(pullBar - frame) == strlen(gName) &&
         !strncmp(frame, gName, (size_t)(pullBar - frame)) &&
-        (!strcmp(pullBar, "|pull") || !strcmp(pullBar, "|pull|125"))) {
+        (!strcmp(pullBar, "|pull") || !strcmp(pullBar, "|pull|125") || !strcmp(pullBar, "|pull|2"))) {
         if (!gOneByOneActive) {
             gPullImportant = !strcmp(pullBar, "|pull|125");
+            gPullPair = !strcmp(pullBar, "|pull|2");
+            if (gPullPair) centen_pair_begin();
             gOneByOneActive = 1;
             gOneByOneDue = millis();
             gRelaySid = (uint8_t)((gRelaySid + 1u) % 36u);
             gRelaySendRec = gRelaySendIdx = 0;
             centen_debug_printf("[ONE] newest first sid=%c filter=%s\r\n",
-                                (char)relay_code(gRelaySid), gPullImportant ? "125" : "all");
+                                (char)relay_code(gRelaySid), gPullPair ? "2" : gPullImportant ? "125" : "all");
         }
         return;
     }
@@ -2527,7 +2532,7 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble, bool forward
         if (!found) {
             centen_debug_printf("[CMD] pull bad name: %s\r\n", v);
         } else {
-            const char *suffix = cmd->pullImportant ? "|pull|125" : "|pull";
+            const char *suffix = cmd->pullPair ? "|pull|2" : cmd->pullImportant ? "|pull|125" : "|pull";
             if (strlen(v) + strlen(suffix) > FWD_TEXT_MAX) {
                 centen_debug_printf("[CMD] pull name too long\r\n");
                 return;
