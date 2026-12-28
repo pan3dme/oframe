@@ -130,7 +130,7 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.c.cache_limit,100)
 
     def test_reply_before_subscribe_and_privacy(self):
-        self.c._wifi_os_status=lambda:('connected','test','')
+        # 离线测试没有可核验的 BlueZ 配对设备，必须拒绝且不回显密码。
         self.write({'cmd':'wifi','ssid':'test','pass':'test-redact'})
         self.tick()
         self.assertTrue(self.c.ble_reply_queue)
@@ -138,6 +138,7 @@ class RelayTest(unittest.TestCase):
         self.tick()
         self.idle()
         self.assertTrue(self.sent[0].startswith('[WIFI]'))
+        self.assertIn('failed',self.sent[0])
         self.assertNotIn('test-redact',' '.join(self.logs+self.sent))
 
     def test_bounded_cache_and_info(self):

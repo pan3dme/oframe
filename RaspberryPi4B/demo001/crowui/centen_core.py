@@ -13,6 +13,9 @@ from concurrent.futures import Future
 import datetime
 import json
 import random
+import threading
+
+from . import centen_wifi
 import time
 
 RELAY_VERSION = 'V1.12'
@@ -608,6 +611,8 @@ class CentenCore:
         self.iccid = ''
         self.imsi = ''
         self.wifi_alert = 1
+        self.wifi_peer = None
+        self._wifi_future = None
         self.stats = {'uplinks': 0, 'txDone': 0, 'rejected': 0,
                       'timeouts': 0, 'dropped': 0, 'lastRx': 0,
                       'rssi': 0, 'snr': 0, 'csqKnown': False}
@@ -827,49 +832,46 @@ class CentenCore:
         return True
 
     # ---------- WiFi（BLE 配网，对标 wifi_handle_command） ----------
-    def _wifi_os_status(self):
-        """读取 Pi 当前系统网络状态，返回 (state, ssid, detail)。"""
-        ssid = ''
-        ip = ''
-        try:
-            import subprocess
-            out = subprocess.check_output(
-                ['iw', 'dev', 'wlan0', 'link'], timeout=1.5,
-                stderr=subprocess.DEVNULL)
-            for line in out.decode('utf-8', 'ignore').splitlines():
-                line = line.strip()
-                if line.startswith('SSID:'):
-                    ssid = line.split(':', 1)[1].strip()
-                    break
-        except Exception:
-            pass
-        try:
-            import subprocess
-            out = subprocess.check_output(
-                ['hostname', '-I'], timeout=1.5,
-                stderr=subprocess.DEVNULL)
-            words = out.decode('utf-8', 'ignore').split()
-            if words:
-                ip = words[0]
-        except Exception:
-            pass
-        if ssid and ip:
-            return 'connected', ssid, ip
-        if ssid:
-            return 'connecting', ssid, ''
-        if ip:
-            return 'connected', '', ip
-        return 'idle', '', 'no-ssid'
+    def _wifi_reply(self, state, ssid, detail):
+        # 仅发到当前会话的命令回包队列，不回显原始请求，也不重复发送调试日志。
+        ssid = ''.join(c if c.isprintable() and c != '|' else '?' for c in ssid)
+        self._queue_ble_reply('[WIFI] %s|%s|%s' % (state, ssid, detail))
+        if self.log_cb:
+            self.log_cb('[WIFI] ' + state)
 
-    def _wifi_reply(self, state, ssid, detail, force=False):
-        line = '[WIFI] %s|%s|%s' % (state, ssid, detail or '')
-        self._debug(line)
-        if force or self.wifi_alert:
-            self._queue_ble_reply(line)
+    def service_wifi(self):
+        job = self._wifi_future
+        if not job or not job[1].done():
+            return
+        session, future = job
+        self._wifi_future = None
+        if session == self._ble_session and self.ble_linked:
+            self._wifi_reply(*future.result())
+
+    def _start_wifi(self, req):
+        if self._wifi_future:
+            self._wifi_reply('failed', '', '正在配网，请稍后重试')
+            return
+        future = Future()
+        self._wifi_future = (self._ble_applied, future)
+
+        def worker():
+            try:
+                result = centen_wifi.request(req)
+            except Exception:
+                result = ('failed', '', '网络管理服务不可用')
+            future.set_result(result)
+
+        try:
+            threading.Thread(target=worker, name='centen-wifi', daemon=True).start()
+        except RuntimeError:
+            self._wifi_future = None
+            self._wifi_reply('failed', '', '配网服务启动失败')
+            return
+        if req['cmd'] == 'wifi':
+            self._wifi_reply('connecting', req['ssid'], '')
 
     def wifi_handle_command(self, raw):
-        if not isinstance(raw, str) or not raw.startswith('{'):
-            return False
         try:
             obj = json.loads(raw)
         except (ValueError, TypeError):
@@ -877,44 +879,30 @@ class CentenCore:
         if not isinstance(obj, dict):
             return False
         cmd = obj.get('cmd')
-        if cmd == 'wifi':
-            ssid = obj.get('ssid', '')
-            ssid = ssid.strip() if isinstance(ssid, str) else ''
-            cur_state, cur_ssid, cur_detail = self._wifi_os_status()
-            if not ssid:
-                self._wifi_reply('failed', cur_ssid, 'bad-ssid', True)
+        if cmd in ('wifi', 'wifistatus'):
+            # 现有小程序只有自动同步才带 auto=1。仅处理明确的手动提交。
+            if 'auto' in obj and obj['auto'] not in (0, False, '0'):
                 return True
-            if 'pass' not in obj or not isinstance(obj.get('pass'), str):
-                self._wifi_reply('failed', cur_ssid, 'bad-pass', True)
+            if not self.ble_linked or self._ble_applied != self._ble_session:
                 return True
-            auto_val = obj.get('auto', 0)
-            if isinstance(auto_val, bool):
-                auto_sync = auto_val
-            else:
-                try:
-                    auto_sync = int(auto_val) != 0
-                except (ValueError, TypeError):
-                    auto_sync = False
-            if cur_ssid and cur_ssid == ssid:
-                self._debug('[CMD] wifi unchanged ssid=%s state=%s%s',
-                            ssid, cur_state, ' auto' if auto_sync else '')
-                if auto_sync:
+            target = obj.get('deviceId')
+            if target and target != self.name and not self.ble_alias_match(target):
+                self._wifi_reply('failed', '', '目标中继不匹配')
+                return True
+            req = {'cmd':cmd}
+            if cmd == 'wifi':
+                ssid, password = obj.get('ssid'), obj.get('pass')
+                bad = centen_wifi.validation_error(ssid, password)
+                if bad:
+                    self._wifi_reply('failed', '', bad)
                     return True
-                self._wifi_reply(cur_state, cur_ssid, cur_detail, True)
-                return True
-            # Pi 的联网由系统网络管理，蓝牙配网仅回报当前实际状态，避免改网失联。
-            self._debug('[CMD] wifi ignored ssid=%s (system network, current=%s)',
-                        ssid, cur_ssid or '-')
-            if auto_sync:
-                return True
-            if cur_state == 'connected':
-                self._wifi_reply('connected', cur_ssid, cur_detail, True)
-            else:
-                self._wifi_reply('failed', cur_ssid, 'system-managed', True)
-            return True
-        if cmd == 'wifistatus':
-            cur_state, cur_ssid, cur_detail = self._wifi_os_status()
-            self._wifi_reply(cur_state, cur_ssid, cur_detail, True)
+                peer = self.wifi_peer() if self.wifi_peer else None
+                if not peer:
+                    self._wifi_reply('failed', '', '请重新连接蓝牙')
+                    return True
+                req.update(ssid=ssid, peer=peer)
+                req['pass'] = password
+            self._start_wifi(req)
             return True
         if cmd == 'walert':
             val = obj.get('value', '')
@@ -2401,6 +2389,7 @@ class CentenCore:
     def loop(self):
         """主循环一次 tick；由外部线程每 ~3ms 调用。"""
         self.service_ble_rx()
+        self.service_wifi()
         now = self.now_ms()
         if self.power_dirty and not self.radio_tx_active:
             self.power_dirty = False

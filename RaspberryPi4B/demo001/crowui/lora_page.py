@@ -186,6 +186,7 @@ class _CentenWorker(QThread):
 
             ble = CentenBleServer(core, log=lambda t: self._emit_log(t, '#0B7285'))
             core.ble_notify_ext = ble.notify_text
+            core.wifi_peer = lambda: ble._peer if ble.connected else None
             ble.start()
             self._ble = ble
 
