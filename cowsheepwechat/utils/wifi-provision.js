@@ -6,7 +6,6 @@ const aliyunProvision = require('./aliyun-provision.js')
 
 const STORAGE_GLOBAL = 'relay_wifi_global_v1'
 const STORAGE_OVERRIDES = 'relay_wifi_overrides_v1'
-const SUFFIX_BAND_RE = /(?:[-_](433|915)|（(433|915)）|\((433|915)\))$/i
 
 // 尝试读取手机当前连接的 WiFi 名称（SSID）。
 // 微信小程序需 startWifi + 定位授权，iOS 通常拿不到；拿不到时返回空字符串，
@@ -119,10 +118,10 @@ function clearGlobalConfig() {
 function relayStorageKey(name) {
   const raw = String(name || '').trim()
   if (!raw || raw === '已连接设备') return ''
-  const m = raw.match(SUFFIX_BAND_RE)
-  if (!m) return raw
-  const band = String(m[1] || m[2] || m[3] || '').toUpperCase()
-  return aliyunProvision.bareName(raw) + '|' + band
+  const relay = aliyunProvision.relayIdentity(raw)
+  if (!relay.band) return raw
+  // 新 PI 广播使用独立配置，保留 ESP32 原有缓存键。
+  return relay.pi ? raw : relay.id + '|' + relay.band
 }
 
 function getOverrides() {

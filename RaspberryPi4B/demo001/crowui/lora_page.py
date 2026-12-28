@@ -12,7 +12,6 @@
 
 import json
 import os
-import sys
 import threading
 import time
 import traceback
@@ -29,6 +28,7 @@ from crowui import theme
 from crowui.ots_sync import load_ui_setting, save_ui_setting
 from crowui.centen_core import CentenCore, config_valid, center_parse, CACHE_LIMIT_DEF
 from crowui.centen_radio import CentenRadio
+from crowui.centen_health import AppWatchdog, RadioGuard, RelayHealth, REASONS, restart_app
 from crowui.centen_ble import CentenBleServer
 from crowui.centen_cloud import (CentenLocalHttpServer, CentenAliyunClient,
                                  DEFAULT_ALIYUN_TRIPLE)
@@ -101,6 +101,11 @@ class _CentenWorker(QThread):
         self.cfg = cfg
         self._running = False
         self._stop_requested = threading.Event()
+        self.watchdog = AppWatchdog(self._stop_requested, _log_to_file)
+        self.health = None
+        self.restart = ''
+        self.retry = False
+        self.started_at = time.monotonic()
         self._cmd_queue = []
         self._core = None
         self._radio = None
@@ -117,16 +122,21 @@ class _CentenWorker(QThread):
 
     def stop(self):
         self._stop_requested.set()
+        self.retry = False
         self._running = False
 
     def run(self):
         cfg = self.cfg
         try:
+            self.watchdog.start()
+            self.health = health = RelayHealth(os.path.dirname(RELAY_LOG_PATH), self._emit_log,
+                                                os.environ.pop('CENTEN_RESTART', ''))
+            guard = RadioGuard(health)
             radio = CentenRadio(freq_hz=cfg['freq_hz'], tx_power=cfg['tx_power'],
                                 irq_pin=cfg['irq_pin'], rst_pin=cfg['rst_pin'],
                                 log=lambda t: self._emit_log(t, '#475467'))
-            radio.open()
             self._radio = radio
+            radio.open()
 
             def uplink(text, rssi, snr, epoch):
                 client = self._aliyun
@@ -152,15 +162,8 @@ class _CentenWorker(QThread):
                 except Exception:
                     pass
 
-            def restart_process():
-                def _exec():
-                    try:
-                        time.sleep(0.3)
-                        os.chdir(os.path.dirname(os.path.abspath(sys.argv[0])))
-                        os.execv(sys.executable, [sys.executable] + sys.argv)
-                    except Exception as exc:
-                        self._emit_log('[BOOT] restart err: %s' % exc, '#D92D20')
-                threading.Thread(target=_exec, daemon=True).start()
+            def restart_process(reason):
+                self.restart = reason
 
             try:
                 limit = int(_load_setting('centen_climit', CACHE_LIMIT_DEF))
@@ -175,6 +178,8 @@ class _CentenWorker(QThread):
             core.reboot_ext = restart_process
             core.wifi_alert = 0 if str(_load_setting('centen_walert', 1)) == '0' else 1
             self._core = core
+            health.attach(core)
+            core.reboot_reason = REASONS.get(health.reason, 0)
             core.aliyun_sink = self._start_aliyun
             triple = _load_aliyun_triple()
             core.aliyun_triple = dict(triple)
@@ -187,8 +192,8 @@ class _CentenWorker(QThread):
             ble = CentenBleServer(core, log=lambda t: self._emit_log(t, '#0B7285'))
             core.ble_notify_ext = ble.notify_text
             core.wifi_peer = lambda: ble._peer if ble.connected else None
-            ble.start()
             self._ble = ble
+            ble.supervise()
 
             http = CentenLocalHttpServer(core, log=lambda t: self._emit_log(t, '#667085'))
             http.start()
@@ -196,9 +201,10 @@ class _CentenWorker(QThread):
 
             self._running = True
             self._emit_state()
+            last_timeout = 0
             while self._running and not self._stop_requested.is_set():
+                self.watchdog.relay = time.monotonic()
                 core.poll_radio()
-                now = core.now_ms()
                 while self._cmd_queue:
                     try:
                         cmd = self._cmd_queue.pop(0)
@@ -206,32 +212,54 @@ class _CentenWorker(QThread):
                     except Exception as exc:
                         self._emit_log('[CMD] err: %s' % exc, '#D92D20')
                 core.loop()
-                if now - self._last_state_ms >= 1000:
-                    self._last_state_ms = now
+                health.checkpoint(core)
+                if self.restart:
+                    break
+                if self.watchdog.relay >= self._next_state:
+                    self._next_state = self.watchdog.relay + 1
+                    guard.check(core, self.watchdog.relay)
+                    if core.stats['timeouts'] != last_timeout:
+                        last_timeout = core.stats['timeouts']
+                        health.record('tx_timeout')
+                    while ble.events:
+                        health.record(ble.events.popleft())
+                    health.observe(ble)
                     self._emit_state()
                 self.msleep(3)
         except Exception as exc:
+            self.retry = not self._stop_requested.is_set()
             detail = traceback.format_exc(limit=5)
-            self._emit_log('[RF] 启动失败: %s' % exc, '#D92D20')
+            self._emit_log('[RF] 中继异常: %s' % exc, '#D92D20')
             self.failed.emit('%s\n%s' % (exc, detail))
         finally:
             self._running = False
-            if self._aliyun:
-                self._aliyun.stop()
-                self._aliyun = None
-            if self._http:
-                self._http.stop()
-                self._http = None
-            if self._ble:
-                self._ble.stop()
-                self._ble = None
-            if self._radio:
-                self._radio.close()
-                self._radio = None
+            for obj in (self._ble, self._http, self._aliyun, self._radio):
+                if obj:
+                    try:
+                        if obj is self._radio:
+                            obj.close()
+                        else:
+                            obj.stop()
+                    except Exception as exc:
+                        self._emit_log('[HEALTH] 关闭失败 %s' % exc)
+            if self.health:
+                self.health.observe(self._ble)
+                if self._core:
+                    self._core._finish_notify(cancel=True)
+                status = 'worker_error' if self.retry else self.restart or 'stopped'
+                if not self.health.close(self._core, status):
+                    self._emit_log('[HEALTH] 有记录尚未写入磁盘', '#D92D20')
+            if self.restart and not self._stop_requested.is_set():
+                try:
+                    restart_app(self.restart)
+                except OSError as exc:
+                    self.retry = True
+                    self._emit_log('[BOOT] restart err: %s' % exc, '#D92D20')
+            self._stop_requested.set()
             self._core = None
             self.state_changed.emit({'running': False})
 
-    _last_state_ms = 0
+    _next_state = 0
 
     def _start_aliyun(self, triple):
         old = self._aliyun
@@ -267,7 +295,8 @@ class _CentenWorker(QThread):
             'ble_error': self._ble.error if self._ble else '',
             'rx': core.stats['uplinks'],
             'tx': core.stats['txDone'],
-            'cache': len(core.rx_cache),
+            'cache': len(core.cache_snapshot()),
+            'health': self.health.summary(),
             'pending': self._aliyun.pending_count() if self._aliyun else 0,
             'cloud': bool(self._aliyun and self._aliyun.connected),
         })
@@ -279,6 +308,14 @@ class LoRaPage(QWidget):
         self.api = api
         self.notify = notify
         self._worker = None
+        self._closing = False
+        self._retry_delay = 5
+        self._retry = QTimer(self)
+        self._retry.setSingleShot(True)
+        self._retry.timeout.connect(self._retry_worker)
+        self._pulse = QTimer(self)
+        self._pulse.timeout.connect(self._service_ui)
+        self._pulse.start(100)
         self._freq_hz = self._load_freq()
         self._name = str(_load_setting('centen_name', '')
                          or _load_setting(LORA_RELAY_NAME_KEY, 'v3-106') or 'v3-106')
@@ -304,8 +341,17 @@ class LoRaPage(QWidget):
         # 上电/启动应用后自动拉起中继（BLE 广播 + 阿里云 MQTT 立即就绪）
         QTimer.singleShot(600, self._auto_start)
 
+    def _service_ui(self):
+        worker = self._worker
+        if worker and worker.isRunning():
+            worker.watchdog.ui = time.monotonic()
+            ble = worker._ble
+            # 标准 Qt/GLib 已分派时不嵌套事件循环，仅在注册或心跳延迟时补泵。
+            if ble and ble._ctx and (not ble._started or worker.watchdog.ui - ble._pulse > 3):
+                ble.pump(4)
+
     def _auto_start(self):
-        if self._worker and self._worker.isRunning():
+        if self._closing or self._worker:
             return
         self.toggle_start()
 
@@ -453,6 +499,11 @@ class LoRaPage(QWidget):
         self._update_freq_btn()
 
     def toggle_start(self):
+        if self._retry.isActive():
+            self._retry.stop()
+            self.start_btn.setText('开始中继')
+            self.status_label.setText('已停止')
+            return
         if self._worker and self._worker.isRunning():
             self._worker.stop()
             # GTK/GLib 的注册回调仍需 Qt 主线程分派，不能在按钮槽阻塞等待。
@@ -488,6 +539,14 @@ class LoRaPage(QWidget):
         save_ui_setting('centen_power', cfg['tx_power'])
         save_ui_setting(LORA_IRQ_PIN_KEY, cfg['irq_pin'])
         save_ui_setting(LORA_RST_PIN_KEY, cfg['rst_pin'])
+        self._retry_delay = 5
+        self._launch(cfg)
+
+    def _retry_worker(self):
+        if not self._closing and not self._worker.isRunning():
+            self._launch(self._worker.cfg)
+
+    def _launch(self, cfg):
         self._worker = _CentenWorker(self.api, cfg)
         self._worker.log_line.connect(self._append_log)
         self._worker.state_changed.connect(self._on_state)
@@ -500,6 +559,14 @@ class LoRaPage(QWidget):
     def _worker_finished(self):
         if self.sender() is self._worker:
             self.start_btn.setEnabled(True)
+            if self._worker.retry and not self._closing:
+                if time.monotonic() - self._worker.started_at > 300:
+                    self._retry_delay = 5
+                self.start_btn.setText('取消重试')
+                self.status_label.setText('%d秒后重试' % self._retry_delay)
+                self._retry.start(self._retry_delay * 1000)
+                self._retry_delay = min(300, self._retry_delay * 2)
+                return
             self.start_btn.setText('开始中继')
             self.status_label.setText('已停止')
 
@@ -527,6 +594,7 @@ class LoRaPage(QWidget):
             self.status_label.setText('已停止')
             return
         self.status_label.setText('运行中 · %s' % st['name'])
+        self.status_label.setToolTip(st['health'])
         if st['name'] != self._name:
             self._name = st['name']
             if self.edit_name.text().strip() != self._name:
@@ -546,12 +614,15 @@ class LoRaPage(QWidget):
             self.ble_label.setText('BLE 不可用：%s' % short)
             self.ble_label.setToolTip(err)
         else:
-            self.ble_label.setText('BLE：%s · %s' % (
+            self.ble_label.setText('BLE：%s · %s · %s' % (
                 st.get('ble_alias') or '',
-                st['ble_status']))
+                st['ble_status'], st['health']))
             self.ble_label.setToolTip('')
 
     def cleanup(self):
+        self._closing = True
+        self._retry.stop()
+        self._pulse.stop()
         if self._worker and self._worker.isRunning():
             self._worker.stop()
-            self._worker.wait(3000)
+            self._worker.wait(5500)

@@ -54,11 +54,11 @@ class Stub:
 
 class WifiTest(unittest.TestCase):
     def setUp(self):
-        self.req = {'cmd':'wifi','ssid':'牧场 2','pass':'test-password','deviceId':'v3-113（433）'}
+        self.req = {'cmd':'wifi','ssid':'牧场 2','pass':'test-password','deviceId':'v3-113(PI433)'}
         self.net = Stub()
         self.log = []
         self.c = CentenCore(name='v3-113', log=self.log.append)
-        self.c.set_ble_alias('v3-113（433）')
+        self.c.set_ble_alias('v3-113(PI433)')
         self.c.wifi_peer = lambda:'/org/bluez/hci0/dev_TEST'
         self.c.enqueue_ble_link(True)
         self.c.service_ble_rx()

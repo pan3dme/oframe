@@ -1,14 +1,21 @@
-// 阿里云物联网三元组蓝牙下发：小程序按当前连接的 ESP32 中继名，
+// 阿里云物联网三元组蓝牙下发：小程序按当前连接的中继名，
 // 从设备表缓存中找对应三元组，组装 {"cmd":"aliyun",...} 直接写 BLE。
 // 中继本地消费该命令并保存到 NVS，不经 LoRa 转发。
 const dataCache = require('../config/data-cache.js')
 
 const REGION_ID = 'cn-shanghai'
-// ESP32 中继蓝牙名频段后缀：新格式 （433）/（915），兼容旧格式 -433/-915、_433/_915。
-const SUFFIX_RE = /(?:[-_](?:433|915)|（(?:433|915)）|\((?:433|915)\))$/i
+// 管理指令、状态回包和配网共用同一套名称规则。只匹配完整的频段后缀。
+const SUFFIX_RE = /(?:[-_](433|915)|（(433|915)）|\((PI)?(433|915)\))$/
+
+function relayIdentity(name) {
+  const raw = String(name || '').trim()
+  const m = raw.match(SUFFIX_RE)
+  if (!m) return { id: raw, band: '', pi: false }
+  return { id: raw.slice(0, m.index), band: m[1] || m[2] || m[4], pi: !!m[3] }
+}
 
 function bareName(name) {
-  return String(name || '').trim().replace(SUFFIX_RE, '')
+  return relayIdentity(name).id
 }
 
 function sameRelayName(a, b) {
@@ -29,7 +36,7 @@ function usableTriple(rec) {
 function findTriple(recordList, connectedName) {
   const raw = String(connectedName || '').trim()
   if (!raw || raw === '已连接设备') return null
-  // 仅 ESP32 中继的蓝牙名带频段后缀（如 （433））；STM32 走 DTU，不下发三元组。
+  // ESP32 和 PI 广播名带频段，STM32 走 DTU。
   if (!SUFFIX_RE.test(raw)) return null
   const bare = bareName(raw)
   const list = Array.isArray(recordList) ? recordList : []
@@ -68,6 +75,7 @@ function findTripleForConnected(connectedName, callback) {
 
 module.exports = {
   REGION_ID,
+  relayIdentity,
   bareName,
   findTriple,
   buildCommand,

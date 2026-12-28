@@ -2410,14 +2410,14 @@ void centen_on_lora_tx_timeout(void) {
 
 /* ----------------------------- commands -------------------------------- */
 
-static void send_frame_to_dtu(const char *s) {
-    send_to_dtu(s, gCsq, 0);
+static void send_frame_to_dtu(const char *s, int rssi = gCsq) {
+    send_to_dtu(s, rssi, 0);
     /* 本机上报帧（含周期 2|）同样以 [LORA RX] 业务行推蓝牙，格式与定位器
      * 数据一致，小程序 syncing 时进 loraRxList 缓存；不进 ESP32 onebyone 缓存。 */
     if (!gCommandReplyDepth) {
         char line[256];
         snprintf(line, sizeof(line), "[LORA RX] %s dev=%s t=%lu rssi=%d snr=0\r\n",
-                 s, gName, (unsigned long)centen_now_sec(), gCsq);
+                 s, gName, (unsigned long)centen_now_sec(), rssi);
         centen_queue_ble_text(line);
     }
 }
@@ -2437,6 +2437,14 @@ static void send_config(void) {
     send_frame_to_dtu(s);
 }
 
+// Heltec WiFi LoRa 32 V3/V4 共用。只采样本机对时的 Wi-Fi dBm，
+// 不覆盖定位器的 LoRa RSSI，也不把断网或驱动无效值当作有效信号。
+static int relay_wifi_rssi(void) {
+    if (WiFi.status() != WL_CONNECTED) return 0;
+    const int dbm = WiFi.RSSI();
+    return dbm >= -127 && dbm < 0 ? dbm : 0;
+}
+
 static void send_time_sync_to_dtu(void) {
     char s[80];
     uint32_t count = gSendCount++;
@@ -2445,7 +2453,7 @@ static void send_time_sync_to_dtu(void) {
      * this firmware, so keep the existing 99 sentinel for battery. */
     snprintf(s, sizeof(s), "%d|%s|%lu|99|%lu", CENTEN_MSG_TIME, gName,
              (unsigned long)centen_now_sec(), (unsigned long)count);
-    send_frame_to_dtu(s);
+    send_frame_to_dtu(s, relay_wifi_rssi());
 }
 
 static void service_relay_info(void) {
@@ -2466,9 +2474,9 @@ static void report_relay_item(unsigned item, bool cache) {
     unsigned queued = (gDtuQueueTail + CENTEN_DTU_QUEUE - gDtuQueueHead) % CENTEN_DTU_QUEUE;
     RelayView v = {};
     v.name = gName; v.version = RELAY_VERSION;
-#if defined(WIFI_LORA_32_V4)
+#if defined(WIFI_LORA_32_V4) || defined(ARDUINO_HELTEC_WIFI_LORA_32_V4)
     v.board = "ESP32-V4";
-#elif defined(WIFI_LORA_32_V3)
+#elif defined(WIFI_LORA_32_V3) || defined(ARDUINO_HELTEC_WIFI_LORA_32_V3)
     v.board = "ESP32-V3";
 #else
     v.board = "ESP32";

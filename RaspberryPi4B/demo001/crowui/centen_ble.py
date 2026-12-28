@@ -4,7 +4,7 @@
 与小程序 utils/ble-manager.js 对接：
   Service    UUID 0000ffe0-0000-1000-8000-00805f9b34fb
   Character  UUID 0000ffe1-0000-1000-8000-00805f9b34fb (READ/WRITE/NOTIFY + CCCD 2902)
-  广播名     <中继名>（433）或 <中继名>（915），与 ESP32 完全一致
+  广播名     <中继名>(PI433) 或 <中继名>(PI915)
 
 依赖 BlueZ D-Bus（Raspberry Pi OS 自带 python3-dbus + python3-gi + bluez）。
 Qt 主线程分派 GLib/BlueZ 回调，LoRa 工作线程执行指令。订阅和物理连接分别跟踪。
@@ -14,6 +14,8 @@ Qt 主线程分派 GLib/BlueZ 回调，LoRa 工作线程执行指令。订阅和
 import os
 import sys
 import time
+import threading
+from collections import deque
 from concurrent.futures import Future
 
 SERVICE_UUID = '0000ffe0-0000-1000-8000-00805f9b34fb'
@@ -52,6 +54,10 @@ class CentenBleServer:
         self._objs = []
         self._gatt_registered = False
         self._adv_registered = False
+        self._adv_manager = None
+        self._adv_pending = None
+        self._adv_retry_at = 0
+        self._adv_path = None
         self._started = False
         self._matches = []
         self._poll_src = None
@@ -61,7 +67,11 @@ class CentenBleServer:
         self._glib = None
         self._ctx = None
         self._pumping = False
-        self._pump_self = False
+        self._stopping = threading.Event()
+        self._thread = None
+        self._pulse = 0
+        self.completed_sessions = deque(maxlen=32)
+        self.events = deque(maxlen=32)
         self._peer = None
         self._generation = 0
         self._refresh_seq = 0
@@ -82,8 +92,7 @@ class CentenBleServer:
 
     @property
     def adv_name(self):
-        suffix = '（433）' if self.core.freq_hz < 600000000 else '（915）'
-        return self.core.name + suffix
+        return self.core.name + ('(PI433)' if self.core.freq_hz < 600000000 else '(PI915)')
 
     @property
     def available(self):
@@ -120,7 +129,7 @@ class CentenBleServer:
             self._pumping = False
 
     def _call_async(self, fn, *args, timeout=6.0):
-        """异步发 D-Bus 调用并在此线程 pump 等结果，避免注册时与 BlueZ 互相等待。"""
+        """仅由 Qt 主线程分派 D-Bus，注册线程等待结果，LoRa 可继续收发。"""
         state = {'done': False, 'err': None}
 
         def on_ok(*_a):
@@ -131,13 +140,10 @@ class CentenBleServer:
             state['done'] = True
 
         fn(*args, reply_handler=on_ok, error_handler=on_err, timeout=timeout)
-        deadline = time.time() + timeout + 0.5
-        while not state['done'] and time.time() < deadline:
-            if self._pump_self:
-                self.pump()
-            else:
-                # 应用里由 Qt 主线程的 GLib 主循环分派 D-Bus 回调；这里只等待
-                time.sleep(0.004)
+        deadline = time.monotonic() + timeout + 0.5
+        while not state['done'] and time.monotonic() < deadline:
+            if self._stopping.wait(0.01):
+                raise RuntimeError('中继正在停止')
         if state['err'] is not None:
             raise state['err']
         if not state['done']:
@@ -165,6 +171,10 @@ class CentenBleServer:
                 self._owner.send_notify(text.rstrip('\r\n'))
                 self._tx_count += 1
                 ok = True  # 只表示本地 D-Bus 提交成功，BLE Notify 不带手机回执。
+                if text.startswith('{"cmd":"rlist"'):
+                    self._log('[BLE] rlist 已提交 BlueZ，%d 字节' % len(text.encode('utf-8')))
+                elif text.startswith('[RELAY] '):
+                    self._log('[BLE] RELAY 已提交 BlueZ，%d 字节' % len(text.encode('utf-8')))
             except Exception as exc:
                 self._log('[BLE] notify 失败: %s' % exc)
         submitted.set_result(ok)
@@ -180,13 +190,103 @@ class CentenBleServer:
         self._log('[BLE] notify %s' % ('on' if enabled else 'off'))
 
     def _written(self, data, peer):
-        if peer and self._peer and self._peer != peer:
-            self._sync_link(False)
+        if self._peer and self._peer != peer:
+            # 已缓存地址的另一部手机仍可能发起写入，不允许它接管活动会话。
+            self._log('[BLE] 当前中继已占用，拒绝另一台手机写入')
+            return False
         self._peer = peer or self._peer
         self._refresh_seq += 1
         self._sync_link(True)
         self._rx_count += 1
         self.core.enqueue_ble_rx(data)
+        return True
+
+    def _start_notify(self):
+        self._refresh_seq += 1
+        self._set_notify(True)
+        self._sync_link(True)
+
+    def _stop_notify(self):
+        # BlueZ 的 StopNotify 表示最后一个订阅已结束。iOS 可保留系统层
+        # 连接，先结束小程序会话，避免下一次订阅时发出上一轮积压的回复。
+        self._set_notify(False)
+        self._sync_link(False)
+
+    def _update_advertising(self):
+        """只切换本应用的广播，保留 FFE0/FFE1 和已建立的连接。"""
+        mgr = self._adv_manager
+        if (not self._started or self._stopping.is_set() or mgr is None
+                or self._adv_pending is not None or time.monotonic() < self._adv_retry_at):
+            return
+        enable = not self._link_state
+        if enable == self._adv_registered:
+            return
+        self._adv_pending = enable
+
+        def done(error=None):
+            if mgr is not self._adv_manager or self._adv_pending != enable:
+                return
+            self._adv_pending = None
+            if error is not None:
+                code = getattr(error, 'get_dbus_name', lambda: '')()
+                expected = 'AlreadyExists' if enable else 'DoesNotExist'
+                if code != 'org.bluez.Error.' + expected:
+                    self._adv_retry_at = time.monotonic() + 2
+                    self._log('[BLE] 广播切换失败，将重试 %s' % error)
+                    return
+            self._adv_registered = enable
+            self._log('[BLE] 已恢复广播 ' + self.adv_name if enable else '[BLE] 会话中，已暂停广播')
+            # 异步操作期间手机可能已断开或已重连。
+            self._update_advertising()
+
+        try:
+            options = dict(reply_handler=done, error_handler=done, timeout=3.0)
+            if enable:
+                mgr.RegisterAdvertisement(self._adv_path, {}, **options)
+            else:
+                mgr.UnregisterAdvertisement(self._adv_path, **options)
+        except Exception as exc:
+            done(exc)
+
+    def supervise(self):
+        self._thread = threading.Thread(target=self._serve, daemon=True, name='relay-ble')
+        self._thread.start()
+
+    def _serve(self):
+        delay = 5
+        recovering = False
+        while not self._stopping.is_set():
+            try:
+                if self.start():
+                    if recovering:
+                        self.events.append('ble_recovered')
+                    since = time.monotonic()
+                    while not self._stopping.wait(1):
+                        if self.needs_repair(time.monotonic()):
+                            break
+                        if time.monotonic() - since >= 60:
+                            delay = 5
+            except Exception as exc:
+                self._error = str(exc)
+                self._log('[BLE] 服务异常 %s' % exc)
+            finally:
+                self._disconnect()
+            if self._stopping.is_set():
+                return
+            self.events.append('ble_fault')
+            recovering = True
+            self._log('[BLE] %d 秒后重新注册' % delay)
+            self._stopping.wait(delay)
+            delay = min(300, 2 * delay)
+
+    def needs_repair(self, now):
+        if now - self._pulse > 15:
+            self._error = '蓝牙事件循环无响应'
+        return bool(self._error)
+
+    def _owner_changed(self, name, previous, current):
+        if name == 'org.bluez' and previous and previous != current and self._started:
+            self._error = 'BlueZ 服务发生变化'
 
     def start(self):
         if self._started:
@@ -220,6 +320,9 @@ class CentenBleServer:
         owner = self
         core = self.core
 
+        class RelayBusy(dbus.DBusException):
+            _dbus_error_name = 'org.bluez.Error.NotPermitted'
+
         class BaseObj(dbus.service.Object):
             IFACE = None
 
@@ -252,24 +355,22 @@ class CentenBleServer:
 
             @dbus.service.method(GATT_CHR_IFACE, in_signature='a{sv}', out_signature='ay')
             def ReadValue(self, options):
+                if owner._peer and str(options.get('device', '')) != owner._peer:
+                    raise RelayBusy('Relay in use')
                 return self.value
 
             @dbus.service.method(GATT_CHR_IFACE, in_signature='aya{sv}')
             def WriteValue(self, value, options):
-                owner._written(bytes(value), str(options.get('device', '')))
+                if not owner._written(bytes(value), str(options.get('device', ''))):
+                    raise RelayBusy('Relay in use')
 
             @dbus.service.method(GATT_CHR_IFACE, in_signature='')
             def StartNotify(self):
-                owner._refresh_seq += 1
-                owner._set_notify(True)
-                owner._sync_link(True)
+                owner._start_notify()
 
             @dbus.service.method(GATT_CHR_IFACE, in_signature='')
             def StopNotify(self):
-                # 只是关闭通知订阅，物理连接是否断开交给 BlueZ 连接状态判断
-                owner._set_notify(False)
-                if not owner._peer:
-                    owner._sync_link(False)
+                owner._stop_notify()
 
             @dbus.service.signal(DBUS_PROP_IFACE, signature='sa{sv}as')
             def PropertiesChanged(self, interface, changed, invalidated):
@@ -321,10 +422,13 @@ class CentenBleServer:
 
             @dbus.service.method(ADV_IFACE, in_signature='')
             def Release(self):
-                pass
+                if owner._started and self in owner._objs and owner._adv_pending is None:
+                    owner._adv_registered = False
+                    owner._update_advertising()
 
         try:
-            bus = dbus.SystemBus()
+            bus = dbus.SystemBus(private=True)
+            self._bus = bus
             obj_mgr = dbus.Interface(bus.get_object('org.bluez', '/'),
                                      'org.freedesktop.DBus.ObjectManager')
             adapter_path = None
@@ -340,15 +444,8 @@ class CentenBleServer:
             except Exception:
                 # 系统总线默认禁止非 root 占用名字；BlueZ 用调用方唯一名即可
                 pass
-            # dbus.SystemBus() 是进程内共享连接；若上次 worker 异常/停止时残留了
-            # 同名 object path，先清掉，避免再次注册时报 already a handler。
+            # 每次注册独立连接，关闭后旧对象与 BlueZ 注册一并失效。
             self._objs = []
-            for stale in (ADV_PATH, CCCD_PATH, CHAR_PATH, SERVICE_PATH, APP_PATH):
-                try:
-                    bus._unregister_object_path(stale)
-                except Exception:
-                    pass
-            self._bus = bus
             self._adapter = adapter_path
             self._glib = GLib
             self._ctx = GLib.MainContext.default()
@@ -382,6 +479,10 @@ class CentenBleServer:
                 raise RuntimeError('广告注册失败: %s' % exc) from exc
 
             self._started = True
+            self._adv_manager = adv_mgr
+            self._adv_path = dbus.ObjectPath(ADV_PATH)
+            self._adv_retry_at = 0
+            self._pulse = time.monotonic()
             self._start_link_watch()
             core.set_ble_alias(self.adv_name)
             self._log('[BLE] GATT 已启动 name=%s adapter=%s' % (self.adv_name, adapter_path))
@@ -399,6 +500,10 @@ class CentenBleServer:
             return
         try:
             self._matches = [
+                bus.add_signal_receiver(
+                    self._owner_changed, bus_name='org.freedesktop.DBus',
+                    signal_name='NameOwnerChanged', dbus_interface='org.freedesktop.DBus',
+                    arg0='org.bluez'),
                 bus.add_signal_receiver(
                     self._on_bluez_props,
                     bus_name='org.bluez',
@@ -427,6 +532,14 @@ class CentenBleServer:
         if not self._started or self._bus is None:
             self._poll_src = None
             return False
+        self._pulse = time.monotonic()
+        # 某些手机只完成写入或只打开通知便退出，不能永久占住广播。
+        if (self._link_state and self._connected_at is not None
+                and (not self._peer or not self._notifying)
+                and self._pulse - self._connected_at > 15):
+            self._log('[BLE] 小程序未完成握手，恢复可发现状态')
+            self._sync_link(False, keep_notify=self._notifying)
+        self._update_advertising()
         self._request_link_refresh()
         return True
 
@@ -454,7 +567,7 @@ class CentenBleServer:
         if not dev.get('Connected'):
             self._sync_link(False)
 
-    def _sync_link(self, connected):
+    def _sync_link(self, connected, keep_notify=False):
         connected = bool(connected)
         if connected == self._link_state:
             return
@@ -466,9 +579,13 @@ class CentenBleServer:
             self._rx_count = self._tx_count = 0
         else:
             self._peer = None
-            self._set_notify(False)
+            # 让已排入 GLib 的旧回调失效，即使切换时订阅一直开着。
+            self._generation += 1
+            if not keep_notify:
+                self._set_notify(False)
             if self._connected_at is not None:
                 elapsed = time.monotonic() - self._connected_at
+                self.completed_sessions.append(round(elapsed, 1))
                 self._last_session = '已断开 · 上次 %.1f 秒 · %s' % (
                     elapsed, '已订阅' if self._subscribed else '未订阅')
                 self._log('[BLE] 会话持续 %.1f 秒 · 订阅=%d 收=%d 发=%d' % (
@@ -478,6 +595,7 @@ class CentenBleServer:
             self.core.enqueue_ble_link(connected)
         except Exception:
             pass
+        self._update_advertising()
 
     def _stop_link_watch(self):
         for match in self._matches:
@@ -494,6 +612,9 @@ class CentenBleServer:
             self._poll_src = None
 
     def _cleanup_dbus(self):
+        self._adv_manager = None
+        self._adv_pending = None
+        self._adv_path = None
         self._stop_link_watch()
         bus = self._bus
         if bus is not None:
@@ -529,11 +650,10 @@ class CentenBleServer:
                     obj.remove_from_connection()
                 except Exception:
                     pass
-            for path in (ADV_PATH, CCCD_PATH, CHAR_PATH, SERVICE_PATH, APP_PATH):
-                try:
-                    bus._unregister_object_path(path)
-                except Exception:
-                    pass
+            try:
+                bus.close()
+            except Exception:
+                pass
         self._objs = []
         self._gatt_registered = False
         self._adv_registered = False
@@ -541,7 +661,16 @@ class CentenBleServer:
         self._adapter = None
 
     def stop(self):
+        self._stopping.set()
+        if self._thread:
+            self._thread.join(1.5)
+        else:
+            self._disconnect()
+
+    def _disconnect(self):
         self._started = False
+        if self._link_state:
+            self._sync_link(False)
         self._set_notify(False)
         self._peer = None
         self._link_state = None
@@ -550,7 +679,3 @@ class CentenBleServer:
         self._owner = None
         self._ctx = None
         self._glib = None
-        try:
-            self.core.set_ble_linked(False)
-        except Exception:
-            pass

@@ -186,6 +186,164 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(len(tx),2)
         self.assertTrue(all(t.startswith('7|B|') for t in tx))
 
+    def test_find_after_phone_switch_without_sync(self):
+        b, c = self.b, self.c
+        b._start_notify()
+        self.write({'syncing':True})
+        c._queue_ble_reply('old phone only')
+        self.tick()
+        b._stop_notify()
+        b._start_notify()
+        self.peer += '2'
+        self.write({'syncing':False})
+        self.idle()
+        self.assertFalse(self.sent)
+        self.assertTrue(b._notifying)
+        self.assertFalse(c.ble_push_enabled)
+        self.write({'cmd':'raw','value':'find','deviceId':b.adv_name,'time':0})
+        c.radio = SimpleNamespace(send_frame=lambda payload: None, wake=lambda: None)
+        c.service_raw_broadcast()
+        c.on_lora_tx_done()
+        for name, rssi, snr in [('v3-104',-87,14),('v3-114',-68,13)]:
+            c.on_lora_rx(encode_wire('name|'+name),rssi,snr)
+            self.tick()
+            self.idle()
+            self.assertIn('[ALLINFO] name|%s rssi=%d snr=%d' % (name,rssi,snr), self.sent)
+        self.now += 7100
+        c.service_getallinfo()
+        for _ in range(10):
+            self.tick()
+            self.idle()
+        lists = [json.loads(s) for s in self.sent if s.startswith('{"cmd":"rlist"')]
+        self.assertEqual(lists, [dict(cmd='rlist',info=[['v3-104',-87,14],['v3-114',-68,13]])])
+        self.assertNotIn('old phone only',self.sent)
+        self.assertFalse(c.ble_force_queue)
+        self.assertEqual(sum('rlist 已提交' in l for l in self.logs),1)
+
+    def test_second_writer_cannot_take_over_and_old_callback_is_dropped(self):
+        self.b._start_notify()
+        self.write({'syncing':True})
+        self.c._force_queue_text('previous')
+        self.tick()
+        old_peer = self.peer
+        self.peer += '2'
+        self.assertFalse(self.b._written(b'{"syncing":false}',self.peer))
+        self.assertEqual(self.b._peer,old_peer)
+        self.assertTrue(self.c.ble_push_enabled)
+        self.b._on_bluez_props('org.bluez.Device1',{'Connected':False},[],old_peer)
+        self.b._start_notify()
+        self.assertTrue(self.b._written(b'{"syncing":false}',self.peer))
+        self.idle()
+        self.c.service_ble_rx()
+        self.c._force_queue_text('current')
+        self.tick()
+        self.idle()
+        self.assertEqual(self.sent,['current'])
+        self.assertTrue(self.b._notifying)
+        self.assertFalse(self.c.ble_push_enabled)
+
+    def test_no_fake_subscription_and_no_stale_rescan(self):
+        self.write({'syncing':True})
+        self.b._sync_link(False)
+        self.peer += '2'
+        self.write({'syncing':False})
+        self.assertFalse(self.b._notifying)
+        self.c._log('{"cmd":"rlist","info":[["old",-90,0]]}')
+        self.c._log('[RELAY] keep')
+        self.c._log('[ALLINFO] name|old rssi=-90 snr=0')
+        self.tick()
+        self.assertFalse(self.sent)
+        self.write({'cmd':'raw','value':'find','deviceId':self.b.adv_name})
+        self.assertEqual(list(self.c.ble_force_queue),['[RELAY] keep'])
+        self.b._start_notify()
+        self.tick()
+        self.idle()
+        self.assertEqual(self.sent,['[RELAY] keep'])
+
+    def fake_advertiser(self):
+        calls = []
+        self.b._adv_registered = True
+        self.b._adv_path = '/test/adv'
+        self.b._adv_manager = SimpleNamespace(
+            RegisterAdvertisement=lambda path,props,**kw: calls.append(('on',kw)),
+            UnregisterAdvertisement=lambda path,**kw: calls.append(('off',kw)))
+        return calls
+
+    def test_advertising_hides_on_first_phone_and_restores_after_unsubscribe(self):
+        calls = self.fake_advertiser()
+        self.b._start_notify()
+        self.write({'syncing':False})
+        self.assertEqual([op for op,kw in calls],['off'])
+        calls.pop()[1]['reply_handler']()
+        self.assertFalse(self.b._adv_registered)
+        self.assertFalse(self.b._written(b'{"cmd":"reset"}',self.peer+'2'))
+        self.assertTrue(self.b._notifying)
+        self.b._stop_notify()
+        self.assertEqual([op for op,kw in calls],['on'])
+        calls.pop()[1]['reply_handler']()
+        self.assertTrue(self.b._adv_registered)
+        self.assertTrue(self.b._written(b'{"syncing":false}',self.peer+'2'))
+        self.assertEqual(calls[0][0],'off')
+
+    def test_adv_race_disconnect_while_hiding(self):
+        calls = self.fake_advertiser()
+        self.write({'syncing':True})
+        self.b._start_notify()
+        self.b._on_bluez_props('org.bluez.Device1',{'Connected':False},[],self.peer)
+        self.assertEqual(len(calls),1)
+        calls[0][1]['reply_handler']()
+        self.assertEqual([op for op,kw in calls],['off','on'])
+        calls[1][1]['reply_handler']()
+        self.assertTrue(self.b._adv_registered)
+        self.assertFalse(self.b._link_state)
+
+    def test_adv_failure_recovers_without_resetting_gatt(self):
+        calls = self.fake_advertiser()
+        self.b._start_notify()
+        calls[0][1]['error_handler'](RuntimeError('busy'))
+        self.assertFalse(self.b.error)
+        self.b._adv_retry_at = 0
+        self.b._update_advertising()
+        self.assertEqual(calls[1][0],'off')
+        calls[1][1]['reply_handler']()
+        self.assertFalse(self.b._adv_registered)
+        self.assertTrue(self.b._notifying)
+
+    def test_incomplete_connection_releases_advertisement(self):
+        calls = self.fake_advertiser()
+        self.b._bus = object()
+        self.b._start_notify()
+        calls[0][1]['reply_handler']()
+        self.b._connected_at -= 16
+        self.b._poll_link_idle()
+        self.assertEqual(calls[1][0],'on')
+        self.assertFalse(self.b._link_state)
+
+    def test_rlist_survives_burst(self):
+        self.write({'syncing':False})
+        for i in range(32):
+            self.c._log('[ALLINFO] name|v3-101 rssi=-92 snr=5')
+        summary = '{"cmd":"rlist","info":[["v3-101",-92,5]]}'
+        self.c._log(summary)
+        self.assertIn(summary,self.c.ble_force_queue)
+
+    def test_incomplete_scan_does_not_cross_sessions(self):
+        self.b._start_notify()
+        self.write({'cmd':'raw','value':'find','deviceId':self.b.adv_name})
+        self.c.on_lora_rx(encode_wire('name|v3-104'),-87,14)
+        self.b._stop_notify()
+        self.b._start_notify()
+        self.peer += '2'
+        self.write({'syncing':False})
+        self.now += 7100
+        self.c.service_getallinfo()
+        self.tick()
+        self.idle()
+        self.assertFalse(self.sent)
+        self.assertFalse(self.c.get_all_info_active)
+        self.assertFalse(self.c.found_names)
+        self.assertFalse(self.c.raw_tx)
+
     def test_pan3029_find_reply_and_gatt_list(self):
         actions = []
         pkt = dict(payload=encode_wire('name|v3-111'), rssi=-75, snr=7)
@@ -208,13 +366,58 @@ class RelayTest(unittest.TestCase):
         self.c.service_getallinfo()
         self.assertIn('{"cmd":"rlist","info":[["v3-111",-75,7]]}',self.c.ble_force_queue)
 
+    def test_esp32_replay_over_ble_without_sync(self):
+        self.b._start_notify()
+        self.write({'syncing':False})
+        text = '2|v3-6|1798509990|84|65 dev=v3-114 t=1798509999'
+        for i in (1,0,0,2):
+            msg = '3|5|A|%d/3|%s' % (i+1, text[22*i:22*(i+1)])
+            self.c.on_lora_rx(encode_wire(msg),-87,7)
+            self.now += 1200
+            self.tick()
+            self.idle()
+        self.assertEqual(self.sent, ['[RELAY] '+text+' rssi=-87 snr=7'])
+        self.assertFalse(self.c.rx_cache)
+
+    def test_relay_late_fragment_wrap_and_bad_crc(self):
+        self.now = 0xffffff00
+        self.b._start_notify()
+        self.write({'syncing':False})
+        first = encode_wire('3|1|0|1/2|'+'x'*22)
+        tail = encode_wire('3|1|0|2/2|end')
+        self.c.on_lora_rx(first,-70,5)
+        self.c.on_lora_rx(tail[:-1]+bytes([tail[-1]^1]),-70,5)
+        self.assertEqual(self.c.stats['rejected'],1)
+        self.now += 3800
+        self.c.service_relay_reasm()
+        self.assertFalse(self.c.ble_force_queue)
+        self.c.on_lora_rx(tail,-70,5)
+        self.tick()
+        self.idle()
+        self.assertEqual(self.sent,['[RELAY] '+'x'*22+'end rssi=-70 snr=5'])
+
+    def test_relay_utf8_split_and_interleaved_devices(self):
+        from crowui.centen_core import crc16_ccitt
+        self.b._start_notify()
+        self.write({'syncing':False})
+        for i in range(2):
+            for sid in '12':
+                text = sid * 21 + '羊'
+                body = ('3|%s|A|%d/2|' % (sid,i+1)).encode()+text.encode()[22*i:22*(i+1)]+b'\0'
+                self.c.on_lora_rx(body+crc16_ccitt(body).to_bytes(2,'little'),-88,8)
+                self.tick()
+                self.idle()
+        self.assertEqual(self.sent,['[RELAY] '+sid*21+'羊 rssi=-88 snr=8' for sid in '12'])
+
     def test_relay_missing_fragments_do_not_stop_worker(self):
         for token in '0123456789':
             self.c.on_lora_rx(encode_wire('3|1|%s|1/2|%s' % (token,'x'*22)), -85, 3)
             self.now += 1
-        self.now += 3001
+        from crowui.centen_core import RELAY_TIMEOUT_MS
+        self.now += RELAY_TIMEOUT_MS + 1
         self.c.service_relay_reasm()
         self.assertFalse(any(self.c.relay_reasm))
+        self.assertTrue(any('missing=2 total=2' in line for line in self.logs))
         self.c.ble_linked=True
         self.c.on_lora_rx(encode_wire('3|1|A|1/2|'+'y'*22), -85, 3)
         self.c.on_lora_rx(encode_wire('3|1|A|2/2|last'), -85, 3)

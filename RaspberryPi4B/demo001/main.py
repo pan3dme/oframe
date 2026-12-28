@@ -68,7 +68,7 @@ class MainWindow(QMainWindow):
         self.lora_page = LoRaPage(api=self.api, notify=notify)
         self.tabs.addTab(self.lora_page, "LoRa")
         self.tabs.currentChanged.connect(self._on_tab_changed)
-        self.tabs.setCurrentIndex(1)  # 默认进设备中心（登录页）
+        self.tabs.setCurrentIndex(4)  # 默认进 LoRa 页（中继引擎）
 
         # 全屏后系统窗口按钮消失，保留一个应用内退出按钮（仅全屏可见）
         self.exit_btn = QPushButton('退出', self)

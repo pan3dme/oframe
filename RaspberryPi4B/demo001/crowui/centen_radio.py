@@ -7,7 +7,7 @@
 
 import time
 
-from .pan3029 import Pan3029, Pan3029Error
+from .pan3029 import Pan3029, REG_OP_MODE, RF_MODE_RX
 
 
 class CentenRadio:
@@ -22,7 +22,8 @@ class CentenRadio:
                              freq_hz=self.freq_hz, tx_power=self.tx_power)
         self._opened = False
         self._radio_on = False
-        self._fail_streak = 0
+        self.rx_error = False
+        self._retry_poll_at = 0
 
     def _log(self, text):
         try:
@@ -34,8 +35,12 @@ class CentenRadio:
             pass
 
     def open(self):
-        self.radio.open()
-        self.radio.init()
+        try:
+            self.radio.open()
+            self.radio.init()
+        except Exception:
+            self.radio.close()
+            raise
         self._opened = True
         self._log('[RF] PAN3029 init ok: %.0fMHz SF11 BW125 CR4-8 CRC_OFF TX %ddBm'
                   % (self.freq_hz / 1e6, self.tx_power))
@@ -68,7 +73,6 @@ class CentenRadio:
         try:
             self.radio.enter_continuous_rx()
             self._radio_on = True
-            self._fail_streak = 0
         except Exception as exc:
             self._log('[RF] wake err: %s' % exc)
 
@@ -89,7 +93,6 @@ class CentenRadio:
             self.radio.set_tx_power(self.tx_power)
             self.radio.enter_continuous_rx()
             self._radio_on = True
-            self._fail_streak = 0
             self._log('[RF] reinit ok')
         except Exception as exc:
             self._log('[RF] reinit err: %s' % exc)
@@ -115,5 +118,20 @@ class CentenRadio:
     def poll_tx_done(self):
         return bool(self.radio.poll_tx_done())
 
+    def rx_ready(self):
+        # 只读工作模式，不能用 poll_once 探测，否则会清除业务中断。
+        return self._opened and self.radio.read_reg(REG_OP_MODE) == RF_MODE_RX
+
     def poll_once(self):
-        return self.radio.poll_once()
+        if self.rx_error and time.monotonic() < self._retry_poll_at:
+            return None
+        try:
+            packet = self.radio.poll_once()
+            self.rx_error = False
+            return packet
+        except Exception as exc:
+            if not self.rx_error:
+                self._log('[RF] RX 轮询失败 %s' % exc)
+            self.rx_error = True
+            self._retry_poll_at = time.monotonic() + 1
+            return None

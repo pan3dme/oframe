@@ -253,6 +253,18 @@ class _GpioBackend:
             return self._xfer_lgpio(values)
         raise Pan3029Error('GPIO 未打开')
 
+    # 每个时钟边沿调用 sleep(20us) 会被 Linux 调度延长。接收期间需要在
+    # 下一片到来之前读完 FIFO 并清 IRQ；用短延时保持 GPIO 时序，空闲时不自旋。
+    def _delay(self):
+        if not self.fast_rx:
+            time.sleep(self.BIT_DELAY)
+            return
+        until = time.perf_counter_ns() + 2000
+        while time.perf_counter_ns() < until:
+            pass
+
+    fast_rx = False
+
     def _xfer_rpi(self, values):
         gpio = self.gpio
         out = []
@@ -263,13 +275,13 @@ class _GpioBackend:
                 value = 0
                 for bit in range(7, -1, -1):
                     gpio.output(self.MOSI_PIN, (byte >> bit) & 1)
-                    time.sleep(self.BIT_DELAY)
+                    self._delay()
                     gpio.output(self.SCK_PIN, gpio.HIGH)
-                    time.sleep(self.BIT_DELAY)
+                    self._delay()
                     if gpio.input(self.MISO_PIN):
                         value |= 1 << bit
                     gpio.output(self.SCK_PIN, gpio.LOW)
-                    time.sleep(self.BIT_DELAY)
+                    self._delay()
                 out.append(value)
         finally:
             gpio.output(self.CS_PIN, gpio.HIGH)
@@ -285,13 +297,13 @@ class _GpioBackend:
                 value = 0
                 for bit in range(7, -1, -1):
                     lg.gpio_write(chip, self.MOSI_PIN, (byte >> bit) & 1)
-                    time.sleep(self.BIT_DELAY)
+                    self._delay()
                     lg.gpio_write(chip, self.SCK_PIN, 1)
-                    time.sleep(self.BIT_DELAY)
+                    self._delay()
                     if lg.gpio_read(chip, self.MISO_PIN):
                         value |= 1 << bit
                     lg.gpio_write(chip, self.SCK_PIN, 0)
-                    time.sleep(self.BIT_DELAY)
+                    self._delay()
                 out.append(value)
         finally:
             lg.gpio_write(chip, self.CS_PIN, 1)
@@ -786,6 +798,13 @@ class Pan3029:
     def poll_once(self):
         if not self.gpio.irq_level():
             return None
+        self.gpio.fast_rx = True
+        try:
+            return self._read_rx_irq()
+        finally:
+            self.gpio.fast_rx = False
+
+    def _read_rx_irq(self):
         irq = self.get_irq()
         packet = None
         if irq & IRQ_RX_DONE:

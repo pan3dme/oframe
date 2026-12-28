@@ -23,6 +23,24 @@ SECURITY = WIFI + '-security'
 IFACE = 'wlan0'
 
 
+def wifi_rssi():
+    """只采样本机对时当下的 wlan0 信号。无连接或无有效 dBm 时与 ESP32 一样返回 0。"""
+    try:
+        with open('/sys/class/net/%s/carrier' % IFACE, encoding='ascii') as carrier:
+            if carrier.read().strip() != '1':
+                return 0
+        with open('/proc/net/wireless', encoding='ascii') as stats:
+            for line in stats:
+                iface, _, values = line.partition(':')
+                if iface.strip() == IFACE:
+                    # status, link, level, noise... 数字后面的点是内核更新标志。
+                    level = int(values.split()[2].rstrip('.'))
+                    return level if -127 <= level < 0 else 0
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
 class WifiError(Exception):
     pass
 

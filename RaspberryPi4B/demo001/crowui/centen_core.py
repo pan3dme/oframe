@@ -49,7 +49,7 @@ CENTEN_LOCAL_TIME_OFFSET_SEC = 8 * 3600
 CACHE_REPLAY_TAG = '3'
 RELAY_CHUNK_MAX = 22
 RELAY_SLOTS = 8
-RELAY_TIMEOUT_MS = 3000
+RELAY_TIMEOUT_MS = 6000  # 仅按相邻新片的间隔超时，重复片不续期
 RELAY_SEND_GAP_MS = 250
 RELAY_TEXT_MAX = 120
 RELAY_CODES = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -104,8 +104,8 @@ def encode_wire(text):
     return body + bytes((crc & 0xFF, (crc >> 8) & 0xFF))
 
 
-def decode_wire(payload):
-    """严格按 ESP32 centen_on_lora_rx 校验；返回 (text, error)。"""
+def _checked_body(payload):
+    """按 ESP32 centen_on_lora_rx 校验；返回 (bytes, error)。"""
     payload = bytes(payload or b'')
     if len(payload) < 4 or len(payload) >= CENTEN_LORA_RX_MAX:
         return None, 'len'
@@ -118,10 +118,19 @@ def decode_wire(payload):
         body = body[:-1]
     if not body or b'\x00' in body:
         return None, 'payload'
+    return body, None
+
+
+def decode_wire(payload):
+    body, err = _checked_body(payload)
+    return (None, err) if err else (_decode_text(body), None)
+
+
+def _decode_text(body):
     try:
-        return body.decode('utf-8'), None
+        return body.decode('utf-8')
     except UnicodeDecodeError:
-        return body.decode('gbk', errors='replace'), None
+        return body.decode('gbk', errors='replace')
 
 
 def parse_uint(s, min_v, max_v):
@@ -565,6 +574,10 @@ def pull_fix(field):
 
 def select_pull_pair(entries):
     """输入从新到旧，每台最多两条，保留整批的最新优先顺序。"""
+    return collections.deque(entries[i] for i in _pair_indices(entries))
+
+
+def _pair_indices(entries):
     devices = {}
     for i, (body, epoch) in enumerate(entries):
         parts = body.split('|', 3)
@@ -585,7 +598,7 @@ def select_pull_pair(entries):
         selected.append(recent)
         others = [i for i in fixes if i != recent]
         selected.extend((others or syncs)[:1])
-    return collections.deque(entries[i] for i in sorted(selected))
+    return sorted(selected)
 
 
 class CentenCore:
@@ -618,7 +631,6 @@ class CentenCore:
 
         self.ble_linked = bool(ble_linked)
         self.ble_alias = ''
-        self.ble_alias_wire = ''
         self.lora_sw = True
         self.ground_boot_ms = u32(int(time.monotonic() * 1000))
         self.boot_ms = self.ground_boot_ms
@@ -681,6 +693,7 @@ class CentenCore:
         self.callname_due = 0
         self.get_all_info_active = False
         self.get_all_info_until = 0
+        self._ble_scan = False
         self.callname_send_pending = 0  # 1=find 2=点名帧
         self.callname_send_text = ''
         self.found_names = []
@@ -696,6 +709,10 @@ class CentenCore:
         self.status_only = False
         self.pull_important = False
         self.pull_pair = None
+        self._pull_entry = None
+        self._pull_last_tx = False
+        self.cache_revision = 0
+        self.switch_cache = None
         self.one_by_one_active = False
         self.one_by_one_due = 0
         self.relay_sid = 0
@@ -705,6 +722,7 @@ class CentenCore:
         self.relay_send_cnt = 0
         self.relay_send_rec = 0
         self.relay_reasm = [None] * RELAY_SLOTS
+        self._relay_diag_count = 0
 
         # 射频 TX 状态
         self.radio_tx_active = False
@@ -718,7 +736,7 @@ class CentenCore:
         # BLE 通知队列（force / reply / gated）与缓存回放
         self.ble_queue = collections.deque(maxlen=8)
         self.ble_reply_queue = collections.deque(maxlen=8)
-        self.ble_force_queue = collections.deque(maxlen=16)
+        self.ble_force_queue = collections.deque(maxlen=FOUND_NAME_MAX + 8)
         self.ble_push_enabled = False
         self.ble_replay_active = False
         self.ble_replay_tick = 0
@@ -1011,20 +1029,52 @@ class CentenCore:
         self.ble_reply_queue.append(text)
 
     def _force_queue_text(self, text):
-        if len(self.ble_force_queue) >= 16:
-            return
+        if len(self.ble_force_queue) >= self.ble_force_queue.maxlen:
+            # 优先留出最终列表的位置，不挤掉管理回包或正在提交的队首。
+            if text.startswith('{"cmd":"rlist"'):
+                for i in range(len(self.ble_force_queue) - 1, 0, -1):
+                    if self.ble_force_queue[i].startswith('[ALLINFO]'):
+                        del self.ble_force_queue[i]
+                        break
+                else:
+                    return
+            else:
+                return
         self.ble_force_queue.append(text)
+
+    def _clear_scan_notifications(self):
+        # 上一次扫描在无订阅期间积压的 rlist 不能提前结束新一轮雷达。
+        q = self.ble_force_queue
+        if not q:
+            return
+        scan = ('[ALLINFO]', '{"cmd":"rlist"')
+        if self._ble_sending and self._ble_sending[1] is q and q[0].startswith(scan):
+            self._finish_notify(cancel=True)
+        remaining = [line for line in q if not line.startswith(scan)]
+        q.clear()
+        q.extend(remaining)
 
     def set_ble_linked(self, linked):
         if linked == self.ble_linked:
             return
         self._finish_notify(cancel=True)
+        if not linked:
+            self.relay_reasm = [None] * RELAY_SLOTS
         self.ble_linked = bool(linked)
         self.ble_push_enabled = False
         self.ble_replay_active = False
         self.ble_queue.clear()
         self.ble_reply_queue.clear()
         self.ble_force_queue.clear()
+        if not linked and self._ble_scan:
+            # 搜索结果只属于发起搜索的小程序，不在新会话里弹出上一轮列表。
+            self._ble_scan = False
+            self.get_all_info_active = False
+            self.found_names = []
+            if self.raw_tx == 'find' and not self.raw_tx_sending:
+                self.raw_tx = ''
+            if self.callname_send_pending == 1:
+                self.callname_send_pending = 0
         self._debug('[BLE] %s', 'connected' if linked else 'disconnected')
 
     def _set_sync(self, active):
@@ -1077,20 +1127,53 @@ class CentenCore:
         if len(self.rx_cache) >= self.cache_limit:
             self.rx_cache.popleft()
         self.rx_cache.append(entry)
+        self.cache_revision += 1
+
+    def cache_snapshot(self):
+        # 内存中逐条回传按新到旧排列，保存/恢复则始终按旧到新排列。
+        rows = list(reversed(self.pull_pair or ()))
+        if self._pull_entry is not None:
+            rows.append(self._pull_entry)
+        if self.pull_pair is None:
+            rows = list(self.rx_cache) + rows
+        else:
+            rows.extend(self.rx_cache)
+        return [dict(row) for row in rows[-self.cache_limit:]]
+
+    def _abort_pull(self):
+        if self.one_by_one_active:
+            rows = self.cache_snapshot()
+            self.rx_cache.clear()
+            self.rx_cache.extend(rows)
+            self.pull_pair = self._pull_entry = None
+            self._pull_last_tx = self.status_only = self.one_by_one_active = False
+            self.relay_send_idx = 0
+            self.cache_revision += 1
+
+    def change_cache(self):
+        self._finish_notify(cancel=True)
+        self._abort_pull()
+        if self.switch_cache:
+            self.switch_cache(self)
 
     def cache_time_sync(self, epoch_now, now_ms):
-        for entry in self.rx_cache:
+        for entry in list(self.rx_cache) + list(self.pull_pair or ()):
             if entry['timePending']:
-                elapsed = (now_ms - entry['millis']) // 1000
+                elapsed = u32(now_ms - entry['millis']) // 1000
                 entry['epoch'] = 0 if elapsed > epoch_now else epoch_now - elapsed
                 entry['timePending'] = False
                 entry['text'] = self._cache_set_text_time(entry['text'], entry['epoch'])
+                self.cache_revision += 1
 
     def cache_pop_frame(self):
         """onebyone 取最新一条缓存：去掉 '[LORA RX] ' 与 ' dev=.. t=.. rssi=..' 尾。"""
         if not self.rx_cache:
             return None, 0
-        entry = self.rx_cache[-1]
+        self.cache_revision += 1
+        return self._cache_frame(self.rx_cache.pop())
+
+    @staticmethod
+    def _cache_frame(entry):
         s = entry['text']
         if s.startswith('[LORA RX] '):
             s = s[10:]
@@ -1098,7 +1181,6 @@ class CentenCore:
             idx = s.find(marker)
             if idx >= 0:
                 s = s[:idx]
-        self.rx_cache.pop()
         return s, entry['epoch']
 
     def cache_peek_status(self):
@@ -1160,11 +1242,9 @@ class CentenCore:
 
     def set_ble_alias(self, alias):
         self.ble_alias = alias or ''
-        # 旧小程序 textToAb 逐 UTF-16 字符取低 8 位（全角括号变 0x08/0x09）
-        self.ble_alias_wire = ''.join(chr(ord(c) & 0xFF) for c in self.ble_alias if ord(c) & 0xFF)
 
     def ble_alias_match(self, s):
-        return bool(s and self.ble_alias and (s == self.ble_alias or s == self.ble_alias_wire))
+        return bool(self.ble_alias) and s == self.ble_alias
 
     def start(self):
         self.boot_ms = self.now_ms()
@@ -1198,6 +1278,7 @@ class CentenCore:
         self._radio_hw_wake()
 
     def radio_sleep(self):
+        self._abort_pull()
         self.lora_sw = False
         if self.radio:
             try:
@@ -1227,6 +1308,8 @@ class CentenCore:
             return
         self.radio_tx_pending_slot = pending_slot
         self.radio_tx_generation = self.pending[pending_slot]['gen'] if pending_slot >= 0 else 0
+        if re.fullmatch(r'[A-Za-z0-9_-]+[|]pull(?:[|](?:125|2))?|R[|][A-Za-z0-9_-]+[|]read8[|]1', frame_text):
+            self._relay_diag_count = 0
         self._debug('[TX] %s', frame_text)
         try:
             self.radio.send_frame(payload)
@@ -1237,6 +1320,10 @@ class CentenCore:
             self.on_lora_tx_timeout()
 
     def on_lora_tx_done(self):
+        if self._pull_last_tx:
+            self._pull_last_tx = False
+            self._pull_entry = None
+            self.cache_revision += 1
         # 发完 find 等普通帧必须立即切回接收。逐片回传由 service_onebyone 收尾。
         if self.lora_sw and not self.one_by_one_active:
             self._radio_hw_wake()
@@ -1264,6 +1351,7 @@ class CentenCore:
         self.radio_tx_active = False
 
     def on_lora_tx_timeout(self):
+        self._abort_pull()
         if self.manage_sending:
             self.manage_sending = False
             self.manage_tx = ''
@@ -1301,11 +1389,13 @@ class CentenCore:
         else:
             self._queue_ble(out)
 
-    def send_frame_to_dtu(self, s):
-        self.send_to_dtu(s, self.csq, 0)
+    def send_frame_to_dtu(self, s, rssi=None):
+        if rssi is None:
+            rssi = self.csq
+        self.send_to_dtu(s, rssi, 0)
         if not self.command_reply_depth:
             line = '[LORA RX] %s dev=%s t=%lu rssi=%d snr=0' % (
-                s, self.name, self.now_sec(), self.csq)
+                s, self.name, self.now_sec(), rssi)
             self._queue_ble(line)
 
     def send_center(self):
@@ -1321,8 +1411,12 @@ class CentenCore:
     def send_time_sync_to_dtu(self):
         count = self.send_count
         self.send_count = u32(count + 1)
+        # 组帧时采一次，MQTT 离线补发与 BLE 业务行均使用此次读数。
+        rssi = centen_wifi.wifi_rssi()
         self.send_frame_to_dtu('%d|%s|%lu|99|%lu' % (
-            MSG_TYPE_TIME, self.name, self.now_sec(), count))
+            MSG_TYPE_TIME, self.name, self.now_sec(), count), rssi=rssi)
+        if self.log_cb:
+            self.log_cb('[SYNC] Wi-Fi RSSI %s' % ('%d dBm' % rssi if rssi else '不可用 (0)'))
 
     # ---------- 待发指令 / 回复作业 ----------
     def pending_valid(self, i):
@@ -1507,9 +1601,9 @@ class CentenCore:
                         break
                     rows.append([item['name'], item['rssi'], item['snr']])
                 self._log('{"cmd":"rlist","info":%s}' % json.dumps(rows, separators=(',', ':')))
-                self._debug('[ALLINFO] 发现 %u 个中继，已发列表(含信号)等待小程序选择', len(rows))
+                self._debug('[ALLINFO] 发现 %u 个中继，列表已生成', len(self.found_names))
 
-    def schedule_raw_broadcast(self, text):
+    def schedule_raw_broadcast(self, text, from_ble=False):
         if not self.lora_sw:
             self._debug('[RAW] off')
             self._queue_ble_reply('[RAW] off')
@@ -1525,6 +1619,8 @@ class CentenCore:
         self.raw_tx = text
         self.raw_tx_due = self.now_ms()
         if text == 'find':
+            self._clear_scan_notifications()
+            self._ble_scan = from_ble
             self.get_all_info_active = True
             self.get_all_info_until = u32(self.now_ms() + 7000)
             self.found_names = []
@@ -1653,11 +1749,14 @@ class CentenCore:
             if not self.one_by_one_active:
                 self.pull_important = (frame[bar:] == '|pull|125')
                 self.pull_pair = None
+                self._finish_notify(cancel=True)
                 if frame[bar:] == '|pull|2':
                     # 从本次缓存单独生成发送队列，回传期间新入库的记录留给下一轮。
-                    self._finish_notify(cancel=True)
-                    entries = [self.cache_pop_frame() for _ in range(len(self.rx_cache))]
-                    self.pull_pair = select_pull_pair(entries)
+                    rows = list(reversed(self.rx_cache))
+                    indices = _pair_indices(map(self._cache_frame, rows))
+                    self.pull_pair = collections.deque(rows[i] for i in indices)
+                    self.rx_cache.clear()
+                    self.cache_revision += 1
                 self.one_by_one_active = True
                 self.one_by_one_due = self.now_ms()
                 self.relay_sid = (self.relay_sid + 1) % 36
@@ -1669,7 +1768,7 @@ class CentenCore:
 
     # ---------- onebyone 发送 / 重组 ----------
     def service_onebyone(self):
-        if not self.one_by_one_active or self.radio_tx_active:
+        if not self.one_by_one_active or self.radio_tx_active or not self.lora_sw:
             return
         if not due(self.now_ms(), self.one_by_one_due):
             return
@@ -1680,18 +1779,19 @@ class CentenCore:
                 self._radio_hw_wake()
                 return
             while True:
-                if self.pull_pair is not None:
-                    body, epoch = self.pull_pair.popleft() if self.pull_pair else (None, 0)
-                else:
-                    body, epoch = self.cache_pop_frame()
-                if body is None:
+                queue = self.pull_pair if self.pull_pair is not None else self.rx_cache
+                if not queue:
                     self.pull_pair = None
                     self.one_by_one_active = False
                     self._radio_hw_wake()
                     self._debug('[ONE] done, rx re-armed')
                     return
+                entry = queue.popleft() if self.pull_pair is not None else queue.pop()
+                self.cache_revision += 1
+                body, epoch = self._cache_frame(entry)
                 if not self.pull_important or (
                         len(body) >= 2 and body[1] == '|' and body[0] in '125'):
+                    self._pull_entry = entry
                     break
             self.relay_send_buf = '%s dev=%s t=%lu' % (body, self.name, epoch)
             self.relay_send_len = len(self.relay_send_buf.encode('utf-8'))
@@ -1704,7 +1804,10 @@ class CentenCore:
             CACHE_REPLAY_TAG, RELAY_CODES[self.relay_sid],
             RELAY_CODES[self.relay_send_rec], idx, self.relay_send_cnt,
             chunk.decode('utf-8', errors='ignore'))
+        self._pull_last_tx = idx >= self.relay_send_cnt and self._pull_entry is not None
         self.send_lora_now(out)
+        if not self.one_by_one_active:
+            return
         if idx >= self.relay_send_cnt:
             self.relay_send_idx = 0
             self.relay_send_rec = (self.relay_send_rec + 1) % 36
@@ -1712,73 +1815,68 @@ class CentenCore:
             self.relay_send_idx = idx + 1
         self.one_by_one_due = u32(self.now_ms() + RELAY_SEND_GAP_MS)
 
+    def _relay_diag(self, line):
+        # 诊断只在 PI 记录，不向小程序注入分片或调试文本。
+        if self.log_cb:
+            self.log_cb(line)
+
     def relay_reasm_feed(self, frame, rssi, snr):
-        if len(frame) < 11 or frame[0] != CACHE_REPLAY_TAG or frame[1] != '|':
+        # ESP32 按字节切分。必须先收齐再解码，片内可含竖线和半个 UTF-8 字符。
+        if isinstance(frame, str):
+            frame = frame.encode('utf-8')
+        m = re.match(rb'^3[|]([0-9A-Z])[|]([0-9A-Z])[|]([1-8])/([1-8])[|]', frame)
+        if not m:
+            self._relay_diag('[RELAY RX] invalid header len=%d' % len(frame))
             return
-        sid, rec = frame[2], frame[4]
-        if sid not in RELAY_CODES or rec not in RELAY_CODES:
-            return
-        if frame[3] != '|' or frame[5] != '|':
-            return
-        bar = frame.find('|', 6)
-        if bar < 0:
-            return
-        meta = frame[6:bar]
-        if '/' not in meta:
-            return
-        idx_s, cnt_s = meta.split('/', 1)
-        try:
-            idx = int(idx_s)
-            cnt = int(cnt_s)
-        except ValueError:
-            return
-        if not (1 <= idx <= 8 and 1 <= cnt <= 8 and idx <= cnt):
-            return
-        payload = frame[bar + 1:]
-        plen = len(payload.encode('utf-8'))
-        if (not plen or plen > RELAY_CHUNK_MAX
-                or (idx < cnt and plen != RELAY_CHUNK_MAX)
+        sid, rec = m[1].decode(), m[2].decode()
+        idx, cnt = int(m[3]), int(m[4])
+        chunk = frame[m.end():]
+        n = len(chunk)
+        if (idx > cnt or not 0 < n <= RELAY_CHUNK_MAX
+                or (idx < cnt and n != RELAY_CHUNK_MAX)
                 or (cnt - 1) * RELAY_CHUNK_MAX >= RELAY_TEXT_MAX - 1
-                or (idx - 1) * RELAY_CHUNK_MAX + plen >= RELAY_TEXT_MAX):
+                or (idx - 1) * RELAY_CHUNK_MAX + n >= RELAY_TEXT_MAX):
+            self._relay_diag('[RELAY RX] invalid length sid=%s rec=%s part=%d/%d n=%d'
+                             % (sid, rec, idx, cnt, n))
             return
-        slot = None
-        for r in self.relay_reasm:
-            if r and r['active'] and r['sid'] == sid and r['rec'] == rec:
-                slot = r
-                break
-        if slot is None:
-            for i, r in enumerate(self.relay_reasm):
-                if not r or not r['active']:
-                    slot = {'active': True, 'sid': sid, 'rec': rec, 'cnt': cnt,
-                            'lens': [0] * 8, 'stamp': self.now_ms(), 'chunks': [b''] * 8}
-                    self.relay_reasm[i] = slot
-                    break
-            if slot is None:
-                oldest = max(range(RELAY_SLOTS), key=lambda i: u32(self.now_ms()-self.relay_reasm[i]['stamp']))
-                self._debug('[RELAY DROP] slot-full evict rec=%s', self.relay_reasm[oldest]['rec'])
-                slot = {'active': True, 'sid': sid, 'rec': rec, 'cnt': cnt,
-                        'lens': [0] * 8, 'stamp': self.now_ms(), 'chunks': [b''] * 8}
-                self.relay_reasm[oldest] = slot
-        if slot['cnt'] != cnt or slot['lens'][idx - 1] != 0:
+        now = self.now_ms()
+        self.service_relay_reasm()
+        slots = self.relay_reasm
+        pos = next((i for i,r in enumerate(slots) if r and r['sid']==sid and r['rec']==rec), None)
+        if pos is None:
+            if None in slots:
+                pos = slots.index(None)
+            else:
+                pos = max(range(len(slots)), key=lambda i: u32(now - slots[i]['stamp']))
+                self._relay_diag('[RELAY DROP] slot-full rec=%s' % slots[pos]['rec'])
+            slots[pos] = dict(sid=sid, rec=rec, stamp=now, chunks=[None] * cnt)
+        slot = slots[pos]
+        chunks = slot['chunks']
+        if len(chunks) != cnt or (chunks[idx-1] is not None and chunks[idx-1] != chunk):
+            # 不把长度冲突或内容矛盾的同编号片拼到一起。
+            self._relay_diag('[RELAY DROP] conflicting sid=%s rec=%s' % (sid,rec))
+            slots[pos] = None
             return
-        off = (idx - 1) * RELAY_CHUNK_MAX
-        raw = payload.encode('utf-8')
-        slot['chunks'][idx - 1] = raw
-        slot['lens'][idx - 1] = plen
-        slot['stamp'] = self.now_ms()
-        if any(slot['lens'][i] == 0 for i in range(slot['cnt'])):
+        if chunks[idx-1] is not None:
             return
-        total = b''.join(slot['chunks'][:slot['cnt']])
-        if len(total) >= RELAY_TEXT_MAX:
+        chunks[idx-1] = chunk
+        slot['stamp'] = now
+        if self._relay_diag_count < 18:
+            self._relay_diag('[RELAY RX] sid=%s rec=%s part=%d/%d n=%d' % (sid,rec,idx,cnt,n))
+            self._relay_diag_count += 1
+        if None in chunks:
             return
-        self._debug('[RELAY] %s rssi=%d snr=%d', total.decode('utf-8', errors='replace'), int(rssi), int(snr))
-        self.relay_reasm[self.relay_reasm.index(slot)] = None
+        slots[pos] = None
+        text = _decode_text(b''.join(chunks))
+        self._debug('[RELAY] %s rssi=%d snr=%d', text, int(rssi), int(snr))
 
     def service_relay_reasm(self):
         now = self.now_ms()
         for i, r in enumerate(self.relay_reasm):
-            if r and r['active'] and u32(now - r['stamp']) >= RELAY_TIMEOUT_MS:
-                self._debug('[RELAY DROP] rec=%s timeout', r['rec'])
+            if r and u32(now - r['stamp']) >= RELAY_TIMEOUT_MS:
+                missing = ','.join(str(j+1) for j,b in enumerate(r['chunks']) if b is None)
+                self._relay_diag('[RELAY DROP] sid=%s rec=%s timeout missing=%s total=%d' %
+                                 (r['sid'], r['rec'], missing, len(r['chunks'])))
                 self.relay_reasm[i] = None
 
     # ---------- 坐标与时间段处理 ----------
@@ -1823,11 +1921,16 @@ class CentenCore:
 
     # ---------- LoRa 接收（对标 centen_on_lora_rx） ----------
     def on_lora_rx(self, payload, rssi, snr):
-        text, err = decode_wire(payload)
+        body, err = _checked_body(payload)
         if err:
             self.stats['rejected'] += 1
+            if payload and bytes(payload[:2]) == b'3|':
+                self._relay_diag('[RELAY RX] reject=%s len=%d' % (err, len(payload)))
             return {'accepted': False, 'reason': err}
-        frame = text
+        if body.startswith(b'3|'):
+            self.relay_reasm_feed(body, rssi, snr)
+            return {'accepted': True, 'kind': '3'}
+        frame = _decode_text(body)
         if frame.startswith('R|'):
             if len(frame) + 2 <= CENTEN_LORA_TX_MAX:
                 self.manage_received(frame)
@@ -1855,9 +1958,6 @@ class CentenCore:
                 else:
                     self._debug('[RELAY CMD] bad %s', frame)
             return {'accepted': True, 'kind': '7'}
-        if frame.startswith('%s|' % CACHE_REPLAY_TAG):
-            self.relay_reasm_feed(frame, rssi, snr)
-            return {'accepted': True, 'kind': '3'}
 
         if not (len(frame) >= 2 and '1' <= frame[0] <= '9' and frame[1] == '|'):
             self.handle_raw_rx_frame(frame, rssi, snr)
@@ -1985,7 +2085,7 @@ class CentenCore:
             if from_ble:
                 self.manage_from_ble(raw, cmd)
             return True
-        if (cmd['deviceId'] != self.name and not self.ble_alias_match(cmd['deviceId'])
+        if (cmd['deviceId'] != self.name and not (from_ble and self.ble_alias_match(cmd['deviceId']))
                 and cmd['cmd'] not in ('bind', 'bindDeviceId')):
             if cmd['cmd'] == 'batch':
                 return True
@@ -1994,7 +2094,7 @@ class CentenCore:
                                from_ble, scope != 0)
             return True
         if cmd['cmd'] == 'raw':
-            self.schedule_raw_broadcast(cmd['value'])
+            self.schedule_raw_broadcast(cmd['value'], from_ble=from_ble)
             return True
         forward = from_ble and (cmd['scope'] == 1 or (cmd['scope'] < 0 and cmd['cmd'] != 'batch'))
         self.execute_command(cmd, from_ble, forward)
@@ -2028,6 +2128,7 @@ class CentenCore:
                     status = 'save failed'
                 else:
                     status = 'saved'
+                    self.change_cache()
             else:
                 status = 'unchanged' if v == self.name else 'invalid'
             self._debug('[CMD] bindid %s %s', v, status)
@@ -2037,7 +2138,7 @@ class CentenCore:
             self.save_settings()
             if self.reboot_ext:
                 try:
-                    self.reboot_ext()
+                    self.reboot_ext('reset')
                 except Exception as exc:
                     self._debug('[BOOT] restart err: %s', exc)
         elif c == 'cent':
@@ -2083,6 +2184,7 @@ class CentenCore:
             mhz = parse_uint(v, 400, 960)
             if mhz:
                 self.freq_hz = mhz * 1000000
+                self.change_cache()
                 max_p = self.max_tx_power()
                 if self.tx_power > max_p:
                     self.tx_power = max_p
@@ -2100,7 +2202,7 @@ class CentenCore:
                 self._debug('[CMD] freq %luMHz, boot', self.freq_hz // 1000000)
                 if self.reboot_ext:
                     try:
-                        self.reboot_ext()
+                        self.reboot_ext('freq')
                     except Exception as exc:
                         self._debug('[BOOT] restart err: %s', exc)
             else:
@@ -2109,7 +2211,9 @@ class CentenCore:
             lim = parse_uint(v, CACHE_LIMIT_MIN, CACHE_LIMIT_MAX)
             if lim:
                 self.cache_limit = lim
-                self.rx_cache = collections.deque(list(self.rx_cache)[-lim:], maxlen=RX_CACHE_MAX)
+                while len(self.rx_cache) > lim:
+                    self.rx_cache.popleft()
+                self.cache_revision += 1
                 self._save('centen_climit', lim)
                 self._debug('[CMD] cache limit %u', lim)
             else:
@@ -2120,6 +2224,8 @@ class CentenCore:
             else:
                 self.service_relay_info()
         elif c == 'scan':
+            self._clear_scan_notifications()
+            self._ble_scan = from_ble
             self.get_all_info_active = True
             self.get_all_info_until = u32(self.now_ms() + 7000)
             self.callname_send_pending = 1
@@ -2145,19 +2251,20 @@ class CentenCore:
             if '=' in v:
                 target, new_name = v.split('=', 1)
                 self._debug('[CMD] rn %s=%s', target, new_name)
-                if target == self.name:
+                if target == self.name or (from_ble and self.ble_alias_match(target)):
                     if new_name == self.name:
                         self._debug('[CMD] rn unchanged')
                     elif not device_name_valid(new_name):
                         self._debug('[CMD] rn bad name')
                     else:
                         self.name = new_name
+                        self.change_cache()
                         self._save('centen_name', new_name)
                         self._debug('[CMD] relay renamed -> %s, boot', new_name)
                         # 对标 ESP32 esp_restart()：BLE 广播名在启动时固定，重启后用新名字广播
                         if self.reboot_ext:
                             try:
-                                self.reboot_ext()
+                                self.reboot_ext('ren')
                             except Exception as exc:
                                 self._debug('[BOOT] restart err: %s', exc)
                 else:
@@ -2205,7 +2312,7 @@ class CentenCore:
                 'count': self.send_count, 'now': now,
                 'uptimeSec': (now - self.boot_ms) // 1000,
                 'rfOn': 1 if self.lora_sw else 0, 'synced': 1 if self.time_valid else 0,
-                'csq': self.csq, 'queued': 0, 'cached': len(self.rx_cache),
+                'csq': self.csq, 'queued': 0, 'cached': len(self.cache_snapshot()),
                 'limit': self.cache_limit,
                 'pending': sum(1 for i in range(CENTEN_PENDING_MAX) if self.pending_valid(i)),
                 'batch': self.batch.get('tail', ''), 'remainingSec': 0}
@@ -2354,13 +2461,14 @@ class CentenCore:
         dtu = self.in_dtu_window()
         if lora != self.prev_lora_win:
             self.prev_lora_win = lora
-            if lora:
+            if lora and self.lora_sw and not self.radio_tx_active and not self.one_by_one_active:
                 self._radio_hw_wake()
         self.prev_dtu_win = dtu
         if lora and self.lora_sw:
             if not self.last_lora_rx_tick:
                 self.last_lora_rx_tick = now
-            elif now - self.last_lora_rx_tick >= LORA_SILENT_REPORT_MS:
+            elif (u32(now - self.last_lora_rx_tick) >= LORA_SILENT_REPORT_MS
+                  and not self.radio_tx_active and not self.one_by_one_active):
                 self.send_to_dtu('8|%s|DTUSILENT|%lus|' % (
                     self.name, (now - self.last_lora_rx_tick) // 1000), 0, 0)
                 self._debug('[DTU SILENT] %lus no lora frame, re-arm rx',
@@ -2384,6 +2492,8 @@ class CentenCore:
         if not future.cancelled() and not future.exception() and future.result():
             if queue and queue[0] is head:
                 queue.popleft()
+                if queue is self.rx_cache:
+                    self.cache_revision += 1
         self.ble_notify_tick = self.now_ms()
         return True
 
@@ -2396,6 +2506,8 @@ class CentenCore:
             self._ble_sending = (submitted, queue, head)
         elif submitted is not False:
             queue.popleft()
+            if queue is self.rx_cache:
+                self.cache_revision += 1
 
     def service_ble_notify(self):
         if (not self._finish_notify() or not self.ble_linked or not self.ble_notify_ext
