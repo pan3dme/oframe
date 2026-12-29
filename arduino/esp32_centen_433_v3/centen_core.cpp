@@ -1788,10 +1788,14 @@ static void service_onebyone(void) {
         }
         char body[96];
         uint32_t epoch = 0;
+        int16_t sig_rssi = CENTEN_CACHE_NO_SIGNAL;
+        int16_t sig_snr = CENTEN_CACHE_NO_SIGNAL;
         // Consume skipped records too. Only transmitted records get a fragment ID.
         do {
-            if (gPullPair ? !centen_pair_next(body, sizeof(body), &epoch) :
-                (!gCachePop || !gCachePop(body, sizeof(body), &epoch))) {
+            if (gPullPair ? !centen_pair_next(body, sizeof(body), &epoch,
+                                              &sig_rssi, &sig_snr) :
+                (!gCachePop || !gCachePop(body, sizeof(body), &epoch,
+                                          &sig_rssi, &sig_snr))) {
                 gOneByOneActive = 0;
                 centenRadioWake();
                 centen_debug_printf("[ONE] done, rx re-armed\r\n");
@@ -1803,6 +1807,16 @@ static void service_onebyone(void) {
                            "%s dev=%s t=%lu", body, gName, (unsigned long)epoch);
         if (len < 0) len = 0;
         if ((size_t)len >= sizeof(gRelaySendBuf)) len = (int)sizeof(gRelaySendBuf) - 1;
+        if (sig_rssi != CENTEN_CACHE_NO_SIGNAL) {
+            char suffix[32];
+            int sl = snprintf(suffix, sizeof(suffix), " rrssi=%d rsnr=%d",
+                              (int)sig_rssi,
+                              sig_snr == CENTEN_CACHE_NO_SIGNAL ? 0 : (int)sig_snr);
+            if (sl > 0 && (size_t)(len + sl) < sizeof(gRelaySendBuf)) {
+                memcpy(gRelaySendBuf + len, suffix, (size_t)sl + 1u);
+                len += sl;
+            }
+        }
         gRelaySendLen = (uint8_t)len;
         gRelaySendCnt = (uint8_t)((len + (int)RELAY_CHUNK_MAX - 1) / (int)RELAY_CHUNK_MAX);
         if (gRelaySendCnt == 0) gRelaySendCnt = 1;
@@ -1828,6 +1842,28 @@ static void service_onebyone(void) {
         gRelaySendIdx = (uint8_t)(idx + 1u);
     }
     gOneByOneDue = millis() + RELAY_SEND_GAP_MS;
+}
+
+/* 回放帧可选携带 rrssi/rsnr（发端收到原始帧时的首跳信号强度）。 */
+static bool relay_field_int(const char *text, const char *key, int *out) {
+    const char *p = strstr(text, key);
+    if (!p) return false;
+    p += strlen(key);
+    if (*p != '-' && (*p < '0' || *p > '9')) return false;
+    char *end = NULL;
+    long v = strtol(p, &end, 10);
+    if (end == p) return false;
+    if (*end && *end != ' ' && *end != '\r' && *end != '\n') return false;
+    *out = (int)v;
+    return true;
+}
+
+static void relay_strip_field(char *text, const char *key) {
+    char *p = strstr(text, key);
+    if (!p) return;
+    char *end = p + strlen(key);
+    while (*end && *end != ' ') ++end;
+    memmove(p, end, strlen(end) + 1u);
 }
 
 /* 接收端重组：把属于同一 (sid,rec) 的分片收齐后输出一条完整记录给蓝牙。
@@ -1888,7 +1924,13 @@ static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
     size_t total = (size_t)(slot->cnt - 1) * RELAY_CHUNK_MAX + slot->lens[slot->cnt - 1];
     if (total >= sizeof(slot->text)) return;
     slot->text[total] = 0;
-    centen_debug_printf("[RELAY] %s rssi=%d snr=%d\r\n", slot->text, (int)rssi, (int)snr);
+    int out_rssi = (int)rssi;
+    int out_snr = (int)snr;
+    relay_field_int(slot->text, " rrssi=", &out_rssi);
+    relay_field_int(slot->text, " rsnr=", &out_snr);
+    relay_strip_field(slot->text, " rrssi=");
+    relay_strip_field(slot->text, " rsnr=");
+    centen_debug_printf("[RELAY] %s rssi=%d snr=%d\r\n", slot->text, out_rssi, out_snr);
     memset(slot, 0, sizeof(*slot));
 }
 

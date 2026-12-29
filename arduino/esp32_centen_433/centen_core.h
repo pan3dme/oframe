@@ -92,7 +92,8 @@ P10~100ؤ100	1 DTU � cache �nvE */
 uint16_t centen_cache_limit(void);
 uint16_t centen_cache_count(void);
 void centen_pair_begin(void);
-bool centen_pair_next(char *buf, size_t size, uint32_t *epoch);
+bool centen_pair_next(char *buf, size_t size, uint32_t *epoch,
+                      int16_t *rssi, int16_t *snr);
 /* BLE 广播名（设备名+频段后缀），让小程序用它作 deviceId 发的命令也能被识别。 */
 void centen_set_ble_alias(const char *alias);
 uint32_t centen_report_interval_ms(void);
@@ -112,9 +113,12 @@ void centen_debug_printf(const char *fmt, ...);
 
 /* onebyone 逐条转发：core 负责状态机与发送，sketch 提供缓存帧访问。
  * cache_pop 取最新一帧本体（去掉 [LORA RX]/dev/t/rssi/snr）到 buf，
- * 并通过 epoch 带出该帧接收时刻（Unix 秒），成功返回 true；
+ * 并通过 epoch 带出该帧接收时刻（Unix 秒）、rssi/snr 带出该帧收到时的
+ * 原始信号强度（无该字段时写 CENTEN_CACHE_NO_SIGNAL），成功返回 true；
  * cache_clear 仅用于重设缓存容量。 */
-typedef bool (*CentenCachePop)(char *buf, size_t size, uint32_t *epoch);
+#define CENTEN_CACHE_NO_SIGNAL (-32768)
+typedef bool (*CentenCachePop)(char *buf, size_t size, uint32_t *epoch,
+                               int16_t *rssi, int16_t *snr);
 typedef void (*CentenCacheClear)(void);
 /* Notify the cache when a valid wall clock becomes available so records
  * cached with boot-relative times can be rewritten to Unix receive times. */

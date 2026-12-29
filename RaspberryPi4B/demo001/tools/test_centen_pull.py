@@ -57,7 +57,7 @@ class PullTest(unittest.TestCase):
             if part.startswith('1/'):
                 result.append('')
             result[-1]+=frag
-        self.assertEqual(result,[rows[i]+' dev=v3-108 t='+str(1+i) for i in (6,4,2,1)])
+        self.assertEqual(result,[rows[i]+' dev=v3-108 t='+str(1+i)+' rrssi=-87 rsnr=4' for i in (6,4,2,1)])
         self.assertEqual(c.cache_pop_frame()[0],'2|new|99|1')
         self.assertFalse(c.rx_cache)
 

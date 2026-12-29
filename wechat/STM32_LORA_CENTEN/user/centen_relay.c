@@ -64,13 +64,21 @@ static void cache_write_u32(unsigned pos, uint32_t value)
         cache[(pos + i) % CACHE_BYTES] = p[i];
 }
 
-void centen_relay_cache(const char *text, uint32_t epoch, uint8_t timePending)
+void centen_relay_cache(const char *text, uint32_t epoch, uint8_t timePending,
+                        int16_t rssi, int16_t snr)
 {
-    size_t n = strlen(text);
+    size_t n = strlen(text), tlen = 0;
+    char tail[32];
     uint8_t size;
     if (!n || n >= RECORD_SIZE) return;
-    size = (uint8_t)(n | (timePending ? 0x80u : 0u));
-    while (count >= cacheLimit || used + 1u + sizeof(epoch) + n > CACHE_BYTES) {
+    if (rssi != CENTEN_RELAY_NO_SIGNAL) {
+        int w = snprintf(tail, sizeof(tail), " rrssi=%d rsnr=%d",
+                         (int)rssi, (int)snr);
+        if (w > 0 && (size_t)w < sizeof(tail) && n + (size_t)w < RECORD_SIZE)
+            tlen = (size_t)w;
+    }
+    size = (uint8_t)((n + tlen) | (timePending ? 0x80u : 0u));
+    while (count >= cacheLimit || used + 1u + sizeof(epoch) + n + tlen > CACHE_BYTES) {
         take(NULL, 1u + sizeof(epoch) + (cache[head] & 0x7Fu));
         --count;
         if (remaining) --remaining;
@@ -78,6 +86,7 @@ void centen_relay_cache(const char *text, uint32_t epoch, uint8_t timePending)
     append(&size, 1);
     append(&epoch, sizeof(epoch));
     append(text, n);
+    if (tlen) append(tail, tlen);
     ++count;
 }
 

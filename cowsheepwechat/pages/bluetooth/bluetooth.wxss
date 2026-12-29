@@ -479,6 +479,19 @@ page {
   color: #333;
 }
 
+.scan-name-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.scan-alias {
+  margin-left: 6rpx;
+  font-size: 24rpx;
+  font-weight: normal;
+  color: #888;
+}
+
 .scan-id {
   display: block;
   font-size: 22rpx;

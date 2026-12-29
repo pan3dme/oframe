@@ -6,7 +6,9 @@
 /* Main-loop only. Wire text excludes NUL and the two software CRC bytes. */
 #define CENTEN_RELAY_FRAME_SIZE 33u
 
-void centen_relay_cache(const char *text, uint32_t epoch, uint8_t timePending);
+#define CENTEN_RELAY_NO_SIGNAL (-32768)
+void centen_relay_cache(const char *text, uint32_t epoch, uint8_t timePending,
+                        int16_t rssi, int16_t snr);
 /* Set LoRa replay cache limit (10~100, default 100). */
 void centen_relay_set_limit(uint16_t limit);
 uint16_t centen_relay_count(void);

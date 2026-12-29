@@ -410,7 +410,28 @@ Page({
     }
   },
 
-  // 加载云端设备别名表（deviceId -> rename），用于记录列表显示 设备(别名)
+  // BLE 广播名去掉频段/平台后缀，得到云端 deviceId（如 v3-114（433）→ v3-114）
+  _bleNameToDeviceId(name) {
+    return String(name || '').replace(/\s*[（(]\s*(?:PI)?(?:433|915)\s*[）)]\s*$/i, '').trim()
+  },
+
+  // BLE 广播名对应的云端设备别名（没有别名返回空）
+  _deviceAliasOfBleName(name) {
+    const base = this._bleNameToDeviceId(name)
+    const al = (this._deviceRenameMap && this._deviceRenameMap[base]) || ''
+    return (al && al !== '-' && al !== base) ? al : ''
+  },
+
+  // 别名表加载/变化后，刷新扫描列表中的别名
+  _refreshScanDeviceAliases() {
+    if (!this.data.devices || !this.data.devices.length) return
+    const devices = this.data.devices.map(d => Object.assign({}, d, {
+      alias: this._deviceAliasOfBleName(d.name)
+    }))
+    this.setData({ devices })
+  },
+
+  // 加载云端设备别名表（deviceId -> rename），用于记录列表/扫描列表显示 设备(别名)
   _loadRenameMap() {
     dataCache.getDeviceList((cacheData) => {
       const list = (cacheData && cacheData.recordList) ? cacheData.recordList : []
@@ -418,6 +439,8 @@ Page({
       list.forEach(v => { if (v.deviceId) map[v.deviceId] = v.rename || '' })
       if (JSON.stringify(map) !== JSON.stringify(this._deviceRenameMap)) {
         this._deviceRenameMap = map
+        // 别名变化后刷新扫描列表的别名
+        if (this.data.devices && this.data.devices.length) this._refreshScanDeviceAliases()
         // 别名变化后刷新中继选择弹层的别名
         if (this.data.relayNames && this.data.relayNames.length) {
           this.setData({ relayNames: this._decorateRelayList(this.data.relayNames) })
@@ -610,7 +633,8 @@ Page({
             devices.push({
               deviceId: device.deviceId,
               name: deviceName,
-              RSSI: device.RSSI
+              RSSI: device.RSSI,
+              alias: that._deviceAliasOfBleName(deviceName)
             })
             that.setData({ devices })
           }

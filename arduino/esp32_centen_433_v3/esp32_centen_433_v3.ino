@@ -126,6 +126,14 @@ static const char *pair_read(unsigned i) {
     return !strncmp(s, "[LORA RX] ", 10) ? s+10 : s;
 }
 
+/* 从 "[LORA RX] <body> dev=.. t=.. rssi=.. snr=.." 行取原始信号强度。 */
+static void cache_line_signal(const char *text, int16_t *rssi, int16_t *snr) {
+    const char *rp = strstr(text, " rssi=");
+    const char *sp = strstr(text, " snr=");
+    if (rssi) *rssi = rp ? (int16_t)atoi(rp + 6) : CENTEN_CACHE_NO_SIGNAL;
+    if (snr) *snr = sp ? (int16_t)atoi(sp + 5) : CENTEN_CACHE_NO_SIGNAL;
+}
+
 /* pull|2: indexes are newest first. No float parser or per-device table.
  * A failed 1/5 may be the latest report, but never counts as a GPS fix. */
 static int pair_coord(const char **src, unsigned limit, int *nonzero) {
@@ -202,7 +210,8 @@ void centen_pair_begin(void) {
     pair_select(pairTotal, pairKeep);
 }
 
-bool centen_pair_next(char *buf, size_t size, uint32_t *epoch) {
+bool centen_pair_next(char *buf, size_t size, uint32_t *epoch,
+                      int16_t *rssi, int16_t *snr) {
     while (pairLeft) {
         unsigned i = pairTotal - pairLeft--;
         if (i >= pairRetained || !pairKeep[i]) continue;
@@ -212,6 +221,7 @@ bool centen_pair_next(char *buf, size_t size, uint32_t *epoch) {
         memcpy(buf, body, n);
         buf[n] = 0;
         *epoch = gRxCache[pair_slot(i)].epoch;
+        cache_line_signal(gRxCache[pair_slot(i)].text, rssi, snr);
         return true;
     }
     /* New arrivals (including local status frames) are outside this batch. */
@@ -261,12 +271,16 @@ static void cache_time_sync(uint32_t epochNow, uint32_t nowMs) {
 /* onebyone 取帧：弹出最新一条缓存，提取 LoRa 帧本体
  * （去掉 "[LORA RX] " 前缀与 " dev=.. t=.. rssi=.. snr=.." 尾部），
  * 并通过 epoch 带出该帧接收时刻。 */
-static bool cache_pop_frame(char *buf, size_t size, uint32_t *epoch) {
+static bool cache_pop_frame(char *buf, size_t size, uint32_t *epoch,
+                            int16_t *rssi, int16_t *snr) {
+    if (rssi) *rssi = CENTEN_CACHE_NO_SIGNAL;
+    if (snr) *snr = CENTEN_CACHE_NO_SIGNAL;
     if (gRxCacheCount == 0) return false;
     uint16_t limit = centen_cache_limit();
     uint16_t slot = (uint16_t)((gRxCacheNext + limit - 1u) % limit);
     gRxCacheNext = slot;
     const char *s = gRxCache[slot].text;
+    cache_line_signal(s, rssi, snr);
     const char *p = s;
     if (strncmp(p, "[LORA RX] ", 10) == 0) p += 10;   /* 跳过前缀(含空格) */
     size_t n = strlen(p);

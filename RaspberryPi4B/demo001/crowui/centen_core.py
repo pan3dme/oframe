@@ -1173,6 +1173,12 @@ class CentenCore:
         return self._cache_frame(self.rx_cache.pop())
 
     @staticmethod
+    def _cache_signal(text, name):
+        """取文本里的整数字段（rssi/snr 或回放帧的 rrssi/rsnr），缺失返回 None。"""
+        m = re.search(r'(?:^|\s)%s=(-?\d+)(?=\s|$)' % name, text)
+        return int(m.group(1)) if m else None
+
+    @staticmethod
     def _cache_frame(entry):
         s = entry['text']
         if s.startswith('[LORA RX] '):
@@ -1794,6 +1800,13 @@ class CentenCore:
                     self._pull_entry = entry
                     break
             self.relay_send_buf = '%s dev=%s t=%lu' % (body, self.name, epoch)
+            sig_rssi = self._cache_signal(entry['text'], 'rssi')
+            sig_snr = self._cache_signal(entry['text'], 'snr')
+            if sig_rssi is not None:
+                suffix = ' rrssi=%d rsnr=%d' % (
+                    sig_rssi, sig_snr if sig_snr is not None else 0)
+                if len((self.relay_send_buf + suffix).encode('utf-8')) < RELAY_TEXT_MAX:
+                    self.relay_send_buf += suffix
             self.relay_send_len = len(self.relay_send_buf.encode('utf-8'))
             self.relay_send_cnt = max(1, min(8, (self.relay_send_len + RELAY_CHUNK_MAX - 1) // RELAY_CHUNK_MAX))
             self.relay_send_idx = 1
@@ -1868,6 +1881,14 @@ class CentenCore:
             return
         slots[pos] = None
         text = _decode_text(b''.join(chunks))
+        orig_rssi = self._cache_signal(text, 'rrssi')
+        orig_snr = self._cache_signal(text, 'rsnr')
+        if orig_rssi is not None:
+            rssi = orig_rssi
+        if orig_snr is not None:
+            snr = orig_snr
+        text = re.sub(r'\s+rrssi=-?\d+', '', text)
+        text = re.sub(r'\s+rsnr=-?\d+', '', text)
         self._debug('[RELAY] %s rssi=%d snr=%d', text, int(rssi), int(snr))
 
     def service_relay_reasm(self):

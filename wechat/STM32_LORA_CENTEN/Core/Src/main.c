@@ -727,7 +727,8 @@ static void OnSlave(void) {
       relayStats.lastRx = HAL_GetTick();
       relayStats.rssi = (int16_t)(local_rssi - 256);
       relayStats.snr = (int16_t)local_snr;
-      centen_relay_cache(report, cacheTime, timePending);
+      centen_relay_cache(report, cacheTime, timePending,
+                         (int16_t)(local_rssi - 256), (int16_t)(int)local_snr);
       sendToDtu(report, local_rssi - 256, (int)local_snr);
     }
     if (msgType == MSG_TYPE_GPS || msgType == MSG_TYPE_TIME) {
@@ -2146,7 +2147,8 @@ static void reportRelayItem(unsigned item, uint8_t cache) {
   char text[96];
   if (!relay_info_frame(text,sizeof(text),item,&v,&relayStats)) return;
   if (cache) {
-    centen_relay_cache(text, dtuTimeValid ? getCurrentTimestamp() : now/1000u, !dtuTimeValid);
+    centen_relay_cache(text, dtuTimeValid ? getCurrentTimestamp() : now/1000u, !dtuTimeValid,
+                       CENTEN_RELAY_NO_SIGNAL, 0);
     if (!DTU_LINK_ON() || dtuQueueCount >= DTU_QUEUE_SIZE - 1u) return;
   }
   sendToDtu(text,dtuCsqRssi,0);

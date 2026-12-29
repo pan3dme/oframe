@@ -93,7 +93,10 @@
         <view class="scan-item" wx:for="{{devices}}" wx:key="deviceId" bindtap="connectToDevice"
               data-deviceid="{{item.deviceId}}" data-devicename="{{item.name}}">
           <view class="scan-info">
-            <text class="scan-name">{{item.name}}</text>
+            <view class="scan-name-line">
+              <text class="scan-name">{{item.name}}</text>
+              <text class="scan-alias" wx:if="{{item.alias}}">({{item.alias}})</text>
+            </view>
             <text class="scan-id">{{item.deviceId}}</text>
           </view>
           <text class="scan-rssi">{{item.RSSI}}dBm</text>

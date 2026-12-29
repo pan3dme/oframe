@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 
 from config import settings
 from crowui import theme
+from crowui.ai_chat_page import AiChatPage
 from crowui.leftpages.analysis_page import AnalysisPage
 from crowui.leftpanel import LeftPanel
 from crowui.lora_page import LoRaPage
@@ -67,8 +68,11 @@ class MainWindow(QMainWindow):
         # LoRa 页：ESP32 CENTEN 完整中继引擎（PAN3029 + BLE GATT + 云端上下行）
         self.lora_page = LoRaPage(api=self.api, notify=notify)
         self.tabs.addTab(self.lora_page, "LoRa")
+        # AI 语音对话页：USB 麦克风 + Vosk 离线识别 + 国内大模型 + 耳机播报
+        self.ai_chat_page = AiChatPage()
+        self.tabs.addTab(self.ai_chat_page, "AI对话")
         self.tabs.currentChanged.connect(self._on_tab_changed)
-        self.tabs.setCurrentIndex(4)  # 默认进 LoRa 页（中继引擎）
+        self.tabs.setCurrentIndex(5)  # 默认进 AI 对话页
 
         # 全屏后系统窗口按钮消失，保留一个应用内退出按钮（仅全屏可见）
         self.exit_btn = QPushButton('退出', self)
@@ -88,6 +92,10 @@ class MainWindow(QMainWindow):
             pass
         try:
             self.lora_page.cleanup()
+        except Exception:
+            pass
+        try:
+            self.ai_chat_page.cleanup()
         except Exception:
             pass
         super().closeEvent(event)
