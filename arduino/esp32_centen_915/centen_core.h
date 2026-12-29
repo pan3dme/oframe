@@ -100,6 +100,13 @@ uint32_t centen_report_interval_ms(void);
 uint32_t centen_now_sec(void);
 bool centen_time_valid(void);
 bool centen_wifi_connected(void);
+/* True when WiFi/Aliyun should stay online: work window, boot grace, or the
+ * hourly non-work-time receive pulse window (segment 4 of cfg). */
+bool centen_cloud_window_open(void);
+/* Sketch registers an OLED power-off callback; core calls it right before
+ * esp_deep_sleep_start() so the panel is off before GPIOs are released. */
+typedef void (*CentenOledSleepFn)(void);
+void centen_set_oled_sleep_sink(CentenOledSleepFn fn);
 /* Aliyun MQTT connected-state hint: STM32 waits for DTU PING after nettime;
  * on ESP32 the live Aliyun MQTT link is the equivalent end-to-end proof. */
 void centen_set_cloud_ready(bool ready);

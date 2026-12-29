@@ -485,22 +485,48 @@ static SSD1306Wire gOled(0x3c, 500000, SDA_OLED, SCL_OLED,
                          GEOMETRY_128_64, RST_OLED);
 static uint32_t gOledTick = 0;
 
-static void init_oled(void) {
+static bool gOledPowerOn = false;
+
+static void oled_power_on(void) {
+    if (gOledPowerOn) return;
     pinMode(Vext, OUTPUT);
     digitalWrite(Vext, LOW);
+    delay(5);
     pinMode(RST_OLED, OUTPUT);
     digitalWrite(RST_OLED, HIGH); delay(1);
     digitalWrite(RST_OLED, LOW);  delay(1);
     digitalWrite(RST_OLED, HIGH); delay(1);
     gOled.init();
     gOled.setFont(ArialMT_Plain_16);
-    gOled.clear();
-    gOled.drawString(0, 0, "CENTEN OLED");
-    gOled.display();
+    gOledPowerOn = true;
+}
+
+static void oled_power_off(void) {
+    if (!gOledPowerOn) return;
+    gOled.displayOff();
+    pinMode(Vext, OUTPUT);
+    digitalWrite(Vext, HIGH);
+    digitalWrite(RST_OLED, LOW);
+    gOledPowerOn = false;
+}
+
+static void init_oled(void) {
+    pinMode(Vext, OUTPUT);
+    digitalWrite(Vext, HIGH);   /* default off; service_oled enables in receive window */
+    pinMode(RST_OLED, OUTPUT);
+    digitalWrite(RST_OLED, LOW);
+    gOledPowerOn = false;
+    gOledTick = 0;
 }
 
 static void service_oled(void) {
-    if (millis() - gOledTick < 1000UL) return;
+    if (!centen_cloud_window_open()) {
+        if (gOledPowerOn) oled_power_off();
+        return;
+    }
+    bool wasOn = gOledPowerOn;
+    if (!wasOn) oled_power_on();
+    if (wasOn && millis() - gOledTick < 1000UL) return;
     gOledTick = millis();
     char line[32];
     gOled.clear();
@@ -645,7 +671,15 @@ static void aliyun_downlink_sink(const char *topic, const char *payload) {
 static void service_aliyun(void) {
     uint32_t now = millis();
     if (gAliyunDirty && now - gAliyunPersistTick >= ALIYUN_PERSIST_MS) aliyun_persist();
-    if (!centen_wifi_connected()) {
+    /* 非工作时段 WiFi 由 ESP32 核心按工作窗/每小时脉冲窗门控；窗口关闭时
+     * 主动停掉 MQTT 客户端并复位启动标志，下一窗口重新 begin。 */
+    if (!centen_cloud_window_open() || !centen_wifi_connected()) {
+        if (gAliyunStarted) {
+            gAliyunClient.stop();
+            gAliyunStarted = 0;
+            gAliyunAppliedGen = 0xFFFFFFFFu;
+            centen_debug_printf("[ALIYUN] link stop\r\n");
+        }
         centen_set_cloud_ready(false);
         return;
     }
@@ -716,6 +750,7 @@ void setup() {
     init_ble();
     pull_unused_pins_low();
     init_oled();
+    centen_set_oled_sleep_sink(oled_power_off);
 
     centen_debug_printf("[BOOT] esp32_centen ready name=%s\r\n", centen_device_name());
 }

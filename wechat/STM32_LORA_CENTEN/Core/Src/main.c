@@ -81,7 +81,7 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER "V1.15"                // 演示版本??
+#define DEMO_VER "V1.16"                // 演示版本??
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节??
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）

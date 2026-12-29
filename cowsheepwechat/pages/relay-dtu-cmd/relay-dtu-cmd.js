@@ -300,8 +300,10 @@ Page({
         Math.abs(Number(v.split(',')[0])) > 90 || Math.abs(Number(v.split(',')[1])) > 180)) return fail('请检查纬度和经度')
     if (op === 'cfg') {
       const parts = v.split(','), w = timeWindowCodec.decodeTimeWindow(parts[1]), rx = timeWindowCodec.decodeTimeWindow(parts[2])
-      if (parts.length !== 3 || !/^\d+$/.test(parts[0]) || +parts[0] < 5 || +parts[0] > 60 ||
-          !w || !rx || rx.start < w.start || rx.end > w.end) return fail('请检查周期和接收时间范围')
+      const pulseOk = parts.length === 3 ||
+        (parts.length === 4 && /^\d+$/.test(parts[3]) && +parts[3] <= 60)
+      if ((parts.length !== 3 && parts.length !== 4) || !/^\d+$/.test(parts[0]) || +parts[0] < 5 || +parts[0] > 60 ||
+          !pulseOk || !w || !rx || rx.start < w.start || rx.end > w.end) return fail('请检查周期和接收时间范围')
     }
     const frame = 'R|' + target + '|' + op + '|' + v
     if (!local && frame.length > 33) return fail('超过 LoRa 单包上限，请缩短参数')
@@ -827,7 +829,7 @@ Page({
 
     let value = period + ',' + workCode + ',' + recvCode
     const pulseMin = this.data.configPulseMinutes[this.data.configPulseIndex] || 0
-    if (!this.data.useBle && pulseMin > 0) {
+    if (pulseMin > 0) {
       value += ',' + pulseMin
     }
 

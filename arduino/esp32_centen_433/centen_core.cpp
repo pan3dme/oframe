@@ -2,7 +2,7 @@
 #include "centen_info.h"
 #include "centen_manage.h"
 #include <esp_timer.h>
-#define RELAY_VERSION "V1.12"
+#define RELAY_VERSION "V1.14"
 
 #include "centen_forward.h"
 #include <stdarg.h>
@@ -60,6 +60,11 @@ static uint32_t gFreqHz = DEFAULT_FREQ_HZ;
 static uint8_t gLoraSw = 1;
 static uint8_t gPrevLoraWin = 1;
 static uint8_t gPrevDtuWin = 1;
+static uint8_t gPulseActive = 0;     /* non-work-time hourly receive pulse window */
+static bool gRadioWindowAsleep = false;
+static bool gTimerWake = false;      /* booted from timer deep sleep */
+static CentenOledSleepFn gOledSleepSink = nullptr;
+void centen_set_oled_sleep_sink(CentenOledSleepFn fn) { gOledSleepSink = fn; }
 static uint32_t gSeq = 0;
 static uint32_t gBootMs = 0;
 
@@ -70,6 +75,7 @@ static uint8_t gWifiState = 0;      /* 0=未连接/idle 1=连接中 2=已连接 
 static uint32_t gWifiConnectStart = 0;
 static uint32_t gWifiRetryTick = 0;
 static bool gWifiBootPending = false;
+static bool gWifiGateOpen = false;
 static char gWifiIp[16] = "";
 static char gWifiFailReason[16] = "";
 /* WiFi NTP is an optional clock source; missing network/NTP is not a fault
@@ -698,12 +704,13 @@ static bool index_window(int idx, uint8_t *start, uint8_t *end) {
 }
 
 static int config_code(const char *cfg, int n) {
-    // Only decode the requested two-character field in period,work,rx.
+    // Only decode the requested two-character field in period,work,rx[,pulse].
     if (!cfg || (n != 1 && n != 2)) return -1;
     const char *field = strchr(cfg, ',');
     if (!field) return -1;
     if (n == 2) field = strchr(field + 1, ',');
-    if (!field || !field[1] || !field[2] || field[3] != (n == 1 ? ',' : 0)) return -1;
+    if (!field || !field[1] || !field[2] ||
+        (n == 1 ? field[3] != ',' : (field[3] != 0 && field[3] != ','))) return -1;
     char code[3] = {field[1],field[2],0};
     return two_char_index(code);
 }
@@ -724,16 +731,40 @@ static int config_period(const char *cfg) {
     return (int)v;
 }
 
+/* Optional 4th cfg segment: non-work-time hourly receive window minutes (0..60). */
+static uint8_t config_pulse_min(const char *cfg) {
+    if (!cfg) return 0;
+    const char *c1 = strchr(cfg, ',');
+    if (!c1) return 0;
+    const char *c2 = strchr(c1 + 1, ',');
+    if (!c2) return 0;
+    const char *c3 = strchr(c2 + 1, ',');
+    if (!c3 || !c3[1]) return 0;
+    uint32_t v = 0;
+    if (!parse_uint(c3 + 1, 0, 60, &v)) return 0;
+    return (uint8_t)v;
+}
+
 static bool config_valid(const char *cfg) {
     if (!cfg || !*cfg) return false;
     const char *p1 = strchr(cfg, ',');
     if (!p1) return false;
     const char *p2 = strchr(p1 + 1, ',');
-    if (!p2 || strchr(p2 + 1, ',')) return false;
+    if (!p2) return false;
+    const char *p3 = strchr(p2 + 1, ',');
+    if (p3 && strchr(p3 + 1, ',')) return false;
     size_t l0 = (size_t)(p1 - cfg);
     size_t l1 = (size_t)(p2 - (p1 + 1));
-    size_t l2 = strlen(p2 + 1);
+    size_t l2 = p3 ? (size_t)(p3 - (p2 + 1)) : strlen(p2 + 1);
     if (!l0 || l0 >= 8 || l1 != 2u || l2 != 2u) return false;
+    if (p3) {
+        size_t l3 = strlen(p3 + 1);
+        if (!l3 || l3 >= 4u) return false;
+        char pulse[4];
+        memcpy(pulse, p3 + 1, l3 + 1);
+        uint32_t pm = 0;
+        if (!parse_uint(pulse, 0, 60, &pm)) return false;
+    }
     char period[8], win1[4], win2[4];
     memcpy(period, cfg, l0); period[l0] = 0;
     memcpy(win1, p1 + 1, 2); win1[2] = 0;
@@ -765,6 +796,25 @@ static bool in_window(int code) {
 
 static bool in_dtu_window(void) { return in_window(config_code(gConfig, 1)); }
 static bool in_lora_window(void) { return in_window(config_code(gConfig, 2)); }
+
+/* Actual window check ignoring boot grace / missing time (requires gTimeValid). */
+static bool actual_in_dtu_window(void) {
+    if (!gTimeValid) return false;
+    uint8_t s = 0, e = 0;
+    if (!index_window(config_code(gConfig, 1), &s, &e)) return true;
+    if (e == 23) e = 24;
+    uint8_t hour = (uint8_t)((centen_now_sec() % 86400UL) / 3600UL);
+    return hour >= s && hour < e;
+}
+
+static bool actual_pulse_window(void) {
+    uint8_t pm = config_pulse_min(gConfig);
+    if (!pm || !gTimeValid || actual_in_dtu_window()) return false;
+    uint32_t secDay = centen_now_sec() % 86400UL;
+    return (secDay % 3600UL) < (uint32_t)pm * 60UL;
+}
+
+bool centen_cloud_window_open(void) { return in_dtu_window() || gPulseActive != 0; }
 
 /* ------------------------------- settings ------------------------------ */
 
@@ -885,14 +935,14 @@ static void wifi_reply(const char *state, const char *detail) {
     wifi_reply_ex(state, detail, false);
 }
 
-static void wifi_start_connect(void) {
+static void wifi_start_connect(bool notify = true) {
     gWifiNtpStarted = 0;
     gWifiNtpConfirmed = 0;
     gWifiNtpPollTick = 0;
     gWifiFailReason[0] = 0;
     if (!gWifiSsid[0]) {
         gWifiState = 0;
-        wifi_reply("idle", "no-ssid");
+        if (notify) wifi_reply("idle", "no-ssid");
         return;
     }
     WiFi.mode(WIFI_STA);
@@ -901,7 +951,8 @@ static void wifi_start_connect(void) {
     WiFi.begin(gWifiSsid, gWifiPass);
     gWifiState = 1;
     gWifiConnectStart = millis();
-    wifi_reply("connecting", "");
+    if (notify) wifi_reply("connecting", "");
+    else centen_debug_printf("[WIFI] connecting|%s|\r\n", gWifiSsid);
 }
 
 static void wifi_load_settings(void) {
@@ -962,7 +1013,15 @@ static bool wifi_handle_command(const char *buf) {
         strncpy(gWifiSsid, ssid, sizeof(gWifiSsid) - 1); gWifiSsid[sizeof(gWifiSsid) - 1] = 0;
         strncpy(gWifiPass, pass, sizeof(gWifiPass) - 1); gWifiPass[sizeof(gWifiPass) - 1] = 0;
         wifi_save_settings();
-        wifi_start_connect();
+        if (centen_cloud_window_open()) {
+            wifi_start_connect();
+        } else {
+            gWifiState = 0;
+            gWifiBootPending = false;
+            gWifiNtpStarted = 0;
+            gWifiNtpConfirmed = 0;
+            wifi_reply_ex("idle", "window-off", true);
+        }
         centen_debug_printf("[CMD] wifi changed ssid=%s\r\n", gWifiSsid);
         return true;
     }
@@ -1208,6 +1267,32 @@ static void wifi_ntp_service(uint32_t now) {
 static void wifi_service(void) {
     uint32_t now = millis();
     if (!gWifiSsid[0]) return;
+    bool allowed = centen_cloud_window_open();
+    if (!allowed) {
+        if (gWifiGateOpen || gWifiState != 0 || gWifiBootPending) {
+            WiFi.disconnect(true);
+            WiFi.mode(WIFI_OFF);
+            gWifiGateOpen = false;
+            gWifiState = 0;
+            gWifiBootPending = false;
+            gWifiIp[0] = 0;
+            gWifiFailReason[0] = 0;
+            gWifiNtpStarted = 0;
+            gWifiNtpConfirmed = 0;
+            gWifiNtpPollTick = 0;
+            gSyncReportPending = 0;
+            centen_debug_printf("[WIFI] window off\r\n");
+        }
+        return;
+    }
+    if (!gWifiGateOpen) {
+        gWifiGateOpen = true;
+        gWifiBootPending = false;
+        if (gWifiState == 0) {
+            wifi_start_connect(false);
+            return;
+        }
+    }
     if (gWifiBootPending) {
         gWifiBootPending = false;
         wifi_start_connect();
@@ -1321,7 +1406,7 @@ void centen_set_ble_alias(const char *alias) {
 }
 uint32_t centen_freq_hz(void) { return gFreqHz; }
 uint8_t centen_tx_power(void) { return gPower; }
-bool centen_lora_enabled(void) { return gLoraSw != 0; }
+bool centen_lora_enabled(void) { return gLoraSw != 0 && in_dtu_window(); }
 uint32_t centen_report_interval_ms(void) {
     int p = config_period(gConfig);
     return p > 0 ? (uint32_t)p * 60000UL : 0UL;
@@ -1634,7 +1719,7 @@ static void send_lora_now(const char *text, int pendingSlot = -1) {
     uint16_t crc = centen_crc16(frame, (uint16_t)(n + 1u));
     frame[n + 1u] = (uint8_t)(crc & 0xFFu);                /* CRC low first */
     frame[n + 2u] = (uint8_t)(crc >> 8);                   /* CRC high */
-    if (!gLoraSw) return;
+    if (!centen_lora_enabled()) return;
     gRadioTxPendingSlot = pendingSlot;
     gRadioTxGeneration = (pendingSlot >= 0) ? gPending[pendingSlot].gen : 0;
     centen_debug_printf("[TX] %s\r\n", text);
@@ -1644,7 +1729,7 @@ static void send_lora_now(const char *text, int pendingSlot = -1) {
 }
 
 static void service_replies(void) {
-    if (gRadioTxActive || !gLoraSw) return;
+    if (gRadioTxActive || !centen_lora_enabled()) return;
     uint32_t now = millis();
     int selected = -1;
     for (int i = 0; i < CENTEN_REPLY_JOBS; ++i) {
@@ -1716,7 +1801,7 @@ static void service_relay_fwd(void) {
         if (b.attempts==2) fwd_error("广播等待超时，未分发");
         b.attempts = 0;
     }
-    if (gRadioTxActive || !gLoraSw || gProtectRx) return;
+    if (gRadioTxActive || !centen_lora_enabled() || gProtectRx) return;
     if (b.attempts && (int32_t)(now-b.due)>=0) {
         // Reserve a whole second. Never round an expiring task into a stop.
         uint32_t left = b.duration ? (b.duration-(now-b.start))/1000u : 0;
@@ -2164,7 +2249,7 @@ static void manage_from_ble(const char *json, const CentenCommand *cmd) {
     if (n <= 0 || n >= (int)sizeof(check) || !valid_management(check, &m)) {
         queue_ble_reply("[RM] invalid"); return;
     }
-    if (!gLoraSw) { queue_ble_reply("[RM] off"); return; }
+    if (!centen_lora_enabled()) { queue_ble_reply("[RM] off"); return; }
     if (manageTx[0] || gOneByOneActive || gCallnameSendPending || gGetAllInfoActive) {
         queue_ble_reply("[RM] busy"); return;
     }
@@ -2184,7 +2269,7 @@ static void service_management(void) {
         return;
     }
     uint32_t now = millis();
-    if (!gLoraSw || now - manageDue >= 30000u) {
+    if (!centen_lora_enabled() || now - manageDue >= 30000u) {
         manageTx[0] = 0;
         queue_ble_reply("[RM] expired");
         return;
@@ -2197,7 +2282,7 @@ static void service_management(void) {
 /* raw: 把小程序写好的明文原样单帧广播到 LoRa，本机不执行、接收端解析以后再定。
  * 复用 dtuCmdTx 的忙互斥与 TXDONE/超时清理。 */
 static void schedule_raw_broadcast(const char *text) {
-    if (!gLoraSw) {
+    if (!centen_lora_enabled()) {
         centen_debug_printf("[RAW] off\r\n");
         queue_ble_reply("[RAW] off");
         return;
@@ -2229,7 +2314,7 @@ static void schedule_raw_broadcast(const char *text) {
 static void service_raw_broadcast(void) {
     if (!dtuCmdTx[0] || dtuCmdSending) return;
     uint32_t now = millis();
-    if (!gLoraSw || now - dtuCmdDue >= 30000u) {
+    if (!centen_lora_enabled() || now - dtuCmdDue >= 30000u) {
         dtuCmdTx[0] = 0;
         centen_debug_printf("[RAW] expired\r\n");
         return;
@@ -2588,12 +2673,15 @@ static void report_boot_reason(void) {
 
 static void service_sync_report(void) {
     if (!gSyncReportPending || !gTimeValid) return;
+    if (!centen_cloud_window_open()) return;
     /* STM32 waits for DTU PING (cloud link proof) or 10s fallback. Here the
      * connected Aliyun MQTT session is the equivalent proof. */
     if (!gPingGot && !gCloudReady && millis() < gSyncReportDue) return;
     gSyncReportPending = 0;
     send_time_sync_to_dtu();
     report_boot_reason();
+    if (gTimerWake && !actual_in_dtu_window() && actual_pulse_window())
+        gConfigBootSent = 0;
     if (gConfigBootSent) {
         gConfigBootSent = 0;
         send_config();
@@ -2605,6 +2693,10 @@ static void service_sync_report(void) {
  * nettime query with SNTP, but keeps the same periodic 2| reporting cadence. */
 static void service_periodic_report(void) {
     if (!gTimeValid) return;
+    if (!in_dtu_window()) {
+        gPeriodicReportArmed = 0;
+        return;
+    }
     uint32_t now = millis();
     if (!gPeriodicReportArmed) {
         gPeriodicReportTick = now;
@@ -2672,7 +2764,8 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble, bool forward
             strncpy(gConfig, v, sizeof(gConfig) - 1); gConfig[sizeof(gConfig) - 1] = 0;
             centen_save_settings();
             send_config();
-            centen_debug_printf("[CMD] cfg %s\r\n", gConfig);
+            centen_debug_printf("[CMD] cfg %s pulse=%umin\r\n", gConfig,
+                                (unsigned)config_pulse_min(gConfig));
         } else {
             centen_debug_printf("[CMD] badwin %s\r\n", v);
         }
@@ -2979,11 +3072,39 @@ static void service_windows(void) {
     gLastSecCheck = now;
     bool lora = in_lora_window();
     bool dtu = in_dtu_window();
+    uint8_t pm = config_pulse_min(gConfig);
+    bool pulseNow = false;
+    if (pm && gTimeValid && !dtu) {
+        uint32_t secDay = centen_now_sec() % 86400UL;
+        pulseNow = (secDay % 3600UL) < (uint32_t)pm * 60UL;
+    }
+    if (gPulseActive && dtu) {
+        gPulseActive = 0;
+        centen_debug_printf("[PULSE] to window\r\n");
+    } else if (pulseNow && !gPulseActive) {
+        gPulseActive = 1;
+        centen_debug_printf("[PULSE] start %umin\r\n", (unsigned)pm);
+    } else if (!pulseNow && gPulseActive) {
+        gPulseActive = 0;
+        centen_debug_printf("[PULSE] end\r\n");
+    }
     if (lora != gPrevLoraWin) {
         gPrevLoraWin = lora;
-        centenRadioWake();
+        if (lora && gLoraSw && !gRadioWindowAsleep) centenRadioWake();
     }
     gPrevDtuWin = dtu;
+    /* WiFi/Aliyun and LoRa are gated by the work window. Outside it the radio
+     * sleeps; an enabled pulse window only brings WiFi/Aliyun back for its
+     * short receive slot (LoRa stays off, matching STM32 DTU pulse). */
+    if (!dtu) {
+        if (!gRadioWindowAsleep && !gRadioTxActive && !gOneByOneActive) {
+            centenRadioSleep();
+            gRadioWindowAsleep = true;
+        }
+    } else if (gRadioWindowAsleep) {
+        gRadioWindowAsleep = false;
+        if (gLoraSw) centenRadioWake();
+    }
     /* LoRa silent watchdog (STM32 parity): radio on but no valid uplink for
      * 10 min -> report 8|dev|DTUSILENT|Ns| and re-arm RX so a wedged
      * receiver recovers without a reboot. */
@@ -3006,13 +3127,22 @@ static void service_windows(void) {
     if (!gRadioTxActive) gLastHealthy = now;
 
 #if CENTEN_ENABLE_DEEP_SLEEP
-    if (now - gBootMs > BOOT_GRACE_MS && gTimeValid && !lora && !dtu &&
-        gDtuQueueHead == gDtuQueueTail && !gRadioTxActive && !gQueryStage) {
+    if (now - gBootMs > BOOT_GRACE_MS && gTimeValid && !lora && !dtu && !gPulseActive &&
+        !gSyncReportPending && gDtuQueueHead == gDtuQueueTail && !gRadioTxActive && !gQueryStage) {
+        if (gOledSleepSink) gOledSleepSink();
         centenRadioSleep();
+        gRadioWindowAsleep = true;
+        uint32_t nowSec = centen_now_sec();
         uint32_t start = next_dtu_window_start();
-        uint32_t wake = (start > 60UL) ? (start - 60UL) : centen_now_sec() + 5UL;
-        uint64_t us = wake > centen_now_sec() ?
-                      (uint64_t)(wake - centen_now_sec()) * 1000000ULL : 5000000ULL;
+        bool pulseEvent = false;
+        if (pm) {
+            uint32_t nextPulse = nowSec + (3600UL - (nowSec % 3600UL));
+            if (nextPulse < start) { start = nextPulse; pulseEvent = true; }
+        }
+        uint32_t margin = pulseEvent ? 5UL : 60UL;
+        uint32_t wake = (start > margin) ? (start - margin) : nowSec + 5UL;
+        if (wake <= nowSec) wake = nowSec + 5UL;
+        uint64_t us = (uint64_t)(wake - nowSec) * 1000000ULL;
         esp_sleep_enable_timer_wakeup(us);
         esp_deep_sleep_start();
     }
@@ -3022,6 +3152,7 @@ static void service_windows(void) {
 void centen_init(HardwareSerial *dtu) {
     gDtu = dtu;
     gBootMs = millis();
+    gTimerWake = (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER);
     load_settings();
     wifi_load_settings();
     aliyun_load_settings();
@@ -3059,7 +3190,7 @@ void centen_loop(void) {
     if (gPowerDirty && !gRadioTxActive) {
         centenRadioSetPower(gPower);
         gPowerDirty = 0;
-        if (gLoraSw && !gOneByOneActive) centenRadioWake();
+        if (centen_lora_enabled() && !gOneByOneActive) centenRadioWake();
     }
     service_replies();
     service_management();
