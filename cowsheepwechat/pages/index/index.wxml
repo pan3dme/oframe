@@ -39,7 +39,10 @@
               <text class="hi-label">上报周期</text>
               <text class="hi-value">
                 <text class="{{deviceInfo.inPowerOn ? 'hi-val-main' : 'hi-val-dim'}}">{{deviceInfo.reportInterval || '-'}}分钟</text>
-                <block wx:if="{{deviceInfo.mainPeriod}}">
+                <block wx:if="{{deviceInfo.ProductKey && deviceInfo.pulseMin}}">
+                  <text class="{{deviceInfo.inPowerOn ? 'hi-val-dim' : 'hi-val-main'}}">（{{deviceInfo.pulseMin}}分钟窗口）</text>
+                </block>
+                <block wx:if="{{!deviceInfo.ProductKey && deviceInfo.mainPeriod}}">
                   <text class="{{deviceInfo.inPowerOn ? 'hi-val-dim' : 'hi-val-main'}}">（{{deviceInfo.mainPeriod * 10}}分钟）</text>
                 </block>
               </text>

@@ -64,6 +64,10 @@ Page({
     configWorkEnd: 24,           // 开机时间结束（24=23:59）
     configRecvStart: 0,          // 接收时间开始（小时索引）
     configRecvEnd: 24,           // 接收时间结束（24=23:59）
+    // 非工作时段每小时接收窗口（分钟）：0=关闭，3/5=STM32 中继脉冲窗口
+    configPulseRange: ['0 分钟（关闭）', '3 分钟', '5 分钟'],
+    configPulseMinutes: [0, 3, 5],
+    configPulseIndex: 0,
 
     // 发送日志
     sendLog: [],
@@ -726,7 +730,9 @@ Page({
       configWorkStart: d.configWorkStart !== undefined ? d.configWorkStart : 0,
       configWorkEnd: d.configWorkEnd !== undefined ? d.configWorkEnd : 24,
       configRecvStart: d.configRecvStart !== undefined ? d.configRecvStart : 0,
-      configRecvEnd: d.configRecvEnd !== undefined ? d.configRecvEnd : 24
+      configRecvEnd: d.configRecvEnd !== undefined ? d.configRecvEnd : 24,
+      configPulseIndex: Math.max(0, this.data.configPulseMinutes.indexOf(
+        d.configPulseMin !== undefined ? d.configPulseMin : 0))
     })
   },
 
@@ -749,13 +755,21 @@ Page({
       if (w) recvWin = w
     }
 
+    // 第4段可选：非工作时段每小时接收窗口分钟数（0/3/5）
+    let pulseMin = 0
+    if (segs.length >= 4) {
+      const pm = parseInt(segs[3], 10)
+      if (pm === 3 || pm === 5) pulseMin = pm
+    }
+
     // end=23 代表 23:59，弹框结束时间回填为 24（对应"当天最后一刻"）
     return {
       configPeriod: String(isNaN(period) || period < 5 ? 10 : (period > 60 ? 60 : period)),
       configWorkStart: workWin.start,
       configWorkEnd: workWin.end === 23 ? 24 : workWin.end,
       configRecvStart: recvWin.start,
-      configRecvEnd: recvWin.end === 23 ? 24 : recvWin.end
+      configRecvEnd: recvWin.end === 23 ? 24 : recvWin.end,
+      configPulseMin: pulseMin
     }
   },
 
@@ -779,6 +793,10 @@ Page({
 
   onConfigRecvEndChange(e) {
     this.setData({ configRecvEnd: parseInt(e.detail.value, 10) })
+  },
+
+  onConfigPulseChange(e) {
+    this.setData({ configPulseIndex: parseInt(e.detail.value, 10) || 0 })
   },
 
   onConfigModalCancel() {
@@ -807,7 +825,11 @@ Page({
       return
     }
 
-    const value = period + ',' + workCode + ',' + recvCode
+    let value = period + ',' + workCode + ',' + recvCode
+    const pulseMin = this.data.configPulseMinutes[this.data.configPulseIndex] || 0
+    if (!this.data.useBle && pulseMin > 0) {
+      value += ',' + pulseMin
+    }
 
     this.setData({
       cmdText: JSON.stringify({ cmd: 'cfg', value, time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 }),

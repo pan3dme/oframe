@@ -296,6 +296,7 @@ Page({
       // 解析显示字段默认值（等待配置接口刷新）
       enriched.reportInterval = '-'
       enriched.mainPeriod = 0
+      enriched.pulseMin = 0
       enriched.powerOnTime = '-'
       enriched.gpsReportTime = '-'
       enriched.inPowerOn = true
@@ -396,7 +397,7 @@ Page({
         that._configLorastr = ''
         if (that.data.deviceInfo) {
           const updated = Object.assign({}, that.data.deviceInfo, {
-            reportInterval: '-', mainPeriod: 0, powerOnTime: '-', gpsReportTime: '-', recvTime: '-', inPowerOn: true
+            reportInterval: '-', mainPeriod: 0, pulseMin: 0, powerOnTime: '-', gpsReportTime: '-', recvTime: '-', inPowerOn: true
           })
           that.setData({ deviceInfo: updated })
         }
@@ -411,6 +412,7 @@ Page({
 
     let reportInterval = '-'
     let mainPeriod = 0
+    let pulseMin = 0
     let powerOnTime = '-'
     let gpsReportTime = '-'
     let recvTime = '-'
@@ -426,13 +428,17 @@ Page({
           recvTime = gpsReportTime
         }
         if (configParts.length >= 4) {
-          const mp = parseInt(configParts[3].trim(), 10)
-          if (!isNaN(mp) && mp >= 1 && mp <= 10) mainPeriod = mp
+          const v = parseInt(configParts[3].trim(), 10)
+          if (!isNaN(v)) {
+            // 普通设备第4段=主周期参数(1-10→10-100分钟)；中继第4段=非工作时段每小时接收窗口分钟数(0/3/5)
+            if (v >= 1 && v <= 10) mainPeriod = v
+            if (v >= 0 && v <= 60) pulseMin = v
+          }
         }
       }
     }
     const parsed = {
-      reportInterval, mainPeriod, powerOnTime, gpsReportTime, recvTime,
+      reportInterval, mainPeriod, pulseMin, powerOnTime, gpsReportTime, recvTime,
       inPowerOn: this._isInPowerOnNow(configLorastr)
     }
     // 缓存解析结果：deviceInfo 尚未就绪时先记录，就绪后再由 loadDeviceInfo 应用

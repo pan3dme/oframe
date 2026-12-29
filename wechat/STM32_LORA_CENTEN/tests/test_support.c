@@ -109,6 +109,9 @@ int test_entry(void)
     CHECK(!centen_parse_uint("30junk", 0, 120, &v));
     /* 三段格式（固定）：间隔 + 两个时段编码 */
     CHECK(centen_config_valid("30,0M,0M") && centen_config_valid("5,00,38") && centen_config_valid("60,38,00"));
+    /* Optional 4th segment: hourly receive pulse window minutes 0..60 */
+    CHECK(centen_config_valid("30,0M,0M,0") && centen_config_valid("30,0M,0M,3") && centen_config_valid("30,0M,0M,5"));
+    CHECK(!centen_config_valid("30,0M,0M,61") && !centen_config_valid("30,0M,0M,") && !centen_config_valid("30,0M,0M,3,5"));
     /* 两段为非法旧格式 */
     CHECK(!centen_config_valid("30,0M") && !centen_config_valid("5,00") && !centen_config_valid("60,38"));
     /* 三段非法变体：间隔越界 / 段编码非法 / 空段 / 段数不是三 */

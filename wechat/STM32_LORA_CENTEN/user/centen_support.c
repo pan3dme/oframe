@@ -418,7 +418,7 @@ int centen_config_valid(const char *config)
     const char *p = config;
     int seg;
     if (!config || !*config) return 0;
-    for (seg = 0; seg < 3; seg++) {
+    for (seg = 0; seg < 4; seg++) {
         const char *comma = strchr(p, ',');
         size_t len = comma ? (size_t)(comma - p) : strlen(p);
         if (!len) return 0; /* 空段拒绝 */
@@ -428,17 +428,25 @@ int centen_config_valid(const char *config)
             if (len >= sizeof(interval)) return 0;
             memcpy(interval, p, len); interval[len] = 0;
             if (!centen_parse_uint(interval, 5, 60, &minutes)) return 0;
-        } else {
+        } else if (seg <= 2) {
             const char *hi = strchr(dict, p[0]);
             const char *lo = strchr(dict, p[1]);
             if (len != 2u || !hi || !lo ||
                 (hi - dict) * 62 + (lo - dict) >= 276) return 0;
+        } else {
+            /* Optional 4th segment: hourly receive pulse window minutes (0..60). */
+            char pulse[4];
+            uint32_t minutes;
+            if (len >= sizeof(pulse)) return 0;
+            memcpy(pulse, p, len); pulse[len] = 0;
+            if (!centen_parse_uint(pulse, 0, 60, &minutes)) return 0;
         }
-        if (!comma) break;
+        if (!comma) return seg >= 2;
+        if (seg == 3) return 0;
         p = comma + 1;
     }
     /* seg==2: 恰好三段；seg==1: 只有两段（非法旧格式）；seg==3: 循环耗尽=还有第 4 段 */
-    return seg == 2;
+    return 0;
 }
 
 static int parse_coordinate(const char **cursor, double *value)

@@ -175,9 +175,18 @@
             </view>
           </view>
         </view>
+
+        <!-- ④ 非工作时段每小时接收窗口（0/3/5 分钟，仅 STM32 中继支持） -->
+        <view class="config-group" wx:if="{{!useBle}}">
+          <view class="config-group-title">④ 非工作时段接收窗口（每小时）<text class="config-group-range">0 / 3 / 5 分钟</text></view>
+          <picker mode="selector" range="{{configPulseRange}}" value="{{configPulseIndex}}" bindchange="onConfigPulseChange">
+            <view class="time-picker-value">{{configPulseRange[configPulseIndex]}}</view>
+          </picker>
+          <view class="config-pulse-hint">开机时间外每小时短时开机接收DTU指令并校准时间；0 分钟为关闭（仅 STM32 中继支持）</view>
+        </view>
       </view>
 
-      <view class="config-hint">仅支持当天时间窗口（持续≥1小时），确定后将编码为两位代号填入指令内容</view>
+      <view class="config-hint">仅支持当天时间窗口（持续≥1小时），确定后将编码为两位代号填入指令内容；接收窗口选 3/5 分钟时追加第 4 段</view>
 
       <view class="modal-footer">
         <button class="modal-btn modal-btn-cancel" bindtap="onConfigModalCancel">取消</button>

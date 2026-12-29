@@ -388,6 +388,13 @@ page {
   border-top: 1rpx solid #f0f0f0;
 }
 
+.config-pulse-hint {
+  margin-top: 12rpx;
+  font-size: 22rpx;
+  color: #999;
+  line-height: 1.5;
+}
+
 /* 开始/结束时间放一行两列 */
 .time-picker-dual {
   display: flex;

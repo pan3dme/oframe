@@ -373,6 +373,7 @@ Page({
     // 第4段可选: 主周期（参数 1-10 = 10-100分钟，每1个单位=10分钟）
     let reportInterval = '-'
     let mainPeriod = 0
+    let pulseMin = 0
     let powerOnTime = '-'
     let gpsReportTime = '-'
     let recvTime = '-'
@@ -387,10 +388,13 @@ Page({
           gpsReportTime = timeWindowCodec.formatTimeRange(configParts[2].trim())
           recvTime = gpsReportTime
         }
-        // 主周期（参数 1-10 = 10-100分钟），仅当存在且有效时记录，用于上报周期后显示（n×10分钟）
+        // 第4段：普通设备=主周期参数(1-10→10-100分钟)；中继=非工作时段每小时接收窗口分钟数(0/3/5)
         if (configParts.length >= 4) {
-          const mp = parseInt(configParts[3].trim(), 10)
-          if (!isNaN(mp) && mp >= 1 && mp <= 10) mainPeriod = mp
+          const v = parseInt(configParts[3].trim(), 10)
+          if (!isNaN(v)) {
+            if (v >= 1 && v <= 10) mainPeriod = v
+            if (v >= 0 && v <= 60) pulseMin = v
+          }
         }
       }
     }
@@ -401,7 +405,7 @@ Page({
       const isDormant = this._isDormantNow(configLorastr, rawTime)
       // 当前是否在开机时间窗口内（仅按窗口判断），用于"上报周期 X分钟（Y分钟）"高亮当前生效周期
       const inPowerOn = this._isInPowerOnNow(configLorastr)
-      const updated = Object.assign({}, this.data.deviceInfo, { configLorastr, reportInterval, mainPeriod, powerOnTime, gpsReportTime, recvTime, isDormant, inPowerOn })
+      const updated = Object.assign({}, this.data.deviceInfo, { configLorastr, reportInterval, mainPeriod, pulseMin, powerOnTime, gpsReportTime, recvTime, isDormant, inPowerOn })
       this.setData({ deviceInfo: updated, deviceConfig: Object.assign({}, this.data.deviceConfig, { lorastr: configLorastr }) })
     } else {
       this.setData({ deviceConfig: Object.assign({}, this.data.deviceConfig, { lorastr: configLorastr }) })
@@ -477,7 +481,7 @@ Page({
           if (bleCfg && bleCfg._fromBle && bleCfg.lorastr) {
             that._applyConfigFromLorastr(bleCfg.lorastr)
           } else if (that.data.deviceInfo) {
-            const updated = Object.assign({}, that.data.deviceInfo, { reportInterval: '-', mainPeriod: 0, powerOnTime: '-', gpsReportTime: '-', inPowerOn: true })
+            const updated = Object.assign({}, that.data.deviceInfo, { reportInterval: '-', mainPeriod: 0, pulseMin: 0, powerOnTime: '-', gpsReportTime: '-', inPowerOn: true })
             that.setData({ deviceInfo: updated, deviceConfig: Object.assign({}, that.data.deviceConfig, { lorastr: '' }) })
           }
         }

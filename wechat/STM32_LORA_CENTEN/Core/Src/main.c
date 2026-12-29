@@ -81,7 +81,7 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER "V1.14"                // 演示版本??
+#define DEMO_VER "V1.15"                // 演示版本??
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节??
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
@@ -141,6 +141,12 @@ static uint32_t dtuParseRejected;
 static uint32_t dtuTxFailures;
 static uint32_t dtuQueueDropped;
 static uint8_t syncReportPending;
+/* Non-work-time hourly receive pulse window state */
+static uint8_t dtuLinkOn = 1;
+static uint8_t pulseActive = 0;
+static uint32_t pulseEndTick = 0;
+static uint8_t pulseNeedTimeSync = 0;
+static uint8_t pulseTimeSyncDone = 0;
 static uint32_t configActiveAddr;
 static uint32_t configSequence;
 
@@ -167,7 +173,7 @@ static uint32_t radioRxRejected;
 static uint32_t radioJobsDropped;
 #define DTU_RECOVERY_GRACE_MS 180000u
 #if DTU_WIN_GATE
-#define DTU_LINK_ON() (prevInWorkWindow) /* 工作区间内才视为 DTU 链路活跃 */
+#define DTU_LINK_ON() (dtuLinkOn) /* 工作区间内才视为 DTU 链路活跃 */
 #else
 #define DTU_LINK_ON() (1u)
 #endif
@@ -397,7 +403,7 @@ static uint32_t rtc_read_counter(void);      /* 读 RTC 秒计数（unix 秒） */
 static void rtc_sync_from_unix(uint32_t ts); /* nettime 同步 → 写 RTC + 置有效标志 */
 static uint8_t rtc_alarm_set(uint32_t ts);   /* 设 RTC 报警时刻（并清挂起），0=写失败 */
 static void enter_stop_wfi(void);            /* 进 STOP 深度休眠（RTC/EXTI 唤醒） */
-static void deepSleepUntilWorkWindow(void);  /* 窗外 STOP 休眠：周期喂狗，下窗唤醒 */
+static uint8_t deepSleepUntilWorkWindow(void);  /* 窗外 STOP 休眠：周期喂狗，下窗唤醒 */
 static void parkUnusedPins(void);            /* 未用引脚全部置模拟输入（最低漏电） */
 static void dtuUartPinsOff(void);            /* DTU 断电时 PB10 TX 置模拟（防倒灌） */
 static void dtuUartPinsOn(void);             /* DTU 上电时恢复 PB10 TX 复用推挽 */
@@ -1082,6 +1088,20 @@ static int getLoraTimeFromConfig(void) {
  *         编码窗无跨天（end<=24，workWindowEndAdj 特例 23→24），直接比大小
  * @retval 1=合法, 0=违反窗口关系（拒收：不写内存/Flash、不转发）
  * ===================================================================== */
+static uint8_t getPulseWindowMin(void) {
+  const char *c1 = strchr(configStr, ',');
+  const char *c2;
+  const char *c3;
+  uint32_t minutes;
+  if (c1 == NULL) return 0;
+  c2 = strchr(c1 + 1, ',');
+  if (c2 == NULL) return 0;
+  c3 = strchr(c2 + 1, ',');
+  if (c3 == NULL || c3[1] == '\0') return 0;
+  if (!centen_parse_uint(c3 + 1, 0, 60, &minutes)) return 0;
+  return (uint8_t)minutes;
+}
+
 static uint8_t configWindowsValid(const char *val) {
   const char *c1;
   const char *c2;
@@ -1141,6 +1161,7 @@ static void printConfigWindows(void) {
   } else {
     printf("[CFG] win decode fail\r\n");
   }
+  printf("[CFG] PULSE=%umin\r\n", (unsigned)getPulseWindowMin());
 }
 
 /* =====================================================================
@@ -1365,7 +1386,7 @@ static uint32_t next_window_start_ts(uint32_t now, uint8_t ws) {
  * @note   前置条件（主循环判定）：DTU/LoRa 均在窗外、时间可信、无待发无恢复
  * @warning IWDG 在 STOP 下持续计数，休眠循环必须 ≤10 RTC 秒喂一次狗
  */
-static void deepSleepUntilWorkWindow(void) {
+static uint8_t deepSleepUntilWorkWindow(void) {
   int wt;
   uint8_t ws = 0;
   uint8_t we = 0;
@@ -1373,16 +1394,26 @@ static void deepSleepUntilWorkWindow(void) {
   uint32_t now;
   uint32_t wakeTs;
   uint32_t feedTs;
+  uint32_t nextHour;
+  uint8_t pulseMin;
+  uint8_t wakeReason;
 
   wt = getWorkTimeFromConfig();
   if (wt < 0 || !indexToTimeWindow(wt, &ws, &we))
-    return;                                    /* 无窗配置：保持常开不休眠 */
+    return 0;                                    /* 无窗配置：保持常开不休眠 */
   endAdj = workWindowEndAdj(we);
 
   now = rtc_read_counter();
   wakeTs = next_window_start_ts(now, ws);
-  if (wakeTs > (uint32_t)RTC_WAKE_MARGIN_SEC)
-    wakeTs -= RTC_WAKE_MARGIN_SEC;
+  wakeReason = 1u;
+  pulseMin = getPulseWindowMin();
+  if (pulseMin) {
+    nextHour = (now / 3600u + 1u) * 3600u;
+    if (nextHour < wakeTs) {
+      wakeTs = nextHour;
+      wakeReason = 2u;
+    }
+  }
 
   /* 防御性收口：正常时序下边沿块已在本秒内关过 DTU/LoRa，但这里不依赖
    * 边沿是否触发，进 STOP 前强制收口，任何中间态都不带电入睡：
@@ -1401,7 +1432,7 @@ static void deepSleepUntilWorkWindow(void) {
   rtcAlarmFired = 0;
   if (!rtc_alarm_set(now + 2u)) {
     printf("[SLEEP] rtc write fail, stay awake\r\n");
-    return;
+    return 0;
   }
   {
     uint32_t t0 = HAL_GetTick();
@@ -1410,7 +1441,7 @@ static void deepSleepUntilWorkWindow(void) {
       wdg_feed();
       if (HAL_GetTick() - t0 > 9000u) {
         printf("[SLEEP] alarm selftest fail, stay awake\r\n");
-        return;
+        return 0;
       }
     }
   }
@@ -1418,18 +1449,34 @@ static void deepSleepUntilWorkWindow(void) {
          ws, (unsigned long)(wakeTs - now));
   wdg_feed();
 
-  do {
+  for (;;) {
+    if (now >= wakeTs) {
+      if (wakeReason == 2u)
+        break;
+      if (rtc_now_in_window(now, ws, endAdj))
+        break;
+      wakeTs = next_window_start_ts(now, ws);
+      wakeReason = 1u;
+      if (pulseMin) {
+        nextHour = (now / 3600u + 1u) * 3600u;
+        if (nextHour < wakeTs) {
+          wakeTs = nextHour;
+          wakeReason = 2u;
+        }
+      }
+    }
     feedTs = now + (uint32_t)RTC_SLEEP_FEED_SEC;
+    rtcAlarmFired = 0;
     if (!rtc_alarm_set(feedTs < wakeTs ? feedTs : wakeTs)) {
       /* RTC 中途异常：不能带狗入睡，恢复时钟后回主循环保持常开 */
       SystemClock_Config();
       printf("[SLEEP] rtc err mid-sleep, stay awake\r\n");
-      return;
+      return 0;
     }
     enter_stop_wfi();                          /* ← 主睡眠：仅 RTC 报警等唤醒 */
     wdg_feed();                                /* HSI 8MHz 直接喂狗再睡，不跑 HAL */
     now = rtc_read_counter();
-  } while (!rtc_now_in_window(now, ws, endAdj));
+  }
 
   SystemClock_Config();                        /* 整体唤醒：恢复 72MHz PLL */
   wdg_feed();
@@ -1438,8 +1485,12 @@ static void deepSleepUntilWorkWindow(void) {
    * 重新锚定后，窗口门控才恢复生效（RTC 漂移不参与窗口判断） */
   dtuTimestamp = now;
   dtuSyncTick = HAL_GetTick();
-  configBootSent = 1;        /* 唤醒后首次对时也上报一次配置信息 */
-  printf("[SLEEP] wake in work window, resume\r\n");
+  configBootSent = (wakeReason == 1u) ? 1u : 0u;        /* 唤醒后首次对时也上报一次配置信息 */
+  if (wakeReason == 2u)
+    printf("[SLEEP] wake for pulse window\r\n");
+  else
+    printf("[SLEEP] wake in work window, resume\r\n");
+  return wakeReason;
 }
 
 /* RTC 报警唤醒中断（EXTI17）：清标志，由休眠循环继续 */
@@ -2546,7 +2597,11 @@ static void processDtuFrame(char *pBuf) {
           centen_relay_time_sync(dtuTimestamp, dtuSyncTick / 1000u); /* 回填缓存接收时间 */
           rtc_sync_from_unix(dtuTimestamp); /* RTC 校准（备份域走时，休眠调度用） */
           dtuQueryAnswered = 1;
-          dtuQueryPending = 0; // 标记网络时间已获??
+          dtuQueryPending = 0;
+          if (pulseActive) {
+            pulseTimeSyncDone = 1u;
+            pulseNeedTimeSync = 0u;
+          } // 标记网络时间已获??
           dtuNetTimeFailCount = 0;
           printf("[DTU TIME] ts=%lu\r\n", (unsigned long)dtuTimestamp);  /* 重置连续失败计数??*/
 
@@ -2652,7 +2707,15 @@ static void processDtuQueries(void) {
     return;
   }
 #endif
-  if (dtuQueryStage && now - dtuQueryTick >= 300u) {
+  if (pulseActive && pulseNeedTimeSync && !dtuQueryStage && !dtuQueryPending &&
+      now - dtuQueryTick >= 1000u) {
+    dtuQueryTick = now;
+    dtuTimeQueryTick = now;
+    dtuQueryPending = 1;
+    dtuQueryAnswered = 0;
+    pulseNeedTimeSync = 0;
+    cmd = "config,get,nettime\r\n";
+  } else if (dtuQueryStage && now - dtuQueryTick >= 300u) {
     if (dtuQueryStage == 1) {
       if (dtuTimeValid) {
         cmd = "config,get,nettime\r\n";
@@ -2664,6 +2727,8 @@ static void processDtuQueries(void) {
     dtuQueryTick = now;
   } else if (dtuQueryPending && now - dtuQueryTick >= DTU_QUERY_WAIT_MS) {
     dtuQueryPending = 0;
+    if (!dtuQueryAnswered && pulseActive && !pulseTimeSyncDone)
+      pulseNeedTimeSync = 1u;
     if (!dtuQueryAnswered && !dtuTimeValid) {
       if (dtuNetTimeFailCount < 7u) ++dtuNetTimeFailCount;
       printf("[DTU TIME] fail=%u retry=%lus (no reset)\r\n",
@@ -2728,7 +2793,7 @@ static uint8_t dtuAutomaticReset(void) {
 static void noteUartFailure(void) {
   centen_recovery_failed(&uartRecovery, HAL_GetTick());
   bootHealth.stable = 0;
-  if (uartRecovery.failures >= 3u) uartRecoveryPending = 1;
+  if (!pulseActive && uartRecovery.failures >= 3u) uartRecoveryPending = 1;
 }
 
 static void serviceUartRecovery(void) {
@@ -2737,7 +2802,7 @@ static void serviceUartRecovery(void) {
 #if DTU_WIN_GATE
   if (!DTU_LINK_ON()) return;                 /* 区间外暂停重建与升级软复位 */
 #endif
-  if (!uartRecoveryPending || now - uartRebuildTick < 1000u) return;
+  if (pulseActive || !uartRecoveryPending || now - uartRebuildTick < 1000u) return;
   uartRebuildTick = now;
   if (uartRebuildCount >= 3u) recoveryReboot(CENTEN_FAULT_UART);
   ++uartRebuildCount;
@@ -2780,7 +2845,7 @@ static void serviceRecovery(void) {
     BKP->DR3 = 0xffffu;
     printf("[WDG] local services stable; streak cleared\r\n");
   }
-  if (DTU_LINK_ON() && !uartRecoveryPending && now - dtuRecoveryStart >= DTU_RECOVERY_GRACE_MS &&
+  if (DTU_LINK_ON() && !pulseActive && !uartRecoveryPending && now - dtuRecoveryStart >= DTU_RECOVERY_GRACE_MS &&
       (!dtuLocalReplySeen || now - dtuLastLocalReplyTick >= replyWindow)) {
     if (dtuAutomaticReset()) dtuRstByCsq = 1;
   }
@@ -3107,14 +3172,31 @@ int main(void) {
       }
 
 #if DTU_WIN_GATE
+      uint8_t dtuOn;
+      uint8_t pulseEnded = 0u;
+      if (pulseActive) {
+        if (inDtuWin) {
+          pulseActive = 0u;
+          printf("[PULSE] to window\r\n");
+        } else if ((int32_t)(HAL_GetTick() - pulseEndTick) >= 0) {
+          pulseActive = 0u;
+          pulseEnded = 1u;
+          printf("[PULSE] end\r\n");
+        }
+      }
+      dtuOn = (inDtuWin || pulseActive) ? 1u : 0u;
       /* DTU 开关窗（第 2 段开机时间）：进窗上电并重置链路状态重新握手/对时；
        * 出窗清队列后断电（RTC 时间保持；不上报、不跑 DTU 看门狗/复位链，
        * 下次进窗重新握手对时） */
-      if (inDtuWin != prevInWorkWindow) {
-        if (inDtuWin) {
+      if (dtuOn != prevInWorkWindow) {
+        if (dtuOn) {
           printf("[DTU窗] on\r\n");
           dtuUartPinsOn(); /* 先恢复 PB10 复用推挽，再给 DTU 上电 */
           HAL_GPIO_WritePin(DTU_PWR_GPIO_Port, DTU_PWR_Pin, DTU_PWR_ON_LEVEL);
+          if (pulseActive) {
+            pulseNeedTimeSync = 1u;
+            pulseTimeSyncDone = 0u;
+          }
           dtuCsqTick = dtuQueryTick = dtuTimeQueryTick = dtuRecoveryStart = dtuPingGraceStart =
             dtuLastPingTick = dtuCsqAnswerTick = HAL_GetTick();
           dtuQueryStage = dtuQueryPending = 0;
@@ -3124,10 +3206,18 @@ int main(void) {
           printf("[DTU窗] off：清队列 %u 条，DTU 断电\r\n",
                  (unsigned)dtuQueueCount);
           dtuQueueCount = 0; dtuQueueHead = dtuQueueTail = 0;
+          dtuQueryStage = dtuQueryPending = 0;
+          dtuNetTimeFailCount = 0;
+          if (pulseEnded) {
+            uartRecoveryPending = 0;
+            pulseNeedTimeSync = 0u;
+            pulseTimeSyncDone = 0u;
+          }
           HAL_GPIO_WritePin(DTU_PWR_GPIO_Port, DTU_PWR_Pin, DTU_PWR_OFF_LEVEL);
           dtuUartPinsOff(); /* 断电后 PB10 置模拟，UART 空闲高电平不再倒灌 DTU */
         }
-        prevInWorkWindow = inDtuWin;
+        prevInWorkWindow = dtuOn;
+        dtuLinkOn = dtuOn;
       }
 #endif
 
@@ -3135,10 +3225,20 @@ int main(void) {
        * 也已关）且时间可信、无待发/无恢复任务 → STOP 休眠，RTC 每 5s 喂
        * IWDG（STOP 下 IWDG 持续计数，预算 ~10 个 RTC 秒），下个 DTU 窗
        * 开始前 1 分钟整体唤醒，回主循环由边沿逻辑自动 DTU 上电 */
-      if (!inDtuWin && !inLoraWin && rtcTimeValid && dtuTimeValid &&
+      if (!pulseActive && !inDtuWin && !inLoraWin && rtcTimeValid && dtuTimeValid &&
           dtuQueueCount == 0 && syncReportPending == 0 &&
           !radioTxActive && !radioRecoverPending && !uartRecoveryPending) {
-        deepSleepUntilWorkWindow();
+        uint8_t wake = deepSleepUntilWorkWindow();
+        if (wake != 0u) {
+          if (wake == 2u && getPulseWindowMin() > 0u) {
+            pulseActive = 1u;
+            pulseEndTick = HAL_GetTick() + (uint32_t)getPulseWindowMin() * 60000u;
+            pulseNeedTimeSync = 1u;
+            pulseTimeSyncDone = 0u;
+            printf("[PULSE] start %umin\r\n", (unsigned)getPulseWindowMin());
+          }
+          workWinCheckTick = HAL_GetTick() - 1000u;
+        }
       }
     }
 
