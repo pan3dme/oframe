@@ -77,6 +77,7 @@ void centenRadioSend(const uint8_t *data, uint16_t len) {
 
 void centenRadioWake(void) {
     if (!gRadioReady) { centen_radio_init(); return; }
+    if (!centen_lora_enabled()) return;
     uint8_t p = centen_tx_power();
     if (p != gLastPower) { gLastPower = p; apply_config(p); }
     Radio.Rx(0);
