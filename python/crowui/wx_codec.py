@@ -3,7 +3,7 @@
 DTU 协议编解码模块（移植自小程序 utils/time-window-codec.js + data-cache.js）
 - 时间窗两位 base62 代号编解码（与服务器一致）
 - 设备配置 lorastr 解析
-- upgps 上报间隔计算（工作周期/大周期）
+- gps 上报间隔计算（工作周期/大周期）
 - 道路点差分编码/解码（与小程序 coord-transform.js encodeRoadPoints/parseRoadPoints 一致）
 """
 
@@ -145,9 +145,9 @@ def parse_device_config_lorastr(config_lorastr):
     return res
 
 
-def calc_upgps_value(config_lorastr, now=None):
+def calc_gps_value(config_lorastr, now=None):
     """
-    当前应生效的 GPS 上报间隔（分钟），供 {"cmd":"upgps","value":X} 使用
+    当前应生效的 GPS 上报间隔（分钟），供 {"cmd":"gps","value":X} 使用
     工作周期（开机时间窗内）→ 上报周期；大周期（窗外来）→ 主周期；无配置 → 0
     """
     cfg = parse_device_config_lorastr(config_lorastr)

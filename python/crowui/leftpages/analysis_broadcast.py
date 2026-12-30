@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
 
 from crowui import theme
 
-_UPGPS_CYCLE = [0, 1, 10, 59]          # 上报GPS循环取值（对标 cmd_page）
+_GPS_CYCLE = [0, 1, 10, 59]          # 上报GPS循环取值（对标 cmd_page）
 _READINFO_CYCLE = ['0', '1', '2']      # 获取信息循环取值
 
 _SCOPE_ALL, _SCOPE_LOC, _SCOPE_REL = 'all', 'locator', 'relay'
@@ -54,7 +54,7 @@ class BroadcastDialog(QDialog):
         self._running = False
         self._last_send_ts = 0.0    # 上一条任务发起时刻（条间最小间隔）
         # 快捷指令状态机（对标 cmd_page）
-        self._upgps_idx = 0
+        self._gps_idx = 0
         self._readinfo_idx = -1
         self._sendmode_val = 0
         self._searchtime_val = 1
@@ -165,7 +165,7 @@ class BroadcastDialog(QDialog):
         grid.setSpacing(6)
         self.quick_btns = {}
         defs = [
-            ('📍 上报GPS', 'upgps', self._quick_upgps),
+            ('📍 上报GPS', 'gps', self._quick_gps),
             (f'📶 上报模式({self._sendmode_val})', 'sendmode',
              self._quick_sendmode),
             ('📍 位置跟踪', 'b', self._quick_b),
@@ -336,10 +336,10 @@ class BroadcastDialog(QDialog):
         except ValueError:
             return 0
 
-    def _quick_upgps(self):
-        val = _UPGPS_CYCLE[self._upgps_idx % len(_UPGPS_CYCLE)]
-        self._upgps_idx += 1
-        self._fill_cmd({'cmd': 'upgps', 'value': val}, 'upgps')
+    def _quick_gps(self):
+        val = _GPS_CYCLE[self._gps_idx % len(_GPS_CYCLE)]
+        self._gps_idx += 1
+        self._fill_cmd({'cmd': 'gps', 'value': val}, 'gps')
 
     def _quick_sendmode(self):
         self._sendmode_val = 1 if self._sendmode_val == 0 else 0

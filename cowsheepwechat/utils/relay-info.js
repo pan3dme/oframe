@@ -1,7 +1,7 @@
 // Shared by relay DTU, Bluetooth and the device information card.
 const timeWindow = require('./time-window-codec.js')
 const items = [
-  ['all', '全部信息', '按序返回 12 项'],
+  ['all', '全部信息', '按序返回 13 项'],
   ['info', '设备概况', '版本、频率、功率'],
   ['iccid', 'SIM 卡号', 'ICCID'],
   ['imsi', '用户识别码', 'IMSI'],
@@ -13,7 +13,8 @@ const items = [
   ['err', 'LoRa 异常', '校验异常、发射超时'],
   ['cache', '缓存与待发', '记录数、上限、单机指令'],
   ['batch', '批量任务', '指令和剩余时间'],
-  ['dtu', 'DTU 状态', 'CSQ、排队和丢弃']
+  ['dtu', 'DTU 状态', 'CSQ、排队和丢弃'],
+  ['filt', '上报过滤', '仅上报设备名前缀匹配的帧（屏蔽其它前缀，中继自身始终上报）']
 ]
 const options = items.map(([key, label, hint], i) => ({ key, label, hint, value: String(i) }))
 const byKey = Object.create(null)
@@ -91,6 +92,9 @@ function parseFrame(text) {
         detail = 'CSQ ' + csq + ' · 排队 ' + a[1] + ' · 丢弃 ' + a[2]
       }
       break
+    case 'filt':
+      detail = val ? '仅上报 ' + val + ' 开头设备（屏蔽其它）' : '全部上报（未开启过滤）'
+      break
   }
   if (!detail) return null
   return { deviceId: f[1], key, label: byKey[key].label, detail, version, freq, power }
@@ -129,7 +133,7 @@ function collect(deviceId, responses) {
       latest[frame.key] = Object.assign(frame, { when, stamp, seq })
     }
   }
-  const rows = ['info', 'state', 'batch', 'cache', 'rssi', 'txrx', 'err', 'dtu', 'cfg', 'cent', 'iccid', 'imsi']
+  const rows = ['info', 'state', 'batch', 'cache', 'rssi', 'txrx', 'err', 'dtu', 'cfg', 'cent', 'iccid', 'imsi', 'filt']
     .map(key => latest[key]).filter(Boolean)
   return { deviceId, rows, raw }
 }

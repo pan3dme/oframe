@@ -29,7 +29,7 @@ function batchError(cmd, value) {
   if (cmd.length + 1 + value.length > 25) return '指令名、逗号和参数合计最多 25 字节'
   const ranges = {
     pre5: [0, 1], dbg: [0, 1], pwr: [10, 20], srch: [2, 10],
-    extm: [0, 10], gps: [0, 60], txlen: [24, 48], info: [0, 12],
+    extm: [0, 10], gps: [0, 60], txlen: [24, 48], info: [0, 13],
     dcnt: [1, 60], mode: [0, 255], freq: [400, 960]
   }
   const range = ranges[cmd]
@@ -73,7 +73,7 @@ Page({
     cmdTime: '0',      // 随指令发送的 time 参数（默认0，发送时自动注入到JSON）
     quickSelected: 0,  // 当前选中快捷按钮
     sendmodeValue: 0,  // 上报模式当前值（0/1 循环切换）
-    upgpsIndex: 0,     // 上报GPS：已改为弹出列表选择（0/10/15/30/45/59）
+    gpsIndex: 0,     // 上报GPS：已改为弹出列表选择（0/10/15/30/45/59）
     readinfoIndex: 0,  // 获取信息下拉选中索引（0=连报1~11，12=单独查询预搜早报）
     // 获取内容下拉：标签与 value 一一对应
     readinfoLabels: [

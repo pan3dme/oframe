@@ -1196,7 +1196,7 @@ Page({
   // ========== 获取定位（快捷DTU指令） ==========
   // 优先从 device_gps 缓存表（getDeviceGpsAll）取最新定位；
   // 若该设备在缓存中有"新鲜"GPS（时间未超过当前应生效的上报间隔），直接跳定位地图页展示；
-  // 否则才发送 upgps DTU 指令让设备立即上报一次。
+  // 否则才发送 gps DTU 指令让设备立即上报一次。
   onGetLocationTap() {
     const deviceId = this.data.deviceId
     if (!deviceId) return
@@ -1218,8 +1218,8 @@ Page({
         })
         return
       }
-      // 2) 缓存中无该设备/记录已过期 → 发送 upgps DTU 指令（保持原行为）
-      that._sendUpgpsByDtu(deviceId)
+      // 2) 缓存中无该设备/记录已过期 → 发送 gps DTU 指令（保持原行为）
+      that._sendGpsByDtu(deviceId)
     })
   },
 
@@ -1268,8 +1268,8 @@ Page({
     return restHours > 0 ? (days + '天' + restHours + '小时前') : (days + '天前')
   },
 
-  // 走原 upgps DTU 指令流程（缓存没有/已过期时调用）
-  _sendUpgpsByDtu(deviceId) {
+  // 走原 gps DTU 指令流程（缓存没有/已过期时调用）
+  _sendGpsByDtu(deviceId) {
     const that = this
     // 页面内存中的设备配置 lorastr（网络已返回/缓存预填），供工作周期/大周期判断
     const configLorastr = (this.data.deviceConfig && this.data.deviceConfig.lorastr) ||
@@ -1285,8 +1285,8 @@ Page({
         that._queryUploadDevice(deviceId, cmdText)
       }
     }
-    // upgps value = 目标设备当前应生效的上报间隔（工作周期用上报周期，大周期用主周期），取不到配置保持 0
-    dataCache.resolveUpgpsCmdText(deviceId, configLorastr, send)
+    // gps value = 目标设备当前应生效的上报间隔（工作周期用上报周期，大周期用主周期），取不到配置保持 0
+    dataCache.resolveGpsCmdText(deviceId, configLorastr, send)
   },
 
   // 通过 getDeviceLogbyId 查询目标设备的最新记录，找到信号最佳的上传设备以获取密钥

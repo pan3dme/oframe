@@ -366,6 +366,7 @@ class DeviceLogSyncer:
         'errstat': ('收发错误统计', 'readinfo 9 / rxstat 连发'),
         'rst':     ('开机复位上报', '每次开机自动'),
         'test':    ('干扰测试帧', 'TEST_SEND 测试机'),
+        'filt':    ('中继上报过滤', 'filt 指令回包 / info 13'),
     }
     _TYPE8_KIND_KEYS = set(TYPE8_KINDS)
     # 兼容新/旧固件标识符：cent/MAPCT→coord，err→errstat

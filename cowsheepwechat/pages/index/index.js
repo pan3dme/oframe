@@ -6,6 +6,7 @@ const dataCache = require('../../config/data-cache.js')
 const batterySwap = require('../../config/battery-swap.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
 const relayInfo = require('../../utils/relay-info.js')
+const bleManager = require('../../utils/ble-manager.js')
 const { compressImage } = require('../../utils/image-compress.js')
 const { uploadToOSS } = require('../../utils/oss-upload.js')
 
@@ -597,8 +598,8 @@ Page({
         that._queryUploadDevice(deviceId, cmdText)
       }
     }
-    // upgps value = 目标设备当前应生效的上报间隔（工作周期用上报周期，大周期用主周期），取不到配置保持 0
-    dataCache.resolveUpgpsCmdText(deviceId, that._configLorastr || '', send)
+    // gps value = 目标设备当前应生效的上报间隔（工作周期用上报周期，大周期用主周期），取不到配置保持 0
+    dataCache.resolveGpsCmdText(deviceId, that._configLorastr || '', send)
   },
 
   _queryUploadDevice(targetDeviceId, cmdText) {
@@ -1111,16 +1112,16 @@ Page({
     wx.navigateTo({ url: '/pages/device-detail/device-detail?deviceId=' + encodeURIComponent(deviceId) + '&mode=records' })
   },
 
-  // ========== 实时定位：取该设备上报坐标 → 打开单设备定位地图（类似地图中心） ==========
-  // 数据源与设备列表页对齐：① device_sync 最新上报(列表绿点依据) ② device_gps 有效GPS表
-  //                          ③ 首页 deviceInfo.lorastr ④ 首页已加载记录；均排除 0,0 失败帧
+  // ========== 实时定位：取该设备最新一条 1/5 有效定位 → 打开单设备定位地图 ==========
+  // 汇总蓝牙[LORA RX]缓存、device_gps、device_sync、deviceInfo、首页记录的全部有效候选，
+  // 只保留 type=1/5 且坐标有效非 0,0 的定位，按上报时间取最新一条。
   onRealtimeLocateTap() {
     const deviceId = this.data.selectedDeviceId
     if (!deviceId) return
     const that = this
     // 打开单设备定位地图，仅以该设备坐标为中心显示
-    const open = (coord, rawTime, lorastr, upDateDevice) => {
-      console.log('[实时定位] 打开定位地图:', deviceId,
+    const open = (coord, rawTime, lorastr, upDateDevice, source) => {
+      console.log('[实时定位] 打开定位地图:', deviceId, '来源=' + source,
         'lat=' + coord.lat, 'lng=' + coord.lng,
         'time=' + (rawTime || '-'), 'upDateDevice=' + (upDateDevice || '-'),
         'lorastr=' + (lorastr || '-'))
@@ -1135,62 +1136,79 @@ Page({
       })
     }
 
-    // ① 优先读 device_sync 表最新上报（正是设备列表显示绿点/坐标有效的那条数据）
-    const syncRec = dataCache.getCachedDeviceSyncRecord(deviceId)
-    const syncCoord = syncRec ? that._parseCoordFromLora(syncRec.lorastr) : null
-    console.log('[实时定位] device_sync 最新上报:', syncRec
-      ? ('time=' + (syncRec.rawTime || '-') + ' lorastr=' + (syncRec.lorastr || '-') +
-         ' → 坐标=' + (syncCoord ? ('lat=' + syncCoord.lat + ' lng=' + syncCoord.lng) : '无'))
-      : '无')
-    if (syncCoord) {
-      open(syncCoord, syncRec.rawTime || '', syncRec.lorastr || '', syncRec.upDateDevice || '')
-      return
+    const candidates = []
+    const push = (source, coord, rawTime, lorastr, upDateDevice, ts) => {
+      if (!coord) return
+      const t = ts || that._parseGpsCandidateTs(rawTime)
+      candidates.push({
+        order: candidates.length,
+        source,
+        coord,
+        rawTime: rawTime || '',
+        lorastr: lorastr || '',
+        upDateDevice: upDateDevice || '',
+        ts: t || 0
+      })
     }
 
-    // ② device_gps 有效GPS表（getDeviceGpsAll，地图中心打开过或蓝牙定位后写入）
+    // ① 蓝牙 [LORA RX] 缓存：设备刚通过蓝牙收到、尚未上传到服务器的定位(1)/跟踪(5)
+    let bleGps = null
+    try { bleGps = bleManager.getLoraRxLatestValidGps(deviceId) } catch (e) { console.warn('[实时定位] 读取蓝牙缓存失败:', e) }
+    if (bleGps) {
+      push('蓝牙缓存', { lat: bleGps.lat, lng: bleGps.lng }, bleGps.rawTime, bleGps.lorastr, bleGps.upDateDevice, bleGps.ts)
+    }
+    // ② device_gps 有效GPS表（getDeviceGpsAll 或蓝牙实时定位写入）
     const gpsRec = dataCache.getCachedDeviceGps(deviceId)
-    console.log('[实时定位] device_gps 缓存:', gpsRec
-      ? ('deviceId=' + gpsRec.deviceId + ' lat=' + gpsRec.lat + ' lng=' + gpsRec.lng +
-         ' time=' + (gpsRec.rawTime || '-') + ' ts=' + (gpsRec.ts || '-') +
-         ' lorastr=' + (gpsRec.lorastr || '-'))
-      : ('缓存中无设备 ' + deviceId + ' 的定位记录'))
     if (gpsRec && gpsRec.lat != null && gpsRec.lng != null &&
         !(gpsRec.lat === 0 && gpsRec.lng === 0)) {
-      open({ lat: gpsRec.lat, lng: gpsRec.lng }, gpsRec.rawTime || '', gpsRec.lorastr || '', gpsRec.upDateDevice || '')
-      return
+      push('device_gps', { lat: gpsRec.lat, lng: gpsRec.lng }, gpsRec.rawTime, gpsRec.lorastr, gpsRec.upDateDevice, gpsRec.ts)
     }
-
-    // ③ 首页已加载的最新记录坐标
+    // ③ device_sync 最新上报（仅当该条本身是有效 1/5 定位帧时）
+    const syncRec = dataCache.getCachedDeviceSyncRecord(deviceId)
+    if (syncRec) push('device_sync', that._parseCoordFromLora(syncRec.lorastr), syncRec.rawTime, syncRec.lorastr, syncRec.upDateDevice)
+    // ④ 首页 deviceInfo.lorastr
     const info = that.data.deviceInfo || {}
     const lorastr = info.lorastr || ''
-    const rawTime = info.rawTime || ''
-    const coord = that._parseCoordFromLora(lorastr)
-    console.log('[实时定位] deviceInfo.lorastr:', lorastr || '-', '→ 解析坐标:', coord ? ('lat=' + coord.lat + ' lng=' + coord.lng) : '无')
-    if (coord) {
-      open(coord, rawTime, lorastr, '')
-      return
-    }
-    // ④ 兜底：从首页已加载的定位/跟踪记录中取最新一条
+    push('deviceInfo', that._parseCoordFromLora(lorastr), info.rawTime || '', lorastr, '')
+    // ⑤ 首页已加载的记录列表
     const list = that.data.recordList || []
-    console.log('[实时定位] recordList 共', list.length, '条，逐条解析坐标...')
     for (let i = 0; i < list.length; i++) {
       const r = list[i]
       const c = (r.msgType === '1' || r.msgType === '5') ? that._parseCoordFromLora(r.lorastr) : null
-      if (c) {
-        open(c, r.rawTime || '', r.lorastr || '', r.upDateDevice || '')
-        return
-      }
+      if (c) push('recordList', c, r.rawTime || '', r.lorastr || '', r.upDateDevice || '')
     }
-    console.warn('[实时定位] 所有来源均无有效坐标:', deviceId,
-      '| device_sync:', syncRec ? (syncRec.lorastr || '-') : '无',
+
+    console.log('[实时定位] 候选:', candidates.length, candidates.map(c =>
+      c.source + '@' + (c.rawTime || '-') + '(ts=' + c.ts + ',lat=' + c.coord.lat + ',lng=' + c.coord.lng + ')').join(' | '))
+    // 按上报时间取最新一条；时间相同按来源优先级（蓝牙 > device_gps > device_sync > deviceInfo > recordList）
+    if (candidates.length) {
+      candidates.sort((a, b) => (b.ts - a.ts) || (a.order - b.order))
+      const best = candidates[0]
+      open(best.coord, best.rawTime, best.lorastr, best.upDateDevice, best.source)
+      return
+    }
+    console.warn('[实时定位] 所有来源均无有效 1/5 定位:', deviceId,
+      '| 蓝牙缓存:', bleGps ? (bleGps.rawTime || '-') : '无',
       '| device_gps缓存:', !!gpsRec,
+      '| device_sync:', syncRec ? (syncRec.lorastr || '-') : '无',
       '| deviceInfo.lorastr:', lorastr || '-',
       '| recordList:', list.length, '条')
     wx.showToast({ title: '该设备暂无有效定位点，请稍后再试', icon: 'none', duration: 2500 })
   },
 
+  // 把候选定位的时间串统一转成毫秒时间戳
+  _parseGpsCandidateTs(rawTime) {
+    if (!rawTime || rawTime === '-') return 0
+    let t = new Date(String(rawTime).replace(/-/g, '/')).getTime()
+    if (isNaN(t) || t <= 0) {
+      const n = parseInt(rawTime, 10)
+      if (!isNaN(n) && n > 0) t = n < 1e10 ? n * 1000 : n
+    }
+    return (isFinite(t) && t > 0) ? t : 0
+  },
+
   // 从 lorastr 第3段解析经纬度，如 "1|v4-22|26.52968,109.39078|1.0|5.1"
-  // 与设备列表 _isInvalidGpsLorastr 口径一致：定位帧(1/5)坐标 0,0 视为定位失败，返回 null
+  // 仅接受定位(1)/跟踪(5)帧；与设备列表 _isInvalidGpsLorastr 口径一致：坐标 0,0 视为定位失败，返回 null
   _parseCoordFromLora(lorastr) {
     if (!lorastr || lorastr === '-') return null
     const segs = String(lorastr).split(/[｜|]/)

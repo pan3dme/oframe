@@ -724,7 +724,7 @@ class WxApi:
 
     def sendtodtucmd(self, device_name, product_key, cmd_dict):
         """
-        下发 DTU 指令到阿里云 IoT。cmd_dict 例 {"cmd":"upgps","value":30,"deviceId":"v4-2"}
+        下发 DTU 指令到阿里云 IoT。cmd_dict 例 {"cmd":"gps","value":30,"deviceId":"v4-2"}
         自动注入 deviceId（若无）与 time 字段。
         """
         self.require_login()

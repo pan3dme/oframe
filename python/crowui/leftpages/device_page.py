@@ -1217,7 +1217,7 @@ class DeviceDetailPage(QWidget):
     # ==================== 定位/轨迹 ====================
 
     def _realtime_locate(self):
-        """实时定位：优先取 device_gps 缓存表最新坐标显示；否则发 upgps 指令"""
+        """实时定位：优先取 device_gps 缓存表最新坐标显示；否则发 gps 指令"""
         if not self._current_device:
             return
         device_id = self._current_device.get('deviceId', '')
@@ -1236,15 +1236,15 @@ class DeviceDetailPage(QWidget):
                     self.scene.receive_place_to_scene3d((lat, lng), device_id)
                     self.scene.receive_gps_coordinates(lat, lng)
             else:
-                self.notify("缓存坐标不新鲜，正在下发 upgps 指令...")
-                self._send_upgps(device_id)
+                self.notify("缓存坐标不新鲜，正在下发 gps 指令...")
+                self._send_gps(device_id)
         self.api.run_async(load, on_ok, lambda m: self.notify(f"加载失败: {m}"))
 
-    def _send_upgps(self, device_id):
-        """按目标设备工作周期/大周期计算 upgps 分钟数，经最优中继下发"""
+    def _send_gps(self, device_id):
+        """按目标设备工作周期/大周期计算 gps 分钟数，经最优中继下发"""
         def load():
             cfg_row = self.api.getDeviceConfigById(device_id)
-            value = wx_codec.calc_upgps_value(cfg_row.get('lorastr', ''))
+            value = wx_codec.calc_gps_value(cfg_row.get('lorastr', ''))
             relays = self.api.getDeviceBestRssibyId(device_id, limit=10)
             devices = self.api.getDeviceList()
             return value, relays, devices
@@ -1266,7 +1266,7 @@ class DeviceDetailPage(QWidget):
                 self.notify("没有可用中继/凭据，无法下发指令")
                 return
             for relay in candidates:
-                cmd = {'cmd': 'upgps', 'value': value or 0, 'deviceId': device_id}
+                cmd = {'cmd': 'gps', 'value': value or 0, 'deviceId': device_id}
                 self.api.run_async(
                     lambda r=relay, c=cmd: self.api.sendtodtucmd(
                         r['DeviceName'], r['ProductKey'], c),

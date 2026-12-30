@@ -13,6 +13,12 @@ const CMD_TIME_STORAGE_KEY = 'dtu_cmd_time'
 const ble = require('../../utils/ble-manager.js')
 const validName = name => /^[A-Za-z0-9_-]{1,15}$/.test(name)
 const { bareName: bare, relayIdentity } = require('../../utils/aliyun-provision.js')
+// 从当前中继名提取同前缀定位器前缀（如 v3-110-433 → V3）。
+// 固件 filt 是白名单：V3 中继天然接收 V3 上报，开启过滤即屏蔽 V4 等其它前缀。
+const relayPrefix = name => {
+  const m = String(bare(name) || '').match(/^([a-z]+\d+)/i)
+  return m ? m[1].toUpperCase().slice(0, 7) : ''
+}
 
 Page({
   data: {
@@ -282,15 +288,19 @@ Page({
       return
     }
     let v = String(input.value).trim()
-    if (!v || !/^[a-zA-Z0-9_=,.-]+$/.test(v) || v.length > 31) return fail('参数为空、过长或含无效字符')
+    if ((op !== 'filt' && !v) || (v && !/^[a-zA-Z0-9_=,.-]+$/.test(v)) || v.length > 31) return fail('参数为空、过长或含无效字符')
     const common = ['pwr','cent','cfg','cache','dbg','reset']
-    if (!common.includes(op) && (all || !['info','ren','freq','rfsw'].includes(op)) && !read) return fail('当前范围不支持该指令')
+    if (!common.includes(op) && (all || !['info','ren','freq','rfsw','filt'].includes(op)) && !read) return fail('当前范围不支持该指令')
+    if (op === 'filt') {
+      if (!local) return fail('数据排除仅支持当前蓝牙中继本机或云端直发')
+      if (v && !/^[a-zA-Z0-9_-]{1,7}$/.test(v)) return fail('过滤前缀为 1～7 位字母数字或留空（关闭过滤）')
+    }
     if (op === 'ren') {
       const pair = v.split('=')
       if (pair.length === 2 && pair[0] === target) v = pair[1]
       if (!validName(v) || v === target) return fail('请填写不同的新中继名')
     }
-    if (op === 'info' && (!/^(?:[0-9]|1[0-2])$/.test(v) ||
+    if (op === 'info' && (!/^(?:[0-9]|1[0-3])$/.test(v) ||
           (!local && ['0','2','3'].includes(v)))) return fail('远程请选单项，SIM 信息仅限本机或 DTU')
     const ranges = { pwr: [1, relayIdentity(this.data.bleName).band === '915' ? 22 : 23],
       cache: [10,100], dbg: [0,1], reset: [1,1], freq: [local ? 400 : 405,960], rfsw: [0,1] }
@@ -508,6 +518,29 @@ Page({
   // ========== 明文广播（借当前中继把任意明文原样发到 LoRa） ==========
   onQuickRaw() {
     this.setData({ showRawModal: true, rawText: '', quickSelected: 30 })
+  },
+  // ========== 上报过滤：按当前中继前缀一键屏蔽其它前缀定位器 ==========
+  onQuickFilter() {
+    const name = this.data.useBle
+      ? this.data.bleName
+      : (this.data.deviceList[this.data.deviceIndex] || {}).deviceId
+    const prefix = relayPrefix(name)
+    if (!prefix) {
+      wx.showToast({ title: '无法识别中继前缀，请手动输入 filt 指令', icon: 'none' })
+      return
+    }
+    wx.showActionSheet({
+      itemList: ['开启过滤（仅上报 ' + prefix + ' 开头，屏蔽其它）', '关闭过滤（全部上报）'],
+      success: ({ tapIndex }) => {
+        if (tapIndex < 0 || tapIndex > 1) return
+        const value = tapIndex === 0 ? prefix : ''
+        this.setData({
+          quickSelected: 31,
+          cmdText: JSON.stringify({ cmd: 'filt', value, time: this.data.useBle ? 0 : Number(this.data.cmdTime) || 0 })
+        })
+        this.addLog('info', '已生成过滤指令: ' + (value ? '仅上报 ' + value + ' 开头（屏蔽其它）' : '全部上报（关闭过滤）'))
+      }
+    })
   },
   onRawTextInput(e) {
     this.setData({ rawText: e.detail.value })
@@ -893,12 +926,19 @@ Page({
       const cmdObj = JSON.parse(cmdText)
       if (cmdObj && cmdObj.cmd === 'info' && cmdObj.value !== undefined &&
           !this.data.readinfoValues.includes(String(cmdObj.value))) {
-        wx.showToast({ title: '获取信息编号为 0～12', icon: 'none' })
+        wx.showToast({ title: '获取信息编号为 0～13', icon: 'none' })
         return
       }
       if (cmdObj && cmdObj.cmd === 'batch') {
         wx.showToast({ title: '请在设备DTU指令页选择全部定位器', icon: 'none' })
         return
+      }
+      if (cmdObj && cmdObj.cmd === 'filt') {
+        const v = cmdObj.value === undefined ? '' : String(cmdObj.value)
+        if (v && !/^[a-zA-Z0-9_-]{1,7}$/.test(v)) {
+          wx.showToast({ title: '过滤前缀为 1～7 位字母数字或留空（关闭过滤）', icon: 'none' })
+          return
+        }
       }
       if (cmdObj.tm !== undefined && Number(cmdObj.tm) > 60) {
         cmdObj.tm = 60

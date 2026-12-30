@@ -6,7 +6,7 @@
   *                   移植自 PAN3029_F030 上报逻辑
   * @note           功能说明：
   *                 1. TX 模式：每隔一段时间上报一条 2|设备名|当天秒数|电量|计数|
-                       （固定发对时帧；GPS 坐标由 upgps 指令单独触发上报）
+                       （固定发对时帧；GPS 坐标由 gps 指令单独触发上报）
   *                 2. 发送后开启最多5秒 RX 窗口，解析对时消息（MSG_TYPE_SYN_TIME）。
   *                 3. 调试输出：通过 USART1 输出系统状态
   ******************************************************************************
@@ -148,7 +148,7 @@ static uint32_t anchorRtcSec = 0;
  * ?????????????????ê??????????????? */
 static char    lastSyncRelay[8] = "";
 static uint8_t lastSyncRelaySeen = 0;     /* 首次对时??RTC 基准（用于晶振偏差计算） */
-static uint16_t gpsContTotalMin = 0;   /* upgps 指令带的分钟数参数：
+static uint16_t gpsContTotalMin = 0;   /* gps 指令带的分钟数参数：
                                         *   0   = 单次搜星上报（现有逻辑??
                                         * 1~60  = 连续定位模式：这么长时间内不休眠??
                                         *         ??GPS_CONT_INTERVAL_SEC 秒上报一次坐??
@@ -183,7 +183,7 @@ static char     comAckVal[16] = "";   /* 确认帧 8|dev|cmd|val| 的 val 段 */
 static uint8_t  lastRxRssi = 0;        /* 最近一次接收窗口收到的 RSSI 原??上报??-256) */
 static uint8_t  lastRxSnr  = 0;        /* 最近一次接收窗口收到的 SNR */
 static uint8_t  lastRxSeen = 0;        /* 1=开机至今收到过??未收到过上报 noRX) */
-static uint8_t  gpsWaitReport = 0;     /* 收到 upgps 指令=1，处理完自动清零 */
+static uint8_t  gpsWaitReport = 0;     /* 收到 gps 指令=1，处理完自动清零 */
 /* RX 窗口收发统计（开机起累计，RAM 变量，复位清零）：
  * rxWinCount=累计开启接收窗口次数；rxOkCount=窗口内成功收到帧(CRC过)次数
  * 通过 rxstat / readinfo 8 指令触发 8|dev|RXW|开窗数/收到数|cnt| 上报 */
@@ -196,7 +196,7 @@ static uint8_t rxWindowArmed; /* armed by loraTx before logging/GPS cleanup */
 static uint8_t txFailSkipWindow; /* TX 失败：跳过本轮接收窗口，由补发的 8 提示帧代替 */
 static uint8_t txTimeoutNeedReport; /* RAM diagnostic, sent after the RX window */
 static uint32_t txTimeoutSourceCount; /* wire sequence of the affected uplink */
-/* gpsNeedRetry removed: a failed upgps search reports once and is DONE - no automatic re-search at later slots (each retry cycle burned ~4-8min of GPS power when no satellites were visible). */
+/* gpsNeedRetry removed: a failed gps search reports once and is DONE - no automatic re-search at later slots (each retry cycle burned ~4-8min of GPS power when no satellites were visible). */
 /* Link health uses monotonic RTC time, independent of wall-clock sync. */
 static uint32_t linkLastRtc, linkSilentSec;
 static uint8_t linkPollReady, linkWasEnabled, linkRecoveryStep;
@@ -239,7 +239,7 @@ static uint8_t windowPrintOff = 0;     /* 一次性标记：??1 后窗口静默�
 #define TX_RECOVERY_ATTEMPTS 3u
 static uint32_t lastTxDoneRtc;
 /* Only scheduled type 2/type 1 reports set this monotonic RTC anchor.
- * Command UPGPS (type 5) and auxiliary replies must not affect it. */
+ * Command GPS (type 5) and auxiliary replies must not affect it. */
 static uint32_t periodicLastRtc;
 static uint8_t periodicSeen;
 static uint32_t nextTxTimestamp = 0;   /* 下次上报的绝对时间戳（秒??*/
@@ -274,7 +274,7 @@ static uint8_t  cachedBatteryPercent = BATTERY_VAL;  /* 缓存电量百分比（
 #define GPS_SEARCH_DEFAULT_MIN_MS (GPS_SEARCH_DEFAULT_MIN * 60000UL) /* was GPS_WAIT_TIMEOUT_MS, now runtime var gpsSearchMaxMs */
                                     /* @note 冷启动首次定位最坏要 12.5 分钟??
                                     *       天线条件差时 3 分钟不够，先放宽??4 分钟实测 */
-#define GPS_WAIT_MIN_MS     5000   /* upgps 最短搜星时间 = 5 秒
+#define GPS_WAIT_MIN_MS     5000   /* gps 最短搜星时间 = 5 秒
                                     * @note 收到指令后不能马上发 LoRa：中继此时还没准备好接收
                                     *       发太快大概率丢帧。即使立刻就有坐标，也要至少等够 5 秒 */
 /* 连续定位模式：每一??*最??*占用的时间（搜星 + 等待??
@@ -288,7 +288,7 @@ static uint8_t  cachedBatteryPercent = BATTERY_VAL;  /* 缓存电量百分比（
 #define GPS_CONT_INTERVAL_SEC \
     (((gpsSearchMaxMs) / 1000u) > 180u ? ((gpsSearchMaxMs) / 1000u) : 180u)
 #define GPS_CONT_WAKE_LEAD_MS 3000u  /* 成功轮间隔期 Standby 后，下一轮前提前唤醒（热启动约2s） */
-#define GPS_CONT_MAX_MIN      60   /* upgps 分钟数参数上??= 60 分钟 */
+#define GPS_CONT_MAX_MIN      60   /* gps 分钟数参数上??= 60 分钟 */
 #define GPS_CONT_MAX_SEC      ((uint32_t)GPS_CONT_MAX_MIN * 60u)   /* 60 分钟的秒数：
    * 跟踪目标就是定位成功 —??一直拿不到有效坐标时，跟踪期限自动保底延长
    * 到这里（期间每轮照常上报 0.0,0.0），拿到坐标后恢复参数设定的时长 */
@@ -353,7 +353,7 @@ static volatile uint32_t gpsRxCount = 0;    /* 收到的字节数（诊断用??*
 static uint32_t     gpsFixTick = 0;    /* 最近一次拿到有效定位的时刻（HAL_GetTick??*/
 static uint8_t      gpsPrintEn = 0;    /* GPS 打印总开关（1=打印, 0=静默??
                                         * 默认 0：正常启??运行不打任何 GPS 日志??
-                                        * 收到 upgps 后临时置 1，处理完自动恢复原值；
+                                        * 收到 gps 后临时置 1，处理完自动恢复原值；
                                         * @note  只影响打印，不影响接??解析/上报 */
 static volatile uint8_t  gpsRing[GPS_RING_LEN];
 static volatile uint16_t gpsWr = 0;    /* 写指针（ISR 更新??*/
@@ -1260,7 +1260,7 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t txMode,
 
 
 /**
- * @brief  搜星 + 上报坐标（upgps 指令 ??失败自动重试 共用同一套流程）
+ * @brief  搜星 + 上报坐标（gps 指令 ??失败自动重试 共用同一套流程）
  * @note   搜星期间临时打开 GPS 打印，结束后恢复成进入前的状??
  * @retval 1=拿到有效坐标并已上报, 0=搜星失败已上??"0.0,0.0"
  */
@@ -1443,7 +1443,7 @@ static void gpsPreSearch(void)
  *         轮数 = 1 + floor((总时??- 已用?? / GPS_CONT_INTERVAL_SEC)??
  *           ??1 轮收到指令就立刻执行；之后每轮开??*??*先看剩余时间??
  *           不足一轮的最短占用就提前结束，回到正常定时逻辑（该休眠就休眠）
- *         —??这样"upgps 1 分钟 + 10 秒搜到星"只上??1 次，不会在剩??50 秒里连报 5 ??
+ *         —??这样"gps 1 分钟 + 10 秒搜到星"只上??1 次，不会在剩??50 秒里连报 5 ??
  * @note   定位成功导向：跟踪的目标是拿到有效坐??—??
  *           - 只要还没拿到过坐标，期限自动保底延长??GPS_CONT_MAX_SEC(60 分钟)??
  *             期间每轮照常上报 0.0,0.0（让云端知道设备仍在跟踪中）??
@@ -1475,7 +1475,7 @@ static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType)
     uint8_t  hasFix;
     uint8_t  standbyThisSlot = 0;  /* 本轮已定位 → 间隔期 GPS 进 Standby 省电 */
 
-    /* ??1 轮无条件执行：收??upgps 指令就是要立刻搜星上??*/
+    /* ??1 轮无条件执行：收??gps 指令就是要立刻搜星上??*/
     if (rounds) gpsRxCount = 0; /* new tracking round, UART already powered */
     rounds++;
     hasFix = gpsSearchAndReport(useGpsType);
@@ -1501,7 +1501,7 @@ static uint8_t gpsRunContinuous(uint16_t totalMin, uint8_t useGpsType)
       printf("[CONT] 无坐标，期限延至60分钟\r\n");
     }
 
-    /* upgps 跟踪不受工作时段/GPS 时段约束：云端主动指令，
+    /* gps 跟踪不受工作时段/GPS 时段约束：云端主动指令，
      * 任何时间收到都执行到期限??进入 GPS 时段一直无坐标、离开??
      * 不强制再??只约束自动重试路??—??OnMaster 开头已放弃重试??*/
 
@@ -1827,7 +1827,7 @@ static uint8_t isInGpsWorkWindowAt(uint32_t ts)
  * @note   两类 GPS 轮的定位不同??
  *         1) 类型 1（本函数返回 1）：定时上报??*必须准点** —??提前搜星??
  *            到点无论有无坐标都发帧，时间点绝不允许后移；
- *         2) 类型 5（gpsWaitReport，upgps 指令触发）：**不受时间约束** —??
+ *         2) 类型 5（gpsWaitReport，gps 指令触发）：**不受时间约束** —??
  *            醒后现场搜星，搜多久算多久，上报时间可以后移到搜星结束，
  *            所以不参与提前量计算（返回 0??
  */
@@ -1844,7 +1844,7 @@ static uint8_t gpsBatteryOk(void)
 static uint8_t gpsNeededTimelyAt(uint32_t ts)
 {
   if (!gpsBatteryOk() || gpsWaitReport)
-    return 0;                        /* 类型5：upgps 不受约束，现场搜 */
+    return 0;                        /* 类型5：gps 不受约束，现场搜 */
   return isInGpsWorkWindowAt(ts);
 }
 
@@ -2645,7 +2645,7 @@ static void gpsTrySyncFromSat(void)
 }
 
 /**
- * @brief  阻塞等待"新鲜的有效定??（用??upgps 指令??
+ * @brief  阻塞等待"新鲜的有效定??（用??gps 指令??
  * @note   此函数运行期间主循环不跑，必须自己反复调??gpsTask() 排空环形缓冲??
  *         否则永远拿不到新解析结果 —??这是本函数的核心，不能省
  * @param  minMs:     最短等待时间；即使一进来就有坐标也必须等够这么久
@@ -2671,7 +2671,7 @@ static void gpsPrintSearchStatus(uint32_t elapsedMs)
 }
 
 /* 把一段搜星耗时计入"当天累计"。以 Unix 自然日分界，跨天自动清零。
- * 预搜、upgps、连续跟踪的等待都由 gpsWaitForFix 统计，续搜由
+ * 预搜、gps、连续跟踪的等待都由 gpsWaitForFix 统计，续搜由
  * gpsFinishExtension 统计，两者时间段不重叠，直接相加即可。 */
 static void gpsAddSearchTime(uint32_t ms)
 {
@@ -2959,7 +2959,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
             }
           }
         }
-        /* upgps: 9|v0-0|upgps|N  ?? 等待有效定位后上??GPS 坐标
+        /* gps: 9|v0-0|gps|N  ?? 等待有效定位后上??GPS 坐标
          *   N=0（或参数非数字）：单次搜星上报一次就结束
          *   N>0                ：连续定??N 分钟，每轮至??GPS_CONT_INTERVAL_SEC ??
          * @note  这里只置标志，真正的等待/上报??OnMaster() 末尾执行??
@@ -2995,7 +2995,7 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
               printf("[CMD] gps: 单次(0，常规%lus)\r\n",
                      (unsigned long)(gpsSearchMaxMs / 1000u));
 
-            /* debug=1：收到即回 8|dev|upgps|N|计数|，不必等搜完星的类型5 */
+            /* debug=1：收到即回 8|dev|gps|N|计数|，不必等搜完星的类型5 */
             if (debugEnabled) {
               snprintf(comAckCmd, sizeof(comAckCmd), "gps");
               snprintf(comAckVal, sizeof(comAckVal), "%u", gpsContTotalMin);
@@ -3589,7 +3589,7 @@ static void OnMaster(void)
   /* 计算下次上报时间（配置更新后间隔可能变化??*/
   calcNextTxTime();
   if (gpsExtLimit) {
-    /* An upgps|0 received in this window shares the scheduled acquisition. */
+    /* A gps|0 received in this window shares the scheduled acquisition. */
     gpsWaitReport = 0;
     if (gpsFinishExtension(1u) && nextTxTimestamp > getCurrentTimestamp() + 8u) {
       HAL_Delay(200u + (HAL_GetUIDw0() ^ HAL_GetTick() ^ HAL_GetUIDw2()) % 801u);

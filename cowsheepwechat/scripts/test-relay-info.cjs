@@ -17,19 +17,21 @@ const dev = 'v3-110'
 const all = [
   'INFO|0T|433HZ|20dbm|V1.9|0', 'ICCID|12345678901234567890', 'IMSI|123456789012345',
   'state|ESP32-V4|1|1|3600', 'rssi|-73,8|65', 'cfg|30,0M,0M', 'cent|30.12345,109.12345',
-  'txrx|12,5', 'err|1,2', 'cache|17,100,3', 'batch|gps,1|1755', 'dtu|0,3,7'
+  'txrx|12,5', 'err|1,2', 'cache|17,100,3', 'batch|gps,1|1755', 'dtu|0,3,7', 'filt|V3'
 ].map(s => '8|' + dev + '|' + s + '|')
 function row(lorastr, time = '2026-12-24 21:05:00', id = dev) {
   return { primaryKey: [{ name: 'deviceId', value: id }],
     attributes: [{ columnName: 'lorastr', columnValue: lorastr }, { columnName: 'time', columnValue: time }] }
 }
-assert.equal(info.options.length, 13)
+assert.equal(info.options.length, 14)
 all.forEach((s,i) => assert.equal(info.parseFrame(s).key,info.options[i+1].key))
 assert.match(info.parseFrame(all[0]).detail, /433 MHz/)
 assert.match(info.parseFrame(all[10]).detail, /gps\|1.*29 分 15 秒/)
 assert.match(info.parseFrame(all[11]).detail, /CSQ 0/)
 assert.equal(info.parseFrame('8|a|dtu|-1,0,0|').detail.includes('未获取'),true)
 assert.equal(info.parseFrame('8|a|dtu|99,1,1|').detail.includes('未知'),true)
+assert.equal(info.parseFrame('8|a|filt|V3|').detail,'仅上报 V3 开头设备（屏蔽其它）')
+assert.equal(info.parseFrame('8|a|filt||').detail,'全部上报（未开启过滤）')
 assert.equal(info.parseFrame('8|a|rssi|noRX|').detail.includes('尚未收到'),true)
 assert.equal(info.parseFrame('8|a|batch|off|0|').detail,'无批量任务')
 assert.equal(info.parseFrame('8|a|batch|cfg,10,0M,0M,1|60|').detail.includes('cfg|10,0M,0M,1'),true)
@@ -38,7 +40,7 @@ assert.equal(info.parseFrame('1|v3-110|0,0|'),null)
 const old = row('8|v3-110|INFO|0T|915HZ|10dbm|V1.6|10|','2026-12-20 02:00:03')
 const mixed = info.collect(dev, [{ INFO: old }, [null, {}, ...all.map(x=>row(x)), row(all[0],undefined,'other'),
   row('8|v3-9|batch|off|0|','2026-12-25 10:00:00')]])
-assert.equal(mixed.rows.length,12)
+assert.equal(mixed.rows.length,13)
 assert.equal(mixed.rows[0].version,'V1.9')
 assert(!JSON.stringify(mixed.rows).includes('123456789'))
 assert.equal(info.collect(dev, [{ INFO: old }]).rows[0].version, 'V1.6')
@@ -59,7 +61,7 @@ const relay=load('relay-dtu-cmd')
 const radio=load('bluetooth')
 relay.data.deviceList=[{ deviceId:dev, ProductKey:'mock', DeviceName:'test' }]
 for (const page of [relay,radio]) {
-  for(let i=0;i<13;i++){
+  for(let i=0;i<14;i++){
     page.onQuickReadInfo()
     page.onSelectReadInfo({currentTarget:{dataset:{index:i}}})
     assert.deepEqual(JSON.parse(page.data.cmdText),{cmd:'info',value:String(i),time:0})
@@ -112,7 +114,7 @@ const index=load('index')
 index.data.deviceInfo={deviceId:dev,ProductKey:'test'}
 index.onGetVisionInfo()
 reply()
-assert.equal(index.data.visionInfo.rows.length,12)
+assert.equal(index.data.visionInfo.rows.length,13)
 index.onGetVisionInfo()
 index.onCloseVisionInfo()
 reply()
@@ -122,4 +124,4 @@ index.onGetVisionInfo()
 assert.equal(requests.length,1)
 requests.pop().success({statusCode:200,data:{data:{info:row('8|v3-7|info|10T|433HZ|17dbm|V2.30|20|',undefined,'v3-7')}}})
 assert.equal(index.data.visionInfo.version,'V2.30')
-console.log('PASS: 12 fields, legacy replies, per-relay timestamps, SIM masking, BLE, stale responses and locator display')
+console.log('PASS: 13 fields, legacy replies, per-relay timestamps, SIM masking, BLE, stale responses and locator display')

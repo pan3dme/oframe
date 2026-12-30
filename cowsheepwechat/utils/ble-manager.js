@@ -1166,9 +1166,9 @@ function _parseLoraRxLine(item) {
       }
     }
   }
-  // 定位记录(type=1)：第3段 "lat,lng" → lat/lng，需通过有效性校验（范围 + 非0,0）
+  // 定位(1)/跟踪(5)记录：第3段 "lat,lng" → lat/lng，需通过有效性校验（范围 + 非0,0）
   let lat = null, lng = null
-  if (type === '1' && parts.length >= 3) {
+  if ((type === '1' || type === '5') && parts.length >= 3) {
     const coord = String(parts[2]).split(/[,，]\s*/)
     if (coord.length >= 2) {
       const la = parseFloat(coord[0])
@@ -1199,21 +1199,27 @@ function getLoraRxLatestByDevice() {
   return map
 }
 
-// 所有设备里「最新一条定位正确的」[LORA RX] 记录（type=1 且坐标有效非0,0）。
+// [LORA RX] 缓存里「最新一条定位正确」的记录（type=1/5 且坐标有效非0,0）。
+// @param {string} [deviceId] - 传入时只取该设备的记录；不传则取所有设备最新一条
 // 返回结构与 dataCache.getCachedDeviceGps 对齐：
-//   { deviceId, lorastr, rawTime, upDateDevice, lat, lng, ts } 或 null
-// 供地图中心/当前数据显示最新定位用。
-function getLoraRxLatestValidGps() {
+//   { deviceId, type, lorastr, rawTime, upDateDevice, lat, lng, ts } 或 null
+// 供地图中心/当前数据显示最新定位、首页实时定位与蓝牙缓存对比用。
+function getLoraRxLatestValidGps(deviceId) {
   try { if (!state.loraRxList.length) loadLoraRxCache() } catch (e) { /* ignore */ }
   const list = state.loraRxList || []
+  const owner = farm.owner()
   let best = null
   for (let i = 0; i < list.length; i++) {
-    const rec = _parseLoraRxLine(list[i])
-    if (!rec || rec.type !== '1') continue
+    const item = list[i]
+    if (owner && item.owner && item.owner !== owner) continue
+    const rec = _parseLoraRxLine(item)
+    if (!rec || (rec.type !== '1' && rec.type !== '5')) continue
+    if (deviceId && rec.deviceId !== deviceId) continue
     if (rec.lat === null || rec.lng === null) continue
     if (!best || rec.ts > best.ts) {
       best = {
         deviceId: rec.deviceId,
+        type: rec.type,
         lorastr: rec.lorastr,
         rawTime: rec.rawTime,
         upDateDevice: state.connectedDeviceName || rec.deviceId,

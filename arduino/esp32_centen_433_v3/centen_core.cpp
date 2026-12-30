@@ -3,7 +3,7 @@
 #include "centen_manage.h"
 #include <esp_timer.h>
 #define RELAY_VERSION "V1.14"
-/* 1002 */
+/* 1004 */
 #include "centen_forward.h"
 #include <stdarg.h>
 #include <Preferences.h>
@@ -56,6 +56,7 @@ static char gConfig[32] = "2,0M,0M";
 static char gCenter[32] = "";
 static uint8_t gPower = DEFAULT_POWER;
 static uint16_t gCacheLimit = CENTEN_CACHE_LIMIT_DEF;
+static char gUplinkFilter[8] = ""; /* device-name prefix filter (case-insensitive, ""=all) */
 static uint32_t gFreqHz = DEFAULT_FREQ_HZ;
 static uint8_t gLoraSw = 1;
 static uint8_t gPrevLoraWin = 1;
@@ -377,6 +378,37 @@ static bool ident_valid(const char *s) {
 
 static bool device_name_valid(const char *s) {
     return ident_valid(s) && strlen(s) <= 15u;
+}
+
+/* Uplink device-name prefix filter: empty = accept all, max 7 ASCII ident chars. */
+static bool uplink_filter_valid(const char *s) {
+    size_t n = s ? strlen(s) : 0;
+    if (n >= sizeof(gUplinkFilter)) return false;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char ch = (unsigned char)s[i];
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+              (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')) return false;
+    }
+    return true;
+}
+
+/* Case-insensitive prefix match on the device name (seg[1]) of a LoRa uplink.
+ * Empty filter accepts everything. Relay's own reports bypass this gate. */
+static bool uplink_filter_accept(const char *frame) {
+    if (!gUplinkFilter[0]) return true;
+    if (!frame || frame[0] < '1' || frame[0] > '9' || frame[1] != '|') return true;
+    const char *dev = frame + 2;
+    const char *p = dev;
+    while (*p && *p != '|') ++p;
+    size_t plen = strlen(gUplinkFilter);
+    if ((size_t)(p - dev) < plen) return false;
+    for (size_t i = 0; i < plen; ++i) {
+        char a = dev[i], b = gUplinkFilter[i];
+        if (a >= 'a' && a <= 'z') a = (char)(a - 'a' + 'A');
+        if (b >= 'a' && b <= 'z') b = (char)(b - 'a' + 'A');
+        if (a != b) return false;
+    }
+    return true;
 }
 
 static bool ble_alias_match(const char *s) {
@@ -851,6 +883,7 @@ void centen_save_settings(void) {
     prefs.putUInt("freq", gFreqHz);
     prefs.putUInt("climit", gCacheLimit);
     prefs.putUChar("walert", gWifiAlert);
+    prefs.putString("filt", gUplinkFilter);
     prefs.end();
     ++gSeq;
 }
@@ -864,11 +897,14 @@ static void load_settings(void) {
     String n = prefs.getString("name", gName);
     String c = prefs.getString("cfg", gConfig);
     String ctr = prefs.getString("cent", gCenter);
+    String f = prefs.getString("filt", "");
     gFreqHz = prefs.getUInt("freq", DEFAULT_FREQ_HZ);
     gPower = prefs.getUChar("power", DEFAULT_POWER);
     gSeq = prefs.getUInt("seq", 0);
     gCacheLimit = prefs.getUInt("climit", CENTEN_CACHE_LIMIT_DEF);
     gWifiAlert = prefs.getUChar("walert", 1);
+    f.toCharArray(gUplinkFilter, sizeof(gUplinkFilter));
+    if (!uplink_filter_valid(gUplinkFilter)) gUplinkFilter[0] = 0;
     uint8_t savedReason = prefs.getUChar("rstreason", 0);
     if (savedReason) prefs.putUChar("rstreason", 0);
     gRebootReason = savedReason;
@@ -2459,15 +2495,19 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
     char rebuilt[CENTEN_LORA_RX_MAX];
     rebuild_frame(seg, count, rebuilt, sizeof(rebuilt));
     gLastLoraRxTick = millis(); /* silent-watchdog baseline (STM32 loraLastRxTick) */
+    bool reportAllowed = uplink_filter_accept(rebuilt);
     /* dev= 用本机名（缓存的 LoRa 是本中继接收的，归属设备即本机）；
      * t= 为接收时刻。两者放在 rssi 前，保持 snr 在行尾不破坏 _parseLoraRxLine 解析。
      * 实时直发与缓存回放发的是同一段原文，格式一致。 */
-    centen_debug_printf("[LORA RX] %s dev=%s t=%lu rssi=%d snr=%d\r\n",
-                        rebuilt, gName, (unsigned long)centen_now_sec(), (int)rssi, (int)snr);
+    if (reportAllowed) {
+        centen_debug_printf("[LORA RX] %s dev=%s t=%lu rssi=%d snr=%d\r\n",
+                            rebuilt, gName, (unsigned long)centen_now_sec(), (int)rssi, (int)snr);
+    }
 
-    if (type == CENTEN_MSG_GPS || type == CENTEN_MSG_TIME ||
+    if (reportAllowed &&
+        (type == CENTEN_MSG_GPS || type == CENTEN_MSG_TIME ||
         type == CENTEN_MSG_UP_GPS || type == CENTEN_MSG_CONFIG ||
-        type == CENTEN_MSG_READINFO) {
+        type == CENTEN_MSG_READINFO)) {
         ++relayStats.uplinks;
         relayStats.lastRx = millis();
         relayStats.rssi = rssi;
@@ -2608,7 +2648,7 @@ static void report_relay_item(unsigned item, bool cache) {
 #else
     v.board = "ESP32";
 #endif
-    v.iccid = gIccid; v.imsi = gImsi; v.cfg = gConfig; v.center = gCenter;
+    v.iccid = gIccid; v.imsi = gImsi; v.cfg = gConfig; v.center = gCenter; v.filt = gUplinkFilter;
     v.freqHz = gFreqHz; v.power = gPower; v.count = gSendCount;
     v.rfOn = gLoraSw; v.synced = gTimeValid; v.now = now;
     v.uptimeSec = (uint32_t)(esp_timer_get_time()/1000000ULL);
@@ -2812,6 +2852,26 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble, bool forward
             centen_debug_printf("[CMD] cache limit %u\r\n", (unsigned int)lim);
         } else {
             centen_debug_printf("[CMD] cache bad %s (10-100)\r\n", v);
+        }
+    } else if (strcmp(c, "filt") == 0) {
+        /* value = device-name prefix (V3/V4/..., case-insensitive), "" = all.
+         * Applies only to received LoRa uplinks; this relay's own reports pass. */
+        const char *p = v ? v : "";
+        if (uplink_filter_valid(p)) {
+            strncpy(gUplinkFilter, p, sizeof(gUplinkFilter) - 1);
+            gUplinkFilter[sizeof(gUplinkFilter) - 1] = 0;
+            centen_save_settings();
+            centen_debug_printf("[CMD] filt %s\r\n", gUplinkFilter[0] ? gUplinkFilter : "(all)");
+            {
+                /* Type 8 ACK: uplink to cloud (Aliyun/DTU) for DB visibility,
+                 * and via the command-reply BLE queue to the mini program. */
+                char ack[64];
+                snprintf(ack, sizeof(ack), "%d|%s|filt|%s|", CENTEN_MSG_READINFO,
+                         gName, gUplinkFilter[0] ? gUplinkFilter : "");
+                send_frame_to_dtu(ack);
+            }
+        } else {
+            centen_debug_printf("[CMD] filt bad\r\n");
         }
     } else if (strcmp(c, "info") == 0) {
         if (relay_query_start(&relayInfo, v, millis())) service_relay_info();

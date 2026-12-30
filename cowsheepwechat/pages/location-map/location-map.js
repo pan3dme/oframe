@@ -555,13 +555,13 @@ Page({
     wx.showToast({ title: '已回到定位点', icon: 'success', duration: 1000 })
   },
 
-  // 左上角按钮：请求设备上报最新位置（先找信号最好的中继 → 发送 upgps 指令）
-  onRefreshUpgpsTap() {
+  // 左上角按钮：请求设备上报最新位置（先找信号最好的中继 → 发送 gps 指令）
+  onRefreshGpsTap() {
     if (!this.data.deviceId) {
       wx.showToast({ title: '无设备编号', icon: 'none' })
       return
     }
-    this._autoSendUpgps()
+    this._autoSendGps()
   },
 
   // ==================== 道路显示（左下角图层按钮，与地图中心一致） ====================
@@ -687,20 +687,20 @@ Page({
     this._applyOverlays()
   },
 
-  // ==================== 刷新位置（左上角"上报"按钮触发，向DTU下发 upgps） ====================
+  // ==================== 刷新位置（左上角"上报"按钮触发，向DTU下发 gps） ====================
 
   // 蓝牙已连接 → 走蓝牙网关下发（离网可用）；否则目标设备自身带密钥直接发，或找信号最好的中继经DTU发
-  _autoSendUpgps() {
+  _autoSendGps() {
     const that = this
     const deviceId = this.data.deviceId
     if (!deviceId) return
     wx.showLoading({ title: '正在刷新定位...' })
-    // upgps value = 目标设备当前应生效的上报间隔（工作周期用上报周期，大周期用主周期），取不到配置保持 0
-    dataCache.resolveUpgpsCmdText(deviceId, '', (cmdText) => {
+    // gps value = 目标设备当前应生效的上报间隔（工作周期用上报周期，大周期用主周期），取不到配置保持 0
+    dataCache.resolveGpsCmdText(deviceId, '', (cmdText) => {
       // 蓝牙优先：连着蓝牙网关时直接写特征值，不依赖网络/中继 DTU（离网场景）
       const bleState = bleManager.getState()
       if (bleState.connected && bleState.writeDeviceInfo) {
-        that._sendUpgpsViaBle(deviceId, cmdText, bleState)
+        that._sendGpsViaBle(deviceId, cmdText, bleState)
         return
       }
       dataCache.getDeviceList((deviceData) => {
@@ -717,8 +717,8 @@ Page({
     })
   },
 
-  // 蓝牙下发 upgps：与 dtu-cmd 蓝牙模式一致，注入 deviceId/time/fwd，经已连接的蓝牙网关写出
-  _sendUpgpsViaBle(deviceId, cmdText, bleState) {
+  // 蓝牙下发 gps：与 dtu-cmd 蓝牙模式一致，注入 deviceId/time/fwd，经已连接的蓝牙网关写出
+  _sendGpsViaBle(deviceId, cmdText, bleState) {
     let msgObj
     try { msgObj = JSON.parse(cmdText) } catch (e) { msgObj = { cmd: 'gps', value: 0 } }
     const finalMsg = JSON.stringify({
@@ -843,7 +843,7 @@ Page({
           // 信号最好的 2 台中继：各发一条（消息都指向同一目标设备）
           console.log('[定位刷新] 信号最好的 2 台中继:',
             usableRelays.map(r => r.device.deviceId + '(RSSI:' + r.bestRssi + ')').join(', '))
-          that._sendUpgpsToRelays(usableRelays, targetDeviceId, cmdText)
+          that._sendGpsToRelays(usableRelays, targetDeviceId, cmdText)
         }, false)
       },
       fail: (err) => {
@@ -854,7 +854,7 @@ Page({
     })
   },
 
-  // 实际执行DTU发送：向中继的DTU下发给目标设备的 upgps 指令
+  // 实际执行DTU发送：向中继的DTU下发给目标设备的 gps 指令
   _doSendDTU(credDevice, targetDeviceId, cmdText) {
     let msgObj
     try {
@@ -893,9 +893,9 @@ Page({
     })
   },
 
-  // 定位刷新双中继发送：同一条 upgps 指令经信号最好的至多 2 台中继各发送一条
-  // 统一管理完成提示，避免多次 showLoading/hideLoading 互相干扰（loading 由 _autoSendUpgps 统一开启）
-  _sendUpgpsToRelays(relayList, targetDeviceId, cmdText) {
+  // 定位刷新双中继发送：同一条 gps 指令经信号最好的至多 2 台中继各发送一条
+  // 统一管理完成提示，避免多次 showLoading/hideLoading 互相干扰（loading 由 _autoSendGps 统一开启）
+  _sendGpsToRelays(relayList, targetDeviceId, cmdText) {
     const total = relayList.length
     let done = 0
     const failed = []

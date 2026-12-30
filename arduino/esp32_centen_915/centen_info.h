@@ -6,7 +6,7 @@
 /* 1001 */
 
 /* On-demand only. One small cursor instead of storing twelve JSON messages. */
-enum { INFO_LAST = 12, INFO_GAP_MS = 2000, INFO_DEADLINE_MS = 120000 };
+enum { INFO_LAST = 13, INFO_GAP_MS = 2000, INFO_DEADLINE_MS = 120000 };
 typedef struct {
     uint32_t start, last;
     uint8_t item, all, sent;
@@ -49,7 +49,7 @@ static unsigned relay_query_next(RelayQuery *q, uint32_t now, int ready, uint32_
 /* All time-dependent values describe the instant this item is produced.
  * Preserve INFO, ICCID and IMSI for older clients, including the 0T placeholder. */
 typedef struct {
-    const char *name, *version, *board, *iccid, *imsi, *cfg, *center, *batch;
+    const char *name, *version, *board, *iccid, *imsi, *cfg, *center, *batch, *filt;
     uint32_t freqHz, count, now, uptimeSec, remainingSec;
     unsigned power, rfOn, synced, queued, cached, limit, pending;
     int csq;
@@ -99,6 +99,9 @@ static int relay_info_frame(char *out, size_t size, unsigned item,
     case 12:
         n = snprintf(out,size,"8|%s|dtu|%d,%u,%lu|",id,
                      s->csqKnown ? v->csq : -1,v->queued,(unsigned long)s->dropped);
+        break;
+    case 13:
+        n = snprintf(out,size,"8|%s|filt|%s|",id,v->filt ? v->filt : "");
         break;
     default: return 0;
     }

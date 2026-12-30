@@ -205,7 +205,7 @@ function install(ctx, src, functions) {
     const scenario = txScenario({ withRx: 0, doneAt });
     if (doneAt == null) { assert.throws(scenario.run, /reset:TX/); cases++; }
     else scenario.run();
-    check(scenario.windows.length === 0, 'auxiliary/UPGPS TX never opens RX');
+    check(scenario.windows.length === 0, 'auxiliary/GPS TX never opens RX');
     check(scenario.state.txTimeoutNeedReport === 0, 'non-windowed TX cannot queue timeout diagnostic');
     check(scenario.elapsed() === (doneAt == null ? 5000 : doneAt + 7),
       'non-windowed TX keeps normal IRQ wait and 5-second reset');
@@ -221,7 +221,7 @@ function install(ctx, src, functions) {
   }
   check(body(main, 'OnMaster').includes('loraTx(tx_msg, 1u);'), 'periodic time report enables RX fallback');
   check(body(main, 'sendGpsPositionMessage').includes('loraTx(tx_msg, useGpsType);'),
-    'periodic GPS enables fallback while UPGPS retains no-window policy');
+    'periodic GPS enables fallback while GPS retains no-window policy');
   for (const name of ['sendCenterMessage', 'sendConfigMessage', 'sendResetInfoMessage', 'sendReadInfoMessage', 'sendTxTimeoutWarning'])
     check(body(main, name).includes('loraTx(tx_msg, 0u);'), 'auxiliary TX unchanged ' + name);
 
@@ -487,20 +487,20 @@ check(!main.includes('gpsCheckBattery') && !main.includes('batteryTick'),'period
 for(const name of ['gpsRunContinuous','gpsWaitForFix'])
   check(body(main,name).includes('if (!gpsBatteryOk()) return 0u;') && !body(main,name).includes('GetBatteryPercent'),'GPS tasks check cached battery only at entry');
 check(!body(main,'linkSilenceCheck').includes('cachedBatteryPercent'),'low battery does not disable link supervision');
-// Actual upgps command branch rejects both single and continuous requests low.
+// Actual gps command branch rejects both single and continuous requests low.
 const parser=body(main,'parse_rx_message');
-const commandStart=parser.indexOf('else if (strcmp(fields[2], "upgps")');
+const commandStart=parser.indexOf('else if (strcmp(fields[2], "gps")');
 const commandEnd=parser.indexOf('        /* sendmode:',commandStart);
 assert(commandStart>=0 && commandEnd>commandStart);
 const command=js(parser.slice(commandStart,commandEnd).replace(/^else if/,'if'));
 for(const battery of [29,30])for(const minutes of [0,1,60]){
   const cmdctx=vm.createContext({GPS_MIN_BATTERY_PCT:minimum,cachedBatteryPercent:battery,
-    fields:['9','v3-5','upgps',String(minutes)],field_count:4,strcmp:(a,b)=>a===b?0:1,
+    fields:['9','v3-5','gps',String(minutes)],field_count:4,strcmp:(a,b)=>a===b?0:1,
     cmdIsForMe:()=>1,atoi:s=>parseInt(s,10),GPS_CONT_MAX_MIN:60,GPS_CONT_INTERVAL_SEC:180,
     gpsSearchMaxMs:240000,gpsContTotalMin:0,gpsWaitReport:0,printf:()=>{}});
   install(cmdctx,main,[['gpsBatteryOk','']]);
   vm.runInContext('do {'+command+'} while(0);',cmdctx);
-  check(cmdctx.gpsWaitReport===(battery>=30?1:0) && cmdctx.gpsContTotalMin===(battery>=30?minutes:0),'upgps battery policy '+battery+'/'+minutes);
+  check(cmdctx.gpsWaitReport===(battery>=30?1:0) && cmdctx.gpsContTotalMin===(battery>=30?minutes:0),'gps battery policy '+battery+'/'+minutes);
 }
 for(const battery of [29,30]){
   const writes=[];
@@ -622,7 +622,7 @@ check(scheduleCase(h(19,0,5),600,5,30,null,3)===h(19,0,10),'startup fast period 
 // pre-change bodies instead of comparing against the November 23 snapshot.
 const beforeSchedule=read('backups/rx_fallback_20261127/Core/Src/main.c');
 for(const name of ['gpsRunContinuous','gpsWaitForFix','gpsSearchAndReport'])
-  check(body(main,name)===body(beforeSchedule,name),'UPGPS timing function unchanged '+name);
+  check(body(main,name)===body(beforeSchedule,name),'GPS timing function unchanged '+name);
 check(body(main,'sendGpsPositionMessage').includes('if (useGpsType) markPeriodicReport();'),'type 5 never updates ordinary TX anchor');
 for(const useType1 of [0,1])for(const fail of [false,true]){
   const sender=vm.createContext({TX_LEN:64,MSG_TYPE_GPS:1,MSG_TYPE_UP_GPS:5,
@@ -660,18 +660,18 @@ function trackingTrace(jumps,noFix){
       return noFix?0:1;}});
   installSchedule(context);install(context,main,[['gpsBatteryOk',''],['gpsRunContinuous','totalMin,useGpsType']]);
   const result=vm.runInContext('gpsRunContinuous(10,0)',context,{timeout:5000});
-  check(context.periodicLastRtc===90,'UPGPS and sync never refresh ordinary TX anchor');
+  check(context.periodicLastRtc===90,'GPS and sync never refresh ordinary TX anchor');
   return {trace,tick,result};
 }
 for(const noFix of [false,true])
   check(JSON.stringify(trackingTrace(false,noFix))===JSON.stringify(trackingTrace(true,noFix)),
-    'UPGPS interval/deadline unchanged by repeated wall time corrections '+noFix);
+    'GPS interval/deadline unchanged by repeated wall time corrections '+noFix);
 // Retain the current three-second radio preparation policy.
 const beforeWake=beforeSchedule;
 const stopWithoutGpio = stop.replace(/  LowPower_(?:PrepareStop|AfterStop)\(\);\r?\n/g,'');
 check(stopWithoutGpio===body(beforeWake,'enterStopUntil'),'GPIO hooks preserve original STOP logic and first-sleep flashing window');
 for(const name of ['gpsRunContinuous','gpsWaitForFix','gpsSearchAndReport'])
-  check(body(main,name)===body(beforeWake,name),'wake optimization cannot alter UPGPS timing '+name);
+  check(body(main,name)===body(beforeWake,name),'wake optimization cannot alter GPS timing '+name);
 const radioLead=Number(main.match(/#define RADIO_WAKE_LEAD_SEC (\d+)u/)[1]);
 check(radioLead===3 && !main.includes('for (int i = 5; i > 0; i--)'),'current three-second TCXO preparation without fixed five-second delay');
 const wakeStart=main.indexOf('      uint8_t  timelyGps   = gpsNeededTimelyAt(nextTxTimestamp);');
@@ -722,7 +722,7 @@ for(const scenario of [
 }
 const beforeDeferredRadio=beforeSchedule;
 for(const name of ['gpsRunContinuous','gpsWaitForFix','gpsSearchAndReport'])
-  check(body(main,name)===body(beforeDeferredRadio,name),'deferred radio preserves UPGPS timing '+name);
+  check(body(main,name)===body(beforeDeferredRadio,name),'deferred radio preserves GPS timing '+name);
 check(stopWithoutGpio===body(beforeDeferredRadio,'enterStopUntil'),'GPIO hooks preserve deferred-radio STOP scheduling');
 check(!body(main,'gpsPreSearch').includes('loraInitFirstTime'),'automatic search never initializes radio internally');
 const summary={passed:cases,scope:'source-derived RTC/IRQ/sleep decision regressions; no board execution'};

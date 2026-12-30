@@ -61,6 +61,7 @@
       <button class="quick-btn {{quickSelected === 25 ? 'quick-active' : ''}}" wx:if="{{scope !== 'all'}}" bindtap="onQuickRelayName">📝 修改设备名</button>
       <button class="quick-btn {{quickSelected === 4 ? 'quick-active' : ''}}" bindtap="onQuickDebug">🐛 开关Debug</button>
       <button class="quick-btn {{quickSelected === 30 ? 'quick-active' : ''}}" bindtap="onQuickRaw">📢 明文广播</button>
+      <button class="quick-btn {{quickSelected === 31 ? 'quick-active' : ''}}" bindtap="onQuickFilter">🚫 上报过滤</button>
       <button class="quick-btn" wx:if="{{useBle}}" bindtap="onOpenWifiModal">📶 设置WiFi</button>
     </view>
   </view>

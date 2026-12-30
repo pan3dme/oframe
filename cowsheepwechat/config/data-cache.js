@@ -580,7 +580,7 @@ function getEffectiveDeviceConfig(deviceId, netConfig) {
 
 // 解析设备配置记录，返回 deviceId → { lorastr, reportInterval, mainPeriodMin, isDormant, powerOnTime, powerWin, gpsWin }
 // 该结构既供 device.js 设备列表使用，也供 dtu-cmd / relay-dtu-cmd 弹框预填使用
-// 同一 deviceId 有多条记录时不再"后写覆盖"（返回顺序不稳定会导致 upgps value 来回跳），
+// 同一 deviceId 有多条记录时不再"后写覆盖"（返回顺序不稳定会导致 gps value 来回跳），
 // 而是固定选择：① 第3段含逗号的真配置格式优先 ② 时间最新的优先
 function _parseDeviceConfigRecords(data) {
   let rawList = []
@@ -889,7 +889,7 @@ function _parseTimeToTs(rawTime) {
   return (isNaN(t) || t <= 0) ? 0 : t
 }
 
-// ==================== 上报GPS(upgps)取值：按目标设备工作周期/大周期 ====================
+// ==================== 上报GPS(gps)取值：按目标设备工作周期/大周期 ====================
 // 设备配置 lorastr 第3段(按|分)再按,分：
 //   [0]上报周期(分钟，工作/开机时间内GPS上报间隔) [1]开机时间代号 [2]GPS工作时间代号 [,3]主周期参数(1-10 = 10-100分钟，非工作时间使用)
 // 例 "30,0M,3t,6"：工作时间内按 30 分钟，不在工作时间(大周期)按 6*10=60 分钟
@@ -925,12 +925,12 @@ function parseDeviceConfigLorastr(configLorastr) {
 }
 
 /**
- * 当前应生效的 GPS 上报间隔（分钟），供 {"cmd":"upgps","value":X} 使用
+ * 当前应生效的 GPS 上报间隔（分钟），供 {"cmd":"gps","value":X} 使用
  * 工作周期(在开机时间窗口内) → 上报周期(cfg[0]，如30分钟)
  * 大周期(不在开机时间)     → 主周期(cfg[3]*10，如6*10=60分钟)，未配置主周期时回退上报周期
  * 无配置/无法解析 → 0（保持旧逻辑，不改变设备行为）
  */
-function calcUpgpsValue(configLorastr, now) {
+function calcGpsValue(configLorastr, now) {
   const cfg = parseDeviceConfigLorastr(configLorastr)
   if (!cfg.reportIntervalMin && !cfg.mainPeriodMin) return 0
   const d = now ? new Date(now) : new Date()
@@ -951,15 +951,15 @@ function calcUpgpsValue(configLorastr, now) {
 }
 
 /**
- * 取指定设备当前应使用的 upgps value（分钟）；无配置返回 0
+ * 取指定设备当前应使用的 gps value（分钟）；无配置返回 0
  * 先读缓存，缓存无该设备时再从网络配置表取
  */
-function getUpgpsValue(deviceId, callback) {
+function getGpsValue(deviceId, callback) {
   const cached = getCachedDeviceConfig(deviceId)
   if (cached && cached.lorastr) {
-    const v = calcUpgpsValue(cached.lorastr)
+    const v = calcGpsValue(cached.lorastr)
     if (v > 0) {
-      console.log('[upgps] 设备 ' + deviceId + ' 上报间隔(缓存): ' + v + ' 分钟, 配置=' + cached.lorastr)
+      console.log('[gps] 设备 ' + deviceId + ' 上报间隔(缓存): ' + v + ' 分钟, 配置=' + cached.lorastr)
       if (callback) callback(v)
       return
     }
@@ -967,31 +967,31 @@ function getUpgpsValue(deviceId, callback) {
   getDeviceConfigAll((data) => {
     const map = (data && data.configMap) || {}
     const cfg = map[deviceId]
-    const v = calcUpgpsValue((cfg && cfg.lorastr) || '')
-    console.log('[upgps] 设备 ' + deviceId + ' 上报间隔: ' + v + ' 分钟(工作周期/大周期判定), 配置=' + ((cfg && cfg.lorastr) || '无'))
+    const v = calcGpsValue((cfg && cfg.lorastr) || '')
+    console.log('[gps] 设备 ' + deviceId + ' 上报间隔: ' + v + ' 分钟(工作周期/大周期判定), 配置=' + ((cfg && cfg.lorastr) || '无'))
     if (callback) callback(v)
   }, false)
 }
 
 /**
- * 生成 upgps 指令文本：优先用调用方内存中已解析的配置 lorastr（免网络），
+ * 生成 gps 指令文本：优先用调用方内存中已解析的配置 lorastr（免网络），
  * 其次查全局配置缓存/网络，取不到配置时 value 保持 0
  * @param {string} deviceId - 目标设备ID
  * @param {string} localLorastr - 页面内存中的设备配置 lorastr（可为空）
  * @param {function} callback - (cmdText)
  */
-function resolveUpgpsCmdText(deviceId, localLorastr, callback) {
+function resolveGpsCmdText(deviceId, localLorastr, callback) {
   if (!deviceId) {
     if (callback) callback(JSON.stringify({ cmd: 'gps', value: 0 }))
     return
   }
-  const localVal = calcUpgpsValue(localLorastr || '')
+  const localVal = calcGpsValue(localLorastr || '')
   if (localVal > 0) {
-    console.log('[upgps] 设备 ' + deviceId + ' 上报间隔(内存配置): ' + localVal + ' 分钟')
+    console.log('[gps] 设备 ' + deviceId + ' 上报间隔(内存配置): ' + localVal + ' 分钟')
     if (callback) callback(JSON.stringify({ cmd: 'gps', value: localVal }))
     return
   }
-  getUpgpsValue(deviceId, (v) => {
+  getGpsValue(deviceId, (v) => {
     if (callback) callback(JSON.stringify({ cmd: 'gps', value: v || 0 }))
   })
 }
@@ -1497,9 +1497,9 @@ module.exports = {
   getEffectiveDeviceConfig,
   setDeviceConfigById,
   parseDeviceConfigLorastr,
-  calcUpgpsValue,
-  getUpgpsValue,
-  resolveUpgpsCmdText,
+  calcGpsValue,
+  getGpsValue,
+  resolveGpsCmdText,
   getRoadListFromCache,
   refreshRoadList,
   clearRoadCache,

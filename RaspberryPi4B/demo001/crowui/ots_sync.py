@@ -372,6 +372,7 @@ class DeviceLogSyncer:
         'rst':       ('开机复位上报', '每次开机自动'),
         'ack':       ('指令确认帧', 'debug=1 指令回包'),
         'test':      ('干扰测试帧', 'TEST_SEND 测试机'),
+        'filt':      ('中继上报过滤', 'filt 指令回包 / info 13'),
     }
     _TYPE8_KIND_KEYS = set(TYPE8_KINDS)
     # 兼容旧/新固件标识符：COORD→coord，RXW→txrx，MAPCT/cent→coord，err→errstat，extm→extendtime

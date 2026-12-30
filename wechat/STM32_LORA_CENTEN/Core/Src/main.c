@@ -216,6 +216,7 @@ static uint32_t rtcSendCount = 0;    // 对时上报计数??
 static uint8_t localTxPower = DEFAULT_PWR; /* Persisted with the complete settings snapshot. */
 static uint32_t currentFreqHz = DEFAULT_FREQ; /* lorahz: saved separately, applied on RF wake */
 static uint16_t cacheLimit = 100u;  /* LoRa replay cache limit (10~100), persisted separately */
+static char loraFilter[8] = ""; /* uplink device-name prefix filter (case-insensitive, ""=all) */
 static int batteryValue = 85;    /* 电量(%): 每次对时上报前 ADC 实测刷新，初值 85 */
 static char configStr[32] = "30,0M,0M"; // 默认配置: 30分钟上报周期,开机时间0M,接收时间0M（可通过DTU修改）??
 static char centerStr[32] = "";      // 农场中心坐标 "lat,lng"（空=未设置）
@@ -263,6 +264,12 @@ static uint32_t dtuLastSendTick = 0; // 上次发送时间戳（用??100ms 间隔控制??
 #define CACHE_REC_OFF   352u
 #define CACHE_MAGIC     0x48434143u /* "CACH" */
 #define CACHE_COMMIT    0x4B434143u /* "CACK" */
+
+/* uplink device-name prefix record: 16 bytes at +368 in the config page.
+ * Layout: magic(4) + prefix(8, NUL-terminated) + commit(4). */
+#define FILT_REC_OFF    368u
+#define FILT_MAGIC      0x544C4946u /* "FILT" */
+#define FILT_COMMIT     0x544C4631u /* "FIL1" */
 
 typedef struct {
   uint32_t magic;    /* NAME_MAGIC */
@@ -341,6 +348,7 @@ static void printf_logo(void);   // 打印工程信息 Logo
 static int device_name_valid(const char *name); /* bindDeviceId value check */
 static void loadNameFromFlash(void);            /* bound name from Flash */
 static void OnSlave(void);       // LoRa 从机接收处理函数
+static uint8_t lora_filter_accept(const char *frame); /* uplink device-name prefix gate */
 static void lora_rf_sleep(void);   // 关闭 LoRa 射频（深度休眠）
 static uint8_t lora_rf_wake(void); // 唤醒 LoRa 射频并恢复接??
 /* do_tx_send() 已随 MODE_TX 一并删除（无触发源??*/
@@ -682,7 +690,7 @@ static void OnSlave(void) {
       return;
     }
     if (local_buf[0] < '1' || local_buf[0] > '9' || local_buf[1] != '|') {
-      handle_raw_rx_frame(local_buf, local_rssi - 256, (int)local_snr);
+      handle_raw_rx_frame((const char *)local_buf, local_rssi - 256, (int)local_snr);
       return;
     }
     msgType = local_buf[0] - '0';
@@ -716,6 +724,7 @@ static void OnSlave(void) {
     printf("[LoRa RX] rssi=%d snr=%d len=%u %s\r\n",
            local_rssi - 256, (int)local_snr, local_size, local_buf);
     loraLastRxTick = HAL_GetTick();  // 静默看门狗：收到有效 LoRa 帧，刷新基准
+    if (!lora_filter_accept(report)) return;
     /* Cache only real uplinks. Never echo type 3 relay fragments or downlinks. */
     if (msgType == MSG_TYPE_TIME || msgType == MSG_TYPE_GPS ||
         msgType == MSG_TYPE_UP_GPS || msgType == MSG_TYPE_CONFIG ||
@@ -1566,6 +1575,44 @@ static uint16_t cache_record_read(uint32_t address) {
   return 0;
 }
 
+static uint8_t filter_record_read(uint32_t address, char *out, size_t size) {
+  const uint8_t *p = (const uint8_t *)(address + FILT_REC_OFF);
+  uint32_t magic = *(const uint32_t *)p;
+  uint32_t commit = *(const uint32_t *)(p + 12u);
+  size_t n = 0;
+  if (magic != FILT_MAGIC || commit != FILT_COMMIT) return 0;
+  while (n < 7u && p[4u + n]) {
+    unsigned char ch = p[4u + n];
+    if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+          (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')) return 0;
+    ++n;
+  }
+  if (p[4u + n] != 0 || size <= n) return 0;
+  memcpy(out, p + 4u, n + 1u);
+  return 1;
+}
+
+/* Case-insensitive prefix match on the device name (seg[1]) of a LoRa uplink.
+ * Empty filter accepts everything. Relay's own reports bypass this gate. */
+static uint8_t lora_filter_accept(const char *frame) {
+  const char *dev, *p;
+  size_t plen, i;
+  if (!loraFilter[0]) return 1u;
+  if (!frame || frame[0] < '1' || frame[0] > '9' || frame[1] != '|') return 1u;
+  dev = frame + 2;
+  p = dev;
+  while (*p && *p != '|') ++p;
+  plen = strlen(loraFilter);
+  if ((size_t)(p - dev) < plen) return 0u;
+  for (i = 0; i < plen; ++i) {
+    char a = dev[i], b = loraFilter[i];
+    if (a >= 'a' && a <= 'z') a = (char)(a - 'a' + 'A');
+    if (b >= 'a' && b <= 'z') b = (char)(b - 'a' + 'A');
+    if (a != b) return 0u;
+  }
+  return 1u;
+}
+
 static uint8_t flash_program_hwords(uint32_t addr, const uint8_t *bytes,
                                     uint32_t len) {
   uint32_t off;
@@ -1582,17 +1629,20 @@ static uint8_t flash_save_all(void) {
   FLASH_EraseInitTypeDef eraseInit = {0};
   uint32_t pageError, address, oldFreq;
   uint16_t oldCache;
+  char oldFilt[8] = "";
   const CentenSettingsRecord *old = (const CentenSettingsRecord *)configActiveAddr;
   uint8_t ok = 1;
   oldFreq = configActiveAddr ? freq_record_read(configActiveAddr) : 0;
   oldCache = configActiveAddr ? cache_record_read(configActiveAddr) : 0;
+  if (configActiveAddr) (void)filter_record_read(configActiveAddr, oldFilt, sizeof(oldFilt));
   centen_settings_prepare(&record, configStr, centerStr, deviceName,
                           localTxPower, configSequence + 1u);
   if (!centen_settings_valid(&record)) return 0;
   if (configActiveAddr && centen_settings_valid(old) &&
       strcmp(old->config, configStr) == 0 && strcmp(old->center, centerStr) == 0 &&
       strcmp(old->name, deviceName) == 0 && old->power == localTxPower &&
-      oldFreq == currentFreqHz && oldCache == cacheLimit) return 1;
+      oldFreq == currentFreqHz && oldCache == cacheLimit &&
+      strcmp(oldFilt, loraFilter) == 0) return 1;
   address = configActiveAddr == CONFIG_PAGE_A ? CONFIG_PAGE_B : CONFIG_PAGE_A;
   eraseInit.TypeErase = FLASH_TYPEERASE_PAGES;
   eraseInit.PageAddress = address;
@@ -1620,6 +1670,16 @@ static uint8_t flash_save_all(void) {
     cacheRec[3] = CACHE_COMMIT;
     if (ok && !flash_program_hwords(address + CACHE_REC_OFF,
                                     (const uint8_t *)cacheRec, sizeof(cacheRec))) ok = 0;
+  }
+  {
+    uint8_t filtRec[16];
+    uint32_t magic = FILT_MAGIC, commit = FILT_COMMIT;
+    memset(filtRec, 0, sizeof(filtRec));
+    memcpy(filtRec, &magic, 4u);
+    if (loraFilter[0]) strncpy((char *)filtRec + 4u, loraFilter, 7u);
+    memcpy(filtRec + 12u, &commit, 4u);
+    if (ok && !flash_program_hwords(address + FILT_REC_OFF,
+                                    filtRec, sizeof(filtRec))) ok = 0;
   }
   /* Settings commit is written last; frequency/cache records have their own commits. */
   if (ok && HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD,
@@ -1707,6 +1767,13 @@ static void loadConfigFromFlash(void) {
     if (!savedCache) savedCache = cache_record_read(CONFIG_PAGE_A);
     if (!savedCache) savedCache = cache_record_read(CONFIG_PAGE_B);
     if (savedCache) cacheLimit = savedCache;
+  }
+  {
+    char savedFilt[8] = "";
+    if (configActiveAddr && filter_record_read(configActiveAddr, savedFilt, sizeof(savedFilt))) {}
+    else if (filter_record_read(CONFIG_PAGE_A, savedFilt, sizeof(savedFilt))) {}
+    else if (filter_record_read(CONFIG_PAGE_B, savedFilt, sizeof(savedFilt))) {}
+    strcpy(loraFilter, savedFilt);
   }
   syncRelayCenter();
   loraSwOn = 1;
@@ -2177,7 +2244,7 @@ static void reportRelayItem(unsigned item, uint8_t cache) {
   RelayView v = {0};
   v.name = deviceName; v.version = DEMO_VER; v.board = "STM32";
   v.iccid = dtuIccidStr; v.imsi = dtuImsiStr;
-  v.cfg = configStr; v.center = centerStr;
+  v.cfg = configStr; v.center = centerStr; v.filt = loraFilter;
   v.freqHz = currentFreqHz; v.power = localTxPower; v.count = rtcSendCount;
   v.rfOn = loraSwOn; v.synced = dtuTimeValid; v.now = now;
   v.uptimeSec = uptimeSeconds; v.csq = dtuCsqRssi; v.queued = dtuQueueCount;
@@ -2455,6 +2522,36 @@ static void applyRelayCommand(char *cmd, char *val, uint32_t timeMin, const char
     centen_relay_set_limit(cacheLimit);
     if (!flash_save_all()) printf("[DTU] save fail\r\n");
     printf("[DTU] cache %u\r\n", (unsigned int)lim);
+  } else if (strcmp(cmd, "filt") == 0) {
+    /* value = device-name prefix (V3/V4/..., case-insensitive), "" = all.
+     * Applies only to received LoRa uplinks; this relay's own reports pass. */
+    char prefix[8];
+    size_t n = val ? strlen(val) : 0;
+    uint8_t ok = 1;
+    size_t i;
+    if (n >= sizeof(prefix)) ok = 0;
+    else {
+      for (i = 0; i < n; ++i) {
+        unsigned char ch = (unsigned char)val[i];
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+              (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')) { ok = 0; break; }
+      }
+    }
+    if (!ok) {
+      printf("[DTU] filt bad\r\n");
+    } else {
+      if (n) memcpy(prefix, val, n);
+      prefix[n] = '\0';
+      memcpy(loraFilter, prefix, n + 1u);
+      if (!flash_save_all()) printf("[DTU] save fail\r\n");
+      printf("[DTU] filt %s\r\n", loraFilter[0] ? loraFilter : "(all)");
+      {
+        char ack[64];
+        snprintf(ack, sizeof(ack), "8|%s|filt|%s|", (char *)deviceName,
+                 loraFilter[0] ? loraFilter : "");
+        sendToDtu(ack, 0, 0);
+      }
+    }
   } else if (strcmp(cmd, "ren") == 0) {
     /* realyname 更换设备名字 */
     /* value 格式: "v3-10=v3-11"  ?? 目标设备=v3-10, 新名??v3-11 */

@@ -23,7 +23,7 @@ from crowui.wx_api import WxApi
 
 _PERIOD_RANGE = [5, 10, 15, 30, 60]                      # 上报周期档位（分钟，5-60）
 _MAIN_PERIOD_RANGE = [i * 10 for i in range(1, 11)]      # 主周期 10-100 分钟（参数1-10）
-_UPGPS_CYCLE = [0, 1, 10, 59]                            # 上报GPS循环取值
+_GPS_CYCLE = [0, 1, 10, 59]                            # 上报GPS循环取值
 _READINFO_CYCLE = ['0', '1', '2']                        # 获取信息循环取值
 
 
@@ -263,8 +263,8 @@ class CmdPage(QWidget):
         self.notify = notify or (lambda msg: print('[指令]', msg))
         self._device_rows = []
         self._is_relay = False
-        # 快捷指令循环/切换状态（对标 upgpsIndex/sendmodeValue/...）
-        self._upgps_idx = 0
+        # 快捷指令循环/切换状态（对标 gpsIndex/sendmodeValue/...）
+        self._gps_idx = 0
         self._readinfo_idx = -1
         self._sendmode_val = 0
         self._searchtime_val = 1       # 搜星时间：下一次点击将发送的 value
@@ -411,7 +411,7 @@ class CmdPage(QWidget):
             ]
         else:
             defs = [
-                ('📍 上报GPS', 'upgps', self._quick_upgps),
+                ('📍 上报GPS', 'gps', self._quick_gps),
                 (f'📶 上报模式({self._sendmode_val})', 'sendmode', self._quick_sendmode),
                 ('📍 位置跟踪', 'b', self._quick_b),
                 ('ℹ️ 获取信息', 'readinfo', self._quick_readinfo),
@@ -470,10 +470,10 @@ class CmdPage(QWidget):
         except ValueError:
             return 0
 
-    def _quick_upgps(self):
-        val = _UPGPS_CYCLE[self._upgps_idx % len(_UPGPS_CYCLE)]
-        self._upgps_idx += 1
-        self._fill_cmd({'cmd': 'upgps', 'value': val}, 'upgps')
+    def _quick_gps(self):
+        val = _GPS_CYCLE[self._gps_idx % len(_GPS_CYCLE)]
+        self._gps_idx += 1
+        self._fill_cmd({'cmd': 'gps', 'value': val}, 'gps')
 
     def _quick_sendmode(self):
         self._sendmode_val = 1 if self._sendmode_val == 0 else 0

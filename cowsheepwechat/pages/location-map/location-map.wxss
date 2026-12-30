@@ -52,8 +52,8 @@ page {
   width: 100%;
 }
 
-/* 左上角：请求设备上报定位（向DTU发送 upgps 指令，样式与右下功能按钮一致） */
-.upgps-btn {
+/* 左上角：请求设备上报定位（向DTU发送 gps 指令，样式与右下功能按钮一致） */
+.gps-btn {
   position: fixed;
   left: 20rpx;
   top: 200rpx;
@@ -69,17 +69,17 @@ page {
   z-index: 999;
 }
 
-.upgps-btn:active {
+.gps-btn:active {
   background: rgba(230, 230, 230, 0.95);
 }
 
-.upgps-icon {
+.gps-icon {
   font-size: 32rpx;
   color: #333;
   line-height: 1;
 }
 
-.upgps-label {
+.gps-label {
   font-size: 16rpx;
   color: #666;
   margin-top: 2rpx;
