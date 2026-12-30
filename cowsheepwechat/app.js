@@ -6,16 +6,7 @@ App({
     console.log("🐂 牛羊GPS小程序运行中1234")
     // 初始化登录状态：读取本地登录记录 + 获取 wx.login code
     this.initLogin()
-    // 恢复 3 张表的本地持久化缓存（设备/同步/配置），保证冷启动有数据 + 断网时使用本地数据
-    // 使用 require 而非顶部 import：data-cache.js 内部惰性调用 getApp()，需在 App() 注册后执行
-    // 显式传入 this.globalData：onLaunch 阶段 getApp() 可能返回 undefined，
-    // 若让 data-cache 自行取 App 会把缓存写进临时对象而丢失
-    try {
-      const dataCache = require('./config/data-cache.js')
-      dataCache.restoreFromStorage(this.globalData)
-    } catch (e) {
-      console.error('[app] 恢复持久化缓存失败:', e)
-    }
+    // 业务缓存由 data-cache 在登录确认后按 wechatid 惰性加载。
   },
 
   // 初始化登录：读取本地登录记录/自动登录开关到全局，并获取 wx.login 临时凭证 code

@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from crowui import centen_wifi
 from crowui.centen_ble import CentenBleServer
-from crowui.centen_core import CentenCore, encode_wire
+from crowui.centen_core import (CentenCore, encode_wire, relay_info_frame,
+                                uplink_filter_accept, uplink_filter_valid)
 
 
 class RelaySignalTest(unittest.TestCase):
@@ -70,13 +71,15 @@ class RelaySignalTest(unittest.TestCase):
             c = self.c
             c.freq_hz = band * 1000000
             ble = CentenBleServer(c)
-            self.assertEqual(ble.adv_name, 'v3-113(PI%d)' % band)
+            self.assertEqual(ble.adv_name, 'v3-113（%d）' % band)
             c.set_ble_alias(ble.adv_name)
             self.assertTrue(c.ble_alias_match(ble.adv_name))
+            wire = ''.join(chr(ord(ch) & 0xFF) for ch in ble.adv_name)
+            self.assertTrue(c.ble_alias_match(wire))
             other = 915 if band == 433 else 433
-            for wrong in ('v3-113(pi%d)' % band, 'v3-113-PI（%d）' % band,
-                          'v3-113（%d）' % band, 'v3-113-PI', 'v3-113(PI%d)' % other,
-                          'v3-114(PI%d)' % band):
+            for wrong in ('v3-113(%d)' % band, 'v3-113(pi%d)' % band,
+                          'v3-113-PI（%d）' % band, 'v3-113-PI',
+                          'v3-113（%d）' % other, 'v3-114（%d）' % band):
                 self.assertFalse(c.ble_alias_match(wrong))
             self.assertEqual(c.name, 'v3-113')
 
@@ -92,12 +95,13 @@ class RelaySignalTest(unittest.TestCase):
                 c.now_ms = lambda: tick
                 c.enqueue_ble_link(True)
                 raw = json.dumps(dict(cmd='info', value='0', time=0,
-                                      deviceId=c.ble_alias), separators=(',', ':')).encode()
-                cut = raw.index(b'(PI') + 1
+                                      deviceId=c.ble_alias), ensure_ascii=False,
+                                 separators=(',', ':')).encode('utf-8')
+                cut = raw.index('（'.encode('utf-8')) + 1
                 c.enqueue_ble_rx(raw[:cut])
                 c.enqueue_ble_rx(raw[cut:])
                 c.service_ble_rx()
-                for _ in range(13):
+                for _ in range(14):
                     c.service_relay_info()
                     c.service_ble_notify()
                     tick += 2000
@@ -106,10 +110,10 @@ class RelaySignalTest(unittest.TestCase):
                 frames = [json.loads(s)['params']['lorainfo'] for s in replies]
                 self.assertEqual([f.split('|')[2] for f in frames],
                                  ['INFO','ICCID','IMSI','state','rssi','cfg','cent',
-                                  'txrx','err','cache','batch','dtu'])
+                                  'txrx','err','cache','batch','dtu','filt'])
                 self.assertIn('|%dHZ|' % band, frames[0])
                 self.assertEqual(c.freq_hz, band * 1000000)
-                self.assertEqual(c.ble_alias, 'v3-113(PI%d)' % band)
+                self.assertEqual(c.ble_alias, 'v3-113（%d）' % band)
 
     def test_pi_name_info_over_ble(self):
         c = self.c
@@ -122,13 +126,50 @@ class RelaySignalTest(unittest.TestCase):
     def test_cached_name_only_for_this_ble_relay(self):
         c = self.c
         c.set_ble_alias(CentenBleServer(c).adv_name)
-        cmd = dict(cmd='info', value='1', time=0, deviceId='v3-113(PI433)')
+        cmd = dict(cmd='info', value='1', time=0, deviceId=c.ble_alias)
         self.assertIsNone(c.parse_command(json.dumps(cmd), with_scope=False))
-        for wrong in ('v3-114-PI（915）', 'v3-113-PI（868）', 'v3-113-PI（915）extra'):
+        self.assertIsNotNone(c.parse_command(json.dumps(cmd), with_scope=True))
+        for wrong in ('v3-114（433）', 'v3-113-PI（915）', 'v3-113（915）extra'):
             self.assertIsNone(c.parse_command(json.dumps(dict(cmd, deviceId=wrong)), True))
         c.name = 'v3-212'
         c.set_ble_alias(CentenBleServer(c).adv_name)
         self.assertIsNone(c.parse_command(json.dumps(cmd), True))
+
+    def test_uplink_filter(self):
+        self.assertTrue(uplink_filter_valid('') and uplink_filter_valid('v3'))
+        self.assertFalse(uplink_filter_valid('v3|4'))
+        self.assertFalse(uplink_filter_valid('12345678'))
+        self.assertTrue(uplink_filter_accept('2|v4-1|1|', ''))
+        self.assertTrue(uplink_filter_accept('2|v3-108|1|', 'v3'))
+        self.assertTrue(uplink_filter_accept('2|V3-108|1|', 'v3'))
+        self.assertFalse(uplink_filter_accept('2|v4-108|1|', 'v3'))
+        self.assertFalse(uplink_filter_accept('2|v|1|', 'v3'))
+        self.assertTrue(uplink_filter_accept('name|v4-1', 'v3'))
+        c = self.c
+        c.now_ms = lambda: 1000
+        c.process_command_frame(json.dumps(dict(deviceId='v3-113', cmd='filt', value='v3', time=0)))
+        self.assertEqual(c.filt, 'v3')
+        self.assertEqual(self.sent[-1][0], '8|v3-113|filt|v3|')
+        self.assertEqual(c._report_view()['filt'], 'v3')
+        self.assertEqual(relay_info_frame(13, c._report_view(), c.stats),
+                         '8|v3-113|filt|v3|')
+        self.sent.clear()
+        c.on_lora_rx(encode_wire('2|v4-5|1798220000|90|1'), -90, 5)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(c.stats['uplinks'], 0)
+        c.on_lora_rx(encode_wire('2|v3-5|1798220000|90|1'), -90, 5)
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sent[0][0].startswith('2|v3-5|'))
+        self.assertEqual(c.stats['uplinks'], 1)
+        self.sent.clear()
+        c.process_command_frame(json.dumps(dict(deviceId='v3-113', cmd='filt', value='', time=0)))
+        self.assertEqual(c.filt, '')
+        self.assertEqual(self.sent[-1][0], '8|v3-113|filt||')
+        c.on_lora_rx(encode_wire('2|v4-5|1798220000|90|1'), -90, 5)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(c.stats['uplinks'], 2)
+        c.process_command_frame(json.dumps(dict(deviceId='v3-113', cmd='filt', value='v3|4', time=0)))
+        self.assertEqual(c.filt, '')
 
     def test_rename_from_ble(self):
         c = self.c

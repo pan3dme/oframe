@@ -10,7 +10,8 @@
 
 const API_URL = getApp().globalData.api_device_Url
 
-const SWAP_CACHE_KEY = 'battery_swap_cache_v5'
+const farm = require('../utils/farm-scope.js')
+const swapKey = owner => 'battery_swap_cache_v5_' + owner
 const PAGE_SIZE = 100 // 每页拉取记录数
 const MAX_PAGES_FIRST = 15 // 无缓存时首次扫描最多页数（最多1500条）
 const MAX_PAGES_UPDATE = 2 // 已有缓存后只扫描最近几页（最多200条）
@@ -26,7 +27,8 @@ const MIN_VALID_SWAP_TIME = Date.UTC(2025, 0, 1)
 
 function getSwapCache() {
   try {
-    const data = wx.getStorageSync(SWAP_CACHE_KEY)
+    const key = farm.owner()
+    const data = key && wx.getStorageSync(swapKey(key))
     if (data && data.devices) return data
   } catch (e) {
     console.error('[换电缓存] 读取失败:', e)
@@ -37,7 +39,8 @@ function getSwapCache() {
 function saveSwapCache(cache) {
   try {
     cache.updatedAt = Date.now()
-    wx.setStorageSync(SWAP_CACHE_KEY, cache)
+    const key = farm.owner()
+    if (key) wx.setStorageSync(swapKey(key), cache)
   } catch (e) {
     console.error('[换电缓存] 保存失败:', e)
   }
@@ -209,7 +212,9 @@ function updateDeviceRecords(cache, deviceId, summary) {
 
 function fetchAndAnalyze(deviceId, scanPages, cachedHighest, callback) {
   let allSamples = []
+  const requestFarm = farm.context()
   const fetchPage = (page) => {
+    if (!farm.same(requestFarm)) return
     wx.request({
       url: API_URL,
       method: 'POST',
@@ -267,7 +272,8 @@ function fetchAndAnalyze(deviceId, scanPages, cachedHighest, callback) {
  *   即电量最高的记录，其时间 = 上次上电/换电时间
  */
 function getLastSwap(deviceId, callback) {
-  if (!deviceId) {
+  const ctx = farm.context()
+  if (!deviceId || !farm.accepts(ctx,deviceId)) {
     if (callback) callback(null)
     return null
   }
@@ -288,8 +294,10 @@ function getLastSwap(deviceId, callback) {
   }
 
   fetchAndAnalyze(deviceId, scanPages, cachedSwap, (summary, scanned) => {
-    updateDeviceRecords(cache, deviceId, summary)
-    saveSwapCache(cache)
+    if (!farm.same(ctx)) return
+    const fresh = getSwapCache()
+    updateDeviceRecords(fresh, deviceId, summary)
+    saveSwapCache(fresh)
     const lastSwap = summary.highest || cachedSwap || null
     console.log('[换电分析]', deviceId, '扫描样本:', scanned,
       '最高电量(上次上电):', lastSwap ? Math.round(lastSwap.battery * 100) + '%@' + lastSwap.timeStr : '无',
@@ -338,7 +346,8 @@ function formatRelativeTime(time) {
  */
 function clearSwapCache() {
   try {
-    wx.removeStorageSync(SWAP_CACHE_KEY)
+    const key = farm.owner()
+    if (key) wx.removeStorageSync(swapKey(key))
   } catch (e) {
     console.error('[换电缓存] 清除失败:', e)
   }

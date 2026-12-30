@@ -6,9 +6,10 @@
 #define CENTEN_RX_RING_SIZE   1024u
 #define CENTEN_FRAME_SIZE     512u
 #define CENTEN_LORA_TX_MAX    36u
-#define CENTEN_DTU_QUEUE      5u
+/* Capacity aligned with STM32_LORA_CENTEN (DTU_QUEUE_SIZE=3, PENDING_CMD_MAX_SLOTS=16). */
+#define CENTEN_DTU_QUEUE      3u
 #define CENTEN_DTU_MSG_MAX    384u
-#define CENTEN_PENDING_MAX    30u
+#define CENTEN_PENDING_MAX    16u
 #define CENTEN_REPLY_JOBS     8u
 #define CENTEN_LORA_RX_MAX    96u
 

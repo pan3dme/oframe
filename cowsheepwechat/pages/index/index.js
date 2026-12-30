@@ -77,6 +77,7 @@ Page({
     console.log('设备详情首页 onLoad')
     if (!this._checkLogin()) return
     this._readSettings()
+    this._cacheRev = dataCache.cacheRevision()
     this._loadSelection(false)
   },
 
@@ -87,6 +88,15 @@ Page({
     }
     if (!this._checkLogin()) return
     this._readSettings()
+    const rev = dataCache.cacheRevision()
+    if (rev !== this._cacheRev) {
+      this._cacheRev = rev
+      this._recordSeq = (this._recordSeq || 0) + 1
+      this._pendingManage = false
+      this._lookingUpGps = false
+      this.setData({recordList:[],deviceInfo:null,type8Info:null,visionInfo:null,isRefreshing:false,isLoadingMore:false})
+      this._loadSelection(false)
+    }
     // 中继「（关机中）」：回到页面时刷新开DTU窗口状态，并启动边界自动刷新
     this._refreshInPowerOn()
     this._startWindowTimer()
@@ -229,6 +239,14 @@ Page({
       this.setData({ deviceInfo: null, recordList: [], showRecordTable: false, recordOffset: 0, isRefreshing: false, isLoadingMore: false })
     }
     this.setData({ hasSelected: true, selectedDeviceId: id, navTitle: '设备详情', loading: true })
+    // 离线首屏直接呈现同一农场的基础资料，网络回包再补充名称、配置和记录。
+    const cached = dataCache.getFarmDeviceCache()
+    const saved = cached && cached.recordList.find(r => r.deviceId === id)
+    if (saved) {
+      const info = Object.assign({inPowerOn:true},saved)
+      if (!relayRecords.isRelay(info)) info.ProductKey = ''
+      this.setData({deviceInfo:info})
+    }
     this._loadAll(id, force)
   },
 
@@ -250,7 +268,8 @@ Page({
       if (done) done(ok)
     }
     // 设备信息就绪后再拉记录列表
-    this.loadDeviceInfo(deviceId, force, () => {
+    this.loadDeviceInfo(deviceId, force, found => {
+      if (found === false) return finish(false)
       that.loadTodayRecords(0, finish)
     })
     this.loadDeviceConfig(deviceId, force)
@@ -273,7 +292,7 @@ Page({
       if (!deviceItem) {
         // 选中设备已不存在（可能被删除/隐藏），退回空状态引导重新选择
         this.setData({ hasSelected: false, selectedDeviceId: deviceId, deviceInfo: null, recordList: [], showRecordTable: false })
-        if (done) done()
+        if (done) done(false)
         return
       }
 
@@ -492,6 +511,7 @@ Page({
       if (callback) callback()
       return
     }
+    const rev = dataCache.cacheRevision()
     const seq = this._recordSeq = (this._recordSeq || 0) + 1
     const info = { limit: this.data.recordLimit, deviceId: deviceId, type: 0, offset: offset || 0, wechatid: getApp().getWechatId() }
     wx.request({
@@ -509,7 +529,9 @@ Page({
           if (callback) callback(false)
           return
         }
+        if (rev !== dataCache.cacheRevision()) return
         const newRecords = this._parseRecords(res.data)
+        if (!offset && !info.type) dataCache.rememberReports(deviceId,newRecords)
         // 记录返回后 type=8 缓存可能已更新（_parseRecords 内扫描），刷新版本号显示
         this._refreshType8Info()
         if (offset > 0) {
@@ -935,6 +957,8 @@ Page({
       cancelText: '取消',
       success: (res) => {
         if (!res.confirm) return
+        dataCache.endSession()
+        if (bleManager.getState().connected) bleManager.disconnect()
         // 清除本地登录记录与服务器用户数据
         try {
           wx.removeStorageSync('login_info')
@@ -1104,6 +1128,27 @@ Page({
       open(best.coord, best.rawTime, best.lorastr, best.upDateDevice, best.source)
       return
     }
+    // 首次进入还未打开地图时，也允许从只读历史找回最近一次有效定位。
+    if (this._lookingUpGps) return
+    if (info.visible && !info.ProductKey) {
+      const rev = dataCache.cacheRevision()
+      this._lookingUpGps = true
+      wx.showLoading({title:'核对最后定位…'})
+      const done = () => {
+        this._lookingUpGps = false
+        wx.hideLoading()
+        if (this.data.selectedDeviceId !== deviceId || dataCache.cacheRevision() !== rev) return
+        const point = dataCache.getCachedDeviceGps(deviceId)
+        if (point) open(point,point.rawTime,point.lorastr,point.upDateDevice,'历史定位')
+        else wx.showToast({title:'暂无有效定位点',icon:'none'})
+      }
+      dataCache.getDeviceGpsAll((data,ok) => {
+        if (ok && rev === dataCache.cacheRevision() && !dataCache.getCachedDeviceGps(deviceId)) {
+          dataCache.recoverGps([deviceId],null,done)
+        } else done()
+      })
+      return
+    }
     console.warn('[实时定位] 所有来源均无有效 1/5 定位:', deviceId,
       '| 蓝牙缓存:', bleGps ? (bleGps.rawTime || '-') : '无',
       '| device_gps缓存:', !!gpsRec,
@@ -1127,19 +1172,7 @@ Page({
   // 从 lorastr 第3段解析经纬度，如 "1|v4-22|26.52968,109.39078|1.0|5.1"
   // 仅接受定位(1)/跟踪(5)帧；与设备列表 _isInvalidGpsLorastr 口径一致：坐标 0,0 视为定位失败，返回 null
   _parseCoordFromLora(lorastr) {
-    if (!lorastr || lorastr === '-') return null
-    const segs = String(lorastr).split(/[｜|]/)
-    if (segs.length < 3 || !segs[2]) return null
-    const type = (segs[0] || '').trim()
-    if (type !== '1' && type !== '5') return null
-    const parts = segs[2].split(/[,，]\s*/)
-    if (parts.length < 2) return null
-    const lat = parseFloat(parts[0])
-    const lng = parseFloat(parts[1])
-    if (isNaN(lat) || isNaN(lng)) return null
-    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null
-    if (lat === 0 && lng === 0) return null
-    return { lat: lat, lng: lng }
+    return relayRecords.coordinates(lorastr)
   },
 
   // ========== 跳转 ==========
@@ -1429,7 +1462,7 @@ Page({
         }
         if (result && result.status === 'success') {
           wx.showToast({ title: result.msg || '更新成功', icon: 'success', duration: 1500 })
-          dataCache.clearCache()
+          dataCache.invalidateDeviceList()
           // 刷新当前选中的设备详情
           const id = this.data.selectedDeviceId || oldKey
           if (id) {

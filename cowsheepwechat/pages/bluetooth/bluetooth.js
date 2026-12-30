@@ -515,12 +515,12 @@ Page({
   onClearCache() {
     wx.showModal({
       title: '清理蓝牙缓存',
-      content: '确定清理所有蓝牙缓存吗？接收数据、[LORA RX] 历史记录都会被清空，且无法恢复。',
+      content: '仅清理当前农场的蓝牙接收记录。离线记录清理后无法恢复，其他农场和已训练的指纹不受影响。',
       confirmText: '清理',
       confirmColor: '#e64340',
       success: (res) => {
         if (!res.confirm) return
-        bleManager.clearAllCache()
+        if (!bleManager.clearAllCache()) return wx.showToast({title:'清理失败，请重试',icon:'none'})
         this._seenKeys = null   // 重置入场动画标记，避免清空后残留旧 key
         this._syncFromManager()
         wx.showToast({ title: '蓝牙缓存已清理', icon: 'success' })

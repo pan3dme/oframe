@@ -174,7 +174,8 @@ class _CentenWorker(QThread):
                               freq_hz=cfg['freq_hz'], radio=radio,
                               uplink=uplink, ble_notify=None,
                               log=lambda t: self._emit_log(t, '#1D2939'),
-                              persist=persist)
+                              persist=persist,
+                              filt=str(_load_setting('centen_filt', '') or ''))
             core.reboot_ext = restart_process
             core.wifi_alert = 0 if str(_load_setting('centen_walert', 1)) == '0' else 1
             self._core = core

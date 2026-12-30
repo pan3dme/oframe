@@ -1,0 +1,196 @@
+[2026-12-31 02:55:35] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 02:55:36] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 02:55:36] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:00:00] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:00:01] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:00:01] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:00:36] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:00:37] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:00:37] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:05:01] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:05:02] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:05:02] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:05:37] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:05:38] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:05:38] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:10:02] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:10:03] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:10:03] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:10:38] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:10:39] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:10:39] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:15:03] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:15:04] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:15:04] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:15:39] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:15:40] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:15:40] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:20:09] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:20:10] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:20:10] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:20:15] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:20:17] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:20:17] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:20:27] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:20:28] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:20:28] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:20:48] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:20:49] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:20:49] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+
+[2026-12-31 03:21:29] [BOOT] 中继线程异常 RECBOOT=103
+[2026-12-31 03:21:30] [RF] 中继异常: 未检测到 PAN3029：Reg0x04=0xFF
+[2026-12-31 03:21:30] 未检测到 PAN3029：Reg0x04=0xFF
+Traceback (most recent call last):
+  File "/home/pan/demo001/crowui/lora_page.py", line 139, in run
+    radio.open()
+    ~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/centen_radio.py", line 40, in open
+    self.radio.init()
+    ~~~~~~~~~~~~~~~^^
+  File "/home/pan/demo001/crowui/pan3029.py", line 650, in init
+    raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
+crowui.pan3029.Pan3029Error: 未检测到 PAN3029：Reg0x04=0xFF
+

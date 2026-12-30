@@ -3,7 +3,7 @@
 const farm = require('./farm-scope.js')
 const logs = require('./analysis-cache.js')
 const store = require('./range-store.js')
-const VERSION = 5
+const VERSION = 6
 let hot = null
 
 function pathFor(owner, days) {
@@ -30,7 +30,7 @@ function stamp(days, start, relays, bleToken = '') {
     } else if (!bleToken) {
       return ''
     }
-    return JSON.stringify([VERSION, ctx.key, days, path, size, modified, logs.generation(days), bleToken,
+    return JSON.stringify([VERSION, ctx.key, days, path, size, modified, logs.generation(days), [bleToken,logs.rangeStamp(days)],
       start, store.revision(), store.cutoffs(start), store.dismissed(start), Object.keys(relays).sort()])
   } catch (_) { return '' }
 }
@@ -75,6 +75,7 @@ function remember(model, payload, token) {
   const lastEvent = Object.create(null)
   for (const id of Object.keys(model.lastEvent)) lastEvent[id] = { type: model.lastEvent[id].type }
   const header = { owner: payload.owner, token, fetchedAt: payload.fetchedAt, fetchedAtMs: payload.fetchedAtMs,
+    recentCount:payload.recentCount || 0, supplemental:payload.supplemental || 0,
     model: { days: model.days, start: model.start, lastEvent, stats: model.stats,
       relayList: model.relayList, changes: model.changes }, results }
   hot = { model, header }

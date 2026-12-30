@@ -6,6 +6,7 @@ const STORAGE_KEY_SHOW_CONVERTED = require('../../utils/record-display.js').CONV
 const hdMap = require('../../utils/hd-map.js')
 const ADMIN_PASSWORD = '1234'
 const dataCache = require('../../config/data-cache.js')
+const analysisCache = require('../../utils/analysis-cache.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
 const wifiProvision = require('../../utils/wifi-provision.js')
 const bleManager = require('../../utils/ble-manager.js')
@@ -28,6 +29,7 @@ Page({
     wifiAlert: true,
     wifiStatusText: '未配置',
     wifiHasConfig: false,
+    cacheSummary: '',
     wifiOverrideCount: 0
   },
 
@@ -412,6 +414,7 @@ Page({
   },
 
   onShow() {
+    this._cacheSummary()
     // 从其他页面返回时重新读取设置，确保开关状态同步
     this._readSettings()
   },
@@ -481,14 +484,33 @@ Page({
 
   // 退出登录入口已移除（注销登入改在"设备详情"页功能按钮中）
 
-  // 清理所有数据库缓存
+  _cacheSummary() {
+    const devices = dataCache.getFarmDeviceCache()
+    const gps = dataCache.peek('deviceGpsCache')
+    const ids = new Set((devices && devices.recordList || []).map(r => r.deviceId))
+    const points = (gps && gps.gpsList || []).filter(r => ids.has(r.deviceId)).length
+    const ble = bleManager.getLoraRxList().length
+    let bytes = 0
+    for (const days of [1,2,7]) {
+      try {
+        const stat = wx.getFileSystemManager().statSync(analysisCache.cachePath(days))
+        bytes += Number((stat.stats || stat).size) || 0
+      } catch (_) { /* 当前农场没有这份日志 */ }
+    }
+    const size = bytes < 1048576 ? Math.ceil(bytes/1024) + ' KB' : (bytes/1048576).toFixed(1) + ' MB'
+    this.setData({cacheSummary:'本场设备 ' + ids.size + ' 台 · 有效定位 ' + points +
+      ' 台 · 蓝牙 ' + ble + ' 条 · 分析日志 ' + size})
+  },
+
+  // 仅清理当前农场可重新下载的业务缓存
   onClearCache() {
     wx.showModal({
       title: '确认清理',
-      content: '将清除所有本地数据库缓存（设备、牛羊、道路、地名），下次打开页面将重新拉取最新数据。',
+      content: '仅清理当前农场的设备、位置、电量、牛羊、道路和地名缓存。断网时无法重新下载。保留蓝牙历史、换电记录、分析日志、离线地图和指纹。',
       success: (res) => {
         if (res.confirm) {
-          dataCache.clearCache()
+          if (!dataCache.clearCache()) return wx.showToast({ title:'部分缓存未清理，请重试',icon:'none' })
+          this._cacheSummary()
           wx.showToast({ title: '缓存已清理', icon: 'success', duration: 1500 })
         }
       }

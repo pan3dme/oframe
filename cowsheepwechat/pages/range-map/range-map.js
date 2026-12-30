@@ -147,6 +147,11 @@ Page({
       this._loadCache()
       return
     }
+    const days = this._model && this._model.days
+    if (days && !this.data.loading && this._sourceVersion !== this._logVersion(days)) {
+      this._loadCache()
+      return
+    }
     if (this._reloadOnShow || (!this.data.loading && this._ble && this._ble.token !== this._readBle().token)) {
       this._reloadOnShow = false
       this._loadCache()
@@ -493,12 +498,57 @@ Page({
     const order = []
     if (this._preferredDays) order.push(this._preferredDays)
     ;[7, 2, 1].forEach(d => { if (order.indexOf(d) < 0) order.push(d) })
-    if (this._ble.rows.length) order.push(0) // 下载缓存都不可用时，仅用蓝牙。
+    if (this._ble.rows.length || this._ble.recent.length) order.push(0) // 没有下载日志时使用本场最近上报和蓝牙。
     return order
   },
 
   _readBle() {
-    return rangeBle.snapshot(this._now(), this._preferredDays || 7, this._start, this._relaySet)
+    const days = this._preferredDays || 7
+    const now = this._now()
+    const ble = rangeBle.snapshot(now,days,this._start,this._relaySet)
+    const from = Math.max(this._start,now-days*86400000)
+    const rows = dataCache.recentReports()
+    const sync = dataCache.peek('deviceSyncCache')
+    for (const id of Object.keys(sync && sync.syncMap || {})) {
+      const r = sync.syncMap[id]
+      rows.push({deviceId:id,time:r.rawTime,lorastr:r.lorastr,upDateDevice:r.upDateDevice,rssi:r.rssi,snr:r.snr})
+    }
+    ble.recent = rows.filter(r => {
+      r._ts = analysisCache.parseWallTime(r.time)
+      return r._ts >= from && r._ts <= now+120000 && !this._relaySet[r.deviceId] &&
+        r.upDateDevice !== 'wechat' && r.deviceId !== r.upDateDevice
+    })
+    if (ble.recent.length) {
+      // 复用摘要时也要能识别同秒的不同中继和信号变化。
+      const text = JSON.stringify(ble.recent)
+      let stamp = 0
+      for (let i=0;i<text.length;i++) stamp = (Math.imul(stamp,31)+text.charCodeAt(i))|0
+      ble.token += '/' + text.length + '/' + stamp
+    }
+    return ble
+  },
+
+  _withRecent(rows) {
+    const recent = this._ble.recent
+    if (!recent.length) return rows
+    const latest = Object.create(null)
+    const heard = new Set()
+    const key = r => [r._ts,r.lorastr,r.upDateDevice].join('/')
+    for (const r of rows) {
+      const id = String(r.lorastr || '').split('|')[1]
+      if (/^[125]\|/.test(r.lorastr)) {
+        latest[id] = Math.max(latest[id] || 0,r._ts || 0)
+        heard.add(key(r))
+      }
+    }
+    // 补充比下载记录更新的末次上报。已下载多中继信号优先，避免重复统计。
+    const extra = recent.filter(r => {
+      const k = key(r)
+      if (r._ts + 10000 < (latest[r.deviceId] || 0) || heard.has(k)) return false
+      heard.add(k)
+      return true
+    })
+    return rows.concat(extra)
   },
 
   _loadCache(skipSync) {
@@ -555,6 +605,8 @@ Page({
           payload = { ...payload, rows: payload.rows.concat(ble.rows),
             bleCount: ble.rows.length, forwarded: ble.forwarded }
         }
+        const rows = this._withRecent(payload.rows)
+        payload = Object.assign({},payload,{rows, recentCount:rows.length-payload.rows.length})
         const start = this._start
         const readStart = Date.now()
         this._perf.read = readStart - this._perf.begin
@@ -579,11 +631,16 @@ Page({
         this.setData({ loading: false, error: '缓存解析失败，请重新同步蓝牙或下载日志。' })
       }
     }
-    if (days) analysisCache.loadCache(days, analyze)
+    if (days) analysisCache.loadForRange(days, this._now(), analyze)
     else analyze(null, { owner: account, fetchedAtMs: Date.now(), rows: [] })
   },
 
+  _logVersion(days) {
+    return String(analysisCache.generation(days)) + analysisCache.rangeStamp(days)
+  },
+
   _onModelReady(model, payload, warning, skipSync) {
+    this._sourceVersion = this._logVersion(model.days)
     this._model = model
     this._layerRevision = store.revision()
     this._loadRelays(model)
@@ -591,10 +648,12 @@ Page({
     const options = Object.keys(model.lastEvent).sort().map(id => ({
       id, label: this._renameMap[id] ? id + '（' + this._renameMap[id] + '）' : id
     }))
-    const net = st.rows - st.ble
+    const net = st.rows - st.ble - (payload.recentCount || 0)
     const sources = []
     if (model.days) sources.push('近' + model.days + '天下载 ' + net + ' 条' +
       (net >= 30000 ? '（已达下载上限）' : '') + '（' + (payload.fetchedAt || '—') + '）')
+    if (payload.recentCount) sources.push('最新上报补充 ' + payload.recentCount + ' 条')
+    if (payload.supplemental) sources.push('含其他天数缓存补充 ' + payload.supplemental + ' 条')
     if (st.ble) sources.push('近' + (this._preferredDays || 7) + '天蓝牙 ' + st.ble + ' 条')
     if (st.repeated) sources.push('合并同中继重复记录 ' + st.repeated + ' 条')
     if (st.forwarded) sources.push('蓝牙转发 ' + st.forwarded + ' 条不使用中继间信号')
@@ -738,7 +797,7 @@ Page({
         const start = this._start
         const previous = store.read(start)
         const rows = !err && payload && payload.owner === this._farm ? payload.rows : []
-        const combined = rows.concat(this._ble.rows)
+        const combined = this._withRecent(rows.concat(this._ble.rows))
         if (!combined.length && !previous.length) return fail('请先同步蓝牙或下载上报记录')
         show(positionConverge.train({rows:combined}, days || 0, {
           start, previous, cuts:this._cuts(), dismissed:store.dismissed(start),
@@ -746,7 +805,7 @@ Page({
         }))
       } catch (_) { fail('读取本场指纹失败') }
     }
-    if (days) analysisCache.loadCache(days, restore)
+    if (days) analysisCache.loadForRange(days, this._now(), restore)
     else restore(null,null)
   },
 

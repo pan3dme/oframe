@@ -1,6 +1,7 @@
 // config/data-cache.js — 全局数据缓存模块
 // 设备列表和牛羊列表缓存，避免每次页面切换都请求服务器
 const farm = require('../utils/farm-scope.js')
+const records = require('../utils/relay-records.js')
 const timeWindowCodec = require('../utils/time-window-codec.js')
 
 // 修复：不在模块顶层调用 getApp()。
@@ -55,15 +56,18 @@ function _getWechatId() {
 
 // ==================== 请求去重：避免同时发出多个相同请求 ====================
 
-// 正在进行的请求回调队列，key 为请求标识
-const _pendingCallbacks = {}
+// 每个农场独立缓存。销毁缓存时也废弃进行中的读取，避免迟到响应重新写入。
+const pending = new Map()
+let revision = 0
+const freshness = {
+  deviceCache: 1800000, livestockCache: 1800000, deviceConfigCache: 1800000,
+  deviceGpsCache: 60000, deviceSyncCache: 60000, roadCache: 21600000, placeCache: 21600000
+}
 
-// ==================== 持久化存储：断网兜底 ====================
-// 4 张表（设备/同步/配置/设备GPS）需要本地持久化：冷启动 + 网络失败时都能使用本地数据
-// 此外道路/地名列表也加入持久化（永久缓存）：有缓存就不必网上去找了
-// 存储 key 命名空间加 cache_ 前缀，避免与其他 storage 项冲突
 const _STORAGE_KEYS = {
   deviceCache: 'cache_device_list',
+  livestockCache: 'cache_livestock_list',
+  recentReports: 'cache_recent_reports',
   deviceSyncCache: 'cache_device_sync',
   deviceConfigCache: 'cache_device_config',
   deviceGpsCache: 'cache_device_gps',
@@ -76,139 +80,154 @@ const _STORAGE_KEYS = {
 }
 
 // 从本地存储读缓存（任何异常都返回 null，绝不抛错）
-function _loadFromStorage(storageKey) {
+function scoped(name, owner = farm.owner()) {
+  return owner ? name + '_' + owner : ''
+}
+function readLocal(key) {
+  if (!key) return null
+  try { return wx.getStorageSync(key) || null } catch (_) { return null }
+}
+function removeLocal(key) {
+  if (!key) return
+  try { wx.removeStorageSync(key) } catch (_) { return false }
+  return true
+}
+function readTable(field, ctx = farm.context()) {
+  if (!ctx) return null
+  const g = gd()
+  if (g[field] && g[field].farm === ctx.key) return g[field]
+  const saved = readLocal(scoped(_STORAGE_KEYS[field], ctx.key))
+  g[field] = saved && saved.farm === ctx.key ? saved : null
+  return g[field]
+}
+function saveTable(field, value, ctx = farm.context()) {
+  if (!farm.same(ctx)) return false
+  value.farm = ctx.key
+  gd()[field] = value
   try {
-    const v = wx.getStorageSync(storageKey)
-    return v || null
-  } catch (e) {
-    console.error('[data-cache] 读取本地缓存失败:', storageKey, e)
-    return null
+    wx.setStorageSync(scoped(_STORAGE_KEYS[field], ctx.key), value)
+    return true
+  } catch (_) {
+    console.warn('[缓存] 本地存储失败，仅保留在内存', field)
+    return false
   }
 }
-
-// 写入本地存储（任何异常都吞掉，不影响主流程）
-function _saveToStorage(storageKey, data) {
-  try {
-    wx.setStorageSync(storageKey, data)
-  } catch (e) {
-    console.error('[data-cache] 写入本地缓存失败:', storageKey, e)
+function invalidate(field) {
+  const owner = farm.owner()
+  if (!owner) return false
+  const key = scoped(_STORAGE_KEYS[field], owner)
+  pending.delete(key)
+  gd()[field] = null
+  return removeLocal(key)
+}
+// 详情页只保留最后一轮上报的各中继副本，和下载日志分开，避免 7 天旧缓存掩盖刚读到的对时。
+function rememberReports(deviceId, rows) {
+  const ctx = farm.context()
+  if (!farm.accepts(ctx,deviceId) || !Array.isArray(rows)) return
+  const latest = rows.filter(r => r.deviceId === deviceId && r.upDateDevice !== 'wechat' &&
+    /^[125]$/.test(r.msgType) && r.lorastr.split('|')[1] === deviceId && _parseTimeToTs(r.rawTime))
+  const value = readTable('recentReports',ctx) || {byDevice:{}}
+  const before = value.byDevice[deviceId]
+  if (!rows.length) {
+    if (!before) return
+    delete value.byDevice[deviceId]
+  } else {
+    if (!latest.length) return
+    const max = Math.max(...latest.map(r => _parseTimeToTs(r.rawTime)))
+    if (before && before.ts > max) return
+    const entries = latest.filter(r=>max-_parseTimeToTs(r.rawTime)<=10000 && r.lorastr.length <= 512).slice(0,10).map(r=>({
+      deviceId,time:r.rawTime,lorastr:r.lorastr,upDateDevice:r.upDateDevice,rssi:r.rssi,snr:r.snr
+    }))
+    if (!entries.length) return
+    if (before && JSON.stringify(before.rows) === JSON.stringify(entries)) return
+    value.byDevice[deviceId] = {ts:max,rows:entries}
   }
+  saveTable('recentReports',value,ctx)
+}
+function recentReports() {
+  const cache = readTable('recentReports')
+  const result = []
+  if (cache) Object.keys(cache.byDevice).forEach(id=>result.push(...cache.byDevice[id].rows))
+  return result
+}
+function cacheRevision() { return farm.owner() + '/' + revision }
+function isStale(field) {
+  const entry = readTable(field)
+  const age = entry && Date.now() - entry.cacheTime
+  return !entry || !(age >= 0 && age < freshness[field])
 }
 
-// 从本地存储清除指定缓存
-function _removeFromStorage(storageKey) {
-  try {
-    wx.removeStorageSync(storageKey)
-  } catch (e) { /* ignore */ }
-}
-
-/**
- * 通用加载器：有缓存直接回，有进行中的请求则排队，否则发起新请求
- * @param {string} key - 请求唯一标识
- * @param {object} cacheObj - globalData 上的缓存字段名
- * @param {function} fetchFn - 发起请求的函数 (successCallback)
- * @param {function} callback - 外部回调
- * @param {boolean} forceRefresh - 是否强制刷新
- * @param {string} [storageKey] - 本地持久化缓存 key（可选）。
- *   传入后非强制刷新时多一层本地缓存：内存为空但本地有数据 → 回填内存并直接返回，
- *   不发网络请求（与道路/地名列表的永久缓存模式一致）
- */
-function _loadWithDedup(key, cacheObj, fetchFn, callback, forceRefresh, storageKey) {
-  // 第一层：内存缓存命中 → 直接返回，不请求网络
-  if (!forceRefresh && gd()[cacheObj]) {
-    callback(gd()[cacheObj])
+// 成功的空表和请求失败分别处理。失败时不改写离线副本，回调的第二个参数指示是否读到了可信结果。
+function readList(field, action, parse, callback, force, url, empty) {
+  const ctx = farm.context()
+  const deliver = (data, ok) => { if (callback) callback(data || empty || null, ok) }
+  if (!ctx) return deliver(null, false)
+  const key = scoped(_STORAGE_KEYS[field], ctx.key)
+  const cached = readTable(field, ctx)
+  if (!force && cached && !isStale(field)) return deliver(cached, true)
+  if (pending.has(key)) {
+    pending.get(key).push(deliver)
     return
   }
-  // 第二层：本地持久化缓存命中 → 回填内存后直接返回，不请求网络
-  if (!forceRefresh && storageKey) {
-    const localData = _loadFromStorage(storageKey)
-    if (localData) {
-      gd()[cacheObj] = localData
-      callback(localData)
-      return
+  const queue = [deliver]
+  pending.set(key, queue)
+  const finish = res => {
+    if (pending.get(key) !== queue) return
+    pending.delete(key)
+    if (!farm.same(ctx)) return
+    const old = readTable(field, ctx)
+    let value = null
+    if (records.validList(res) && !(res.data && (res.data.success === false || res.data.error))) {
+      try {
+        const rows = Array.isArray(res.data) ? res.data : res.data.data
+        if (rows.some(r => !r || typeof r !== 'object' || Array.isArray(r) || !Object.keys(r).length)) throw Error('invalid rows')
+        const parsed = parse(rows, ctx, old)
+        if (parsed) value = Object.assign({}, parsed, {cacheTime:Date.now()})
+      } catch (_) { console.warn('[缓存] 忽略异常返回', action) }
+    }
+    if (value) saveTable(field, value, ctx)
+    else markNetworkFailed()
+    const rev = revision
+    for (const cb of queue) {
+      if (revision !== rev || !farm.same(ctx)) break
+      try { cb(value || old, !!value) }
+      catch (error) { console.error('[缓存] 页面回调异常',action,error) }
     }
   }
-  if (_pendingCallbacks[key]) {
-    _pendingCallbacks[key].push(callback)
-    return
-  }
-  _pendingCallbacks[key] = [callback]
-  fetchFn((cachedData) => {
-    const queue = _pendingCallbacks[key] || []
-    delete _pendingCallbacks[key]
-    queue.forEach(cb => {
-      try { cb(cachedData) } catch (e) { console.error(e) }
-    })
-  })
+  const info = {wechatid:ctx.wid}
+  if (field === 'deviceCache' || field === 'deviceSyncCache') info.limit = 99
+  wx.request({url:url || API_DEVICE_URL(), method:'POST', data:{action, info},
+    timeout:field === 'deviceSyncCache' ? 15000 : 8000, success:finish, fail:() => finish(null)})
 }
 
-// ==================== 设备数据缓存 ====================
-
-/**
- * 获取设备列表数据
- * 仅复用当前登录农场的设备列表。
- * 非强制刷新时只要任一层有缓存即直接返回；forceRefresh=true（下拉刷新/新增设备后）才绕过缓存。
- * @param {function} callback - 回调 (cachedData)，cachedData 为 { recordList, deviceIdOptions, deviceBindMap }
- * @param {boolean} forceRefresh - 是否强制刷新
- */
-function getFarmDeviceCache() {
-  const key = farm.owner()
-  if (!key) return null
-  const memory = gd().deviceCache
-  if (memory && memory.farm === key) return memory
-  const saved = _loadFromStorage(_STORAGE_KEYS.deviceCache + '_' + key)
-  return saved && saved.farm === key ? saved : null
-}
-
+function getFarmDeviceCache() { return readTable('deviceCache') }
 function getDeviceList(callback, forceRefresh) {
-  const ctx = farm.context()
-  if (!ctx) { callback(null); return }
-  const storage = _STORAGE_KEYS.deviceCache + '_' + ctx.key
-  gd().deviceCache = getFarmDeviceCache()
-  _loadWithDedup('deviceList_' + ctx.key, 'deviceCache', (done) => {
-    wx.request({
-      url: API_DEVICE_URL(),
-      method: 'POST',
-      data: { action: 'getDeviceTaleAll', info: { limit: 30, wechatid: _getWechatId() } },
-      timeout: 8000,
-      success: (res) => {
-        if (!farm.same(ctx)) { done(null); return }
-        const recordList = _parseDeviceRecords(res.data).filter(r => farm.accepts(ctx, r.deviceId))
-        const idSet = new Set()
-        const bindMap = {}
-        recordList.forEach(r => {
-          if (r.deviceId && r.deviceId !== '-') {
-            idSet.add(r.deviceId)
-            if (!bindMap[r.deviceId] && r.link_cowsheep_id) {
-              bindMap[r.deviceId] = r.link_cowsheep_id
-            }
-          }
-        })
-        const deviceIdOptions = Array.from(idSet).sort()
-        deviceIdOptions.unshift('未连接')
-        const cachedData = { farm: ctx.key, recordList, deviceIdOptions, deviceBindMap: bindMap }
-        gd().deviceCache = cachedData
-        // 持久化到本地（断网时使用）
-        _saveToStorage(storage, cachedData)
-        done(cachedData)
-      },
-      fail: (err) => {
-        if (!farm.same(ctx)) { done(null); return }
-        console.error('获取设备列表失败:', err)
-        markNetworkFailed()
-        // 断网兜底：内存为空时尝试从本地存储恢复
-        if (!gd().deviceCache) {
-          gd().deviceCache = getFarmDeviceCache()
-        }
-        done(gd().deviceCache || null)
-      }
+  readList('deviceCache', 'getDeviceTaleAll', (rows, ctx) => {
+    const recordList = _parseDeviceRecords(rows).filter(r => r.deviceId && r.deviceId !== '-' && farm.accepts(ctx, r.deviceId))
+    if (rows.length && !recordList.length) return null
+    const deviceBindMap = {}
+    const ids = new Set()
+    recordList.forEach(r => {
+      ids.add(r.deviceId)
+      if (r.link_cowsheep_id) deviceBindMap[r.deviceId] = r.link_cowsheep_id
     })
-  }, result => { if (farm.same(ctx)) callback(result) }, forceRefresh)
+    return {recordList, deviceIdOptions:['未连接'].concat(Array.from(ids).sort()), deviceBindMap}
+  }, callback, forceRefresh)
+}
+function endSession() {
+  pending.clear()
+  lookups.clear()
+  revision++
+  Object.keys(_STORAGE_KEYS).forEach(field => { gd()[field] = null })
+}
+function invalidateDeviceList() {
+  // 修改设备信息后只让设备表过期，断网仍保留旧副本。
+  const value = getFarmDeviceCache()
+  pending.delete(scoped(_STORAGE_KEYS.deviceCache))
+  if (value) saveTable('deviceCache', Object.assign({}, value, {cacheTime:0}))
+  revision++
 }
 
-/**
- * 强制刷新设备数据
- */
 function refreshDeviceList(callback) {
   getDeviceList(callback, true)
 }
@@ -243,7 +262,7 @@ function _parseDeviceRecords(data) {
     const DeviceName = attr.DeviceName || record.DeviceName || ''
     const DeviceSecret = attr.DeviceSecret || record.DeviceSecret || ''
     const visible = attr.visible === true || attr.visible === 'true' || attr.visible === 1 || attr.visible === '1'
-    const rawTime = attr.time || record.time || '-'
+    const rawTime = String(attr.time || record.time || '-')
     const [date, time_part] = rawTime.includes(' ') ? rawTime.split(' ') : [rawTime, '']
     return { deviceId, deviceid, rename, lorastr, link_cowsheep_id, picurl, ProductKey, DeviceName, DeviceSecret, visible, date: date || '-', time_part: time_part || '', rawTime }
   })
@@ -266,56 +285,36 @@ function _parseDeviceRecords(data) {
  * @param {boolean} forceRefresh - 是否强制刷新
  */
 function getLivestockList(callback, forceRefresh) {
-  _loadWithDedup('livestockList', 'livestockCache', (done) => {
-    wx.request({
-      url: API_COWSHEEP_URL(),
-      method: 'POST',
-      data: { action: 'getLivestockList', info: { wechatid: _getWechatId() } },
-      timeout: 8000,
-      success: (res) => {
-        const list = []
-        const data = res.data
-        if (data && data.data && Array.isArray(data.data)) {
-          data.data.forEach(item => {
-            let name = ''
-            let cowsheepId = ''
-            let birthday = ''
-            let gender = false
-            if (item.primaryKey && Array.isArray(item.primaryKey)) {
-              item.primaryKey.forEach(pk => {
-                if (pk.name === 'cowsheep_id') cowsheepId = String(pk.value)
-              })
-            }
-            let avatar = ''
-            if (item.attributes) {
-              item.attributes.forEach(attr => {
-                if (attr.columnName === 'rename') name = attr.columnValue
-                if (attr.columnName === 'birthday') birthday = attr.columnValue
-                if (attr.columnName === 'gender') gender = attr.columnValue === true || attr.columnValue === 'true'
-                if (attr.columnName === 'avatar') avatar = attr.columnValue || ''
-              })
-            }
-            if (name) {
-              list.push({ name, cowsheepId, birthday: birthday || '-', gender: gender ? '公' : '母', avatar })
-            }
-          })
-        }
-        const names = list.map(item => item.name)
-        const cachedData = { livestockList: list, livestockNames: names }
-        gd().livestockCache = cachedData
-        done(cachedData)
-      },
-      fail: (err) => {
-        console.error('获取牛羊列表失败:', err)
-        done(gd().livestockCache || null)
+  readList('livestockCache', 'getLivestockList', rows => {
+    const list = []
+    rows.forEach(item => {
+      let name = ''
+      let cowsheepId = ''
+      let birthday = ''
+      let gender = false
+      if (item.primaryKey && Array.isArray(item.primaryKey)) {
+        item.primaryKey.forEach(pk => {
+          if (pk.name === 'cowsheep_id') cowsheepId = String(pk.value)
+        })
+      }
+      let avatar = ''
+      if (item.attributes) {
+        item.attributes.forEach(attr => {
+          if (attr.columnName === 'rename') name = attr.columnValue
+          if (attr.columnName === 'birthday') birthday = attr.columnValue
+          if (attr.columnName === 'gender') gender = attr.columnValue === true || attr.columnValue === 'true'
+          if (attr.columnName === 'avatar') avatar = attr.columnValue || ''
+        })
+      }
+      if (name) {
+        list.push({ name, cowsheepId, birthday: birthday || '-', gender: gender ? '公' : '母', avatar })
       }
     })
-  }, callback, forceRefresh)
+    if (rows.length && !list.length) return null
+    return {livestockList:list, livestockNames:list.map(item => item.name)}
+  }, callback, forceRefresh, API_COWSHEEP_URL())
 }
 
-/**
- * 强制刷新牛羊列表
- */
 function refreshLivestockList(callback) {
   getLivestockList(callback, true)
 }
@@ -328,32 +327,16 @@ function refreshLivestockList(callback) {
  * @param {boolean} forceRefresh - 是否强制刷新
  */
 function getDeviceSyncAll(callback, forceRefresh) {
-  _loadWithDedup('deviceSync', 'deviceSyncCache', (done) => {
-    wx.request({
-      url: API_DEVICE_URL(),
-      method: 'POST',
-      data: { action: 'getDevicesyncAll', info: { limit: 30, wechatid: _getWechatId() } },
-      // 云函数冷启动首次可能较慢，放宽到 15s（其它 fast 接口仍 8s）
-      timeout: 15000,
-      success: (res) => {
-        const syncMap = _parseDeviceSyncRecords(res.data)
-        const cachedData = { syncMap }
-        gd().deviceSyncCache = cachedData
-        // 持久化到本地（断网时使用）
-        _saveToStorage(_STORAGE_KEYS.deviceSyncCache, cachedData)
-        done(cachedData)
-      },
-      fail: (err) => {
-        console.error('获取设备同步时间失败:', err)
-        markNetworkFailed()
-        // 断网兜底：内存为空时尝试从本地存储恢复
-        if (!gd().deviceSyncCache) {
-          gd().deviceSyncCache = _loadFromStorage(_STORAGE_KEYS.deviceSyncCache)
-        }
-        done(gd().deviceSyncCache || { syncMap: {} })
-      }
-    })
-  }, callback, forceRefresh)
+  readList('deviceSyncCache', 'getDevicesyncAll', (rows, ctx, old) => {
+    const syncMap = _parseDeviceSyncRecords(rows)
+    for (const id of Object.keys(syncMap)) {
+      if (!farm.accepts(ctx,id)) { delete syncMap[id]; continue }
+      const prev = old && old.syncMap && old.syncMap[id]
+      if (prev && _parseTimeToTs(prev.rawTime) > _parseTimeToTs(syncMap[id].rawTime)) syncMap[id] = prev
+    }
+    if (rows.length && !Object.keys(syncMap).length) return null
+    return {syncMap}
+  }, callback, forceRefresh, null, {syncMap:{}})
 }
 
 function _parseDeviceSyncRecords(data) {
@@ -376,23 +359,19 @@ function _parseDeviceSyncRecords(data) {
         attr[item.name] = item.value
       })
     }
-    const deviceId = attr.deviceId || attr.deviceid || ''
-    const rawTime = attr.time || record.time || '-'
+    const deviceId = attr.deviceId || attr.deviceid || record.deviceId || record.deviceid || ''
+    const rawTime = String(attr.time || record.time || '-')
     const upDateDevice = attr.upDateDevice || attr.updatedevice || record.upDateDevice || record.updatedevice || ''
     const rssi = attr.rssi != null ? attr.rssi : (record.rssi != null ? record.rssi : '')
     const snr = attr.snr != null ? attr.snr : (record.snr != null ? record.snr : '')
-    // 电量只存在于"对时记录"的 lorastr 第4段（索引3），如 "2|v3-18|2026/8/10 23:13:33|1.0|4.2|0" 中 1.0；
-    // 定位记录（1|/5|）第4段不是电量，必须排除，否则会显示成错误电量
-    let battery = ''
     const lorastr = attr.lorastr || record.lorastr || ''
-    if (lorastr) {
-      const parts = String(lorastr).split(/[｜|]/)
-      if ((parts[0] || '').trim() === '2' && parts.length > 3) battery = parts[3]
-    }
-    if (deviceId && rawTime && rawTime !== '-') {
+    const parts = String(lorastr).split(/[｜|]/)
+    if (!/^[125]$/.test(parts[0]) || parts[1] !== deviceId || upDateDevice === 'wechat') return
+    const battery = parts[3] || ''
+    const newTime = _parseTimeToTs(rawTime)
+    if (deviceId && newTime) {
       const existing = map[deviceId]
-      const newTime = new Date(rawTime).getTime()
-      if (!existing || (newTime > new Date(existing.rawTime || '').getTime())) {
+      if (!existing || newTime > _parseTimeToTs(existing.rawTime)) {
         const [date, time_part] = rawTime.includes(' ') ? rawTime.split(' ') : [rawTime, '']
         // lorastr 一并保留：设备记录页断网兜底时需要用原始 LORA 数据渲染这条对时记录
         map[deviceId] = { rawTime, date: date || '-', time_part: time_part || '', battery, lorastr, upDateDevice, rssi, snr }
@@ -408,7 +387,7 @@ function refreshDeviceSyncAll(callback) {
 
 // ==================== 断网兜底：读取单设备缓存记录（对时表） ====================
 // 设备记录页断网时，用这条缓存 + 蓝牙缓存拼出记录列表。
-// 内存缓存优先，内存为空时回退本地存储（App 启动已 restoreFromStorage，此处再兜一层）
+// 内存缓存优先，内存为空时回退本地存储（确认农场后按需读取）
 
 /**
  * 取指定设备的对时表（device_sync）缓存记录
@@ -417,8 +396,7 @@ function refreshDeviceSyncAll(callback) {
  */
 function getCachedDeviceSyncRecord(deviceId) {
   if (!deviceId) return null
-  let cache = gd().deviceSyncCache
-  if (!cache || !cache.syncMap) cache = _loadFromStorage(_STORAGE_KEYS.deviceSyncCache)
+  const cache = readTable('deviceSyncCache')
   const map = (cache && cache.syncMap) || {}
   return map[deviceId] || null
 }
@@ -431,38 +409,20 @@ function getCachedDeviceSyncRecord(deviceId) {
  * @param {boolean} forceRefresh - 是否强制刷新
  */
 function getDeviceConfigAll(callback, forceRefresh) {
-  // 统一出口：网络配置表与蓝牙 6 号配置按时间取最新，所有调用方直接拿到合并后的 configMap
-  const deliver = (data) => {
-    if (typeof callback !== 'function') return
-    const baseMap = (data && data.configMap) ? data.configMap : {}
-    const configMap = _mergeBleLatestConfigs(baseMap)
-    callback(Object.assign({}, data || {}, { configMap }))
-  }
-  _loadWithDedup('deviceConfig', 'deviceConfigCache', (done) => {
-    wx.request({
-      url: API_DEVICE_URL(),
-      method: 'POST',
-      data: { action: 'getDeviceConfigAll', info: { wechatid: _getWechatId() } },
-      timeout: 8000,
-      success: (res) => {
-        const configMap = _parseDeviceConfigRecords(res.data)
-        const cachedData = { configMap }
-        gd().deviceConfigCache = cachedData
-        // 持久化到本地（断网时使用）
-        _saveToStorage(_STORAGE_KEYS.deviceConfigCache, cachedData)
-        done(cachedData)
-      },
-      fail: (err) => {
-        console.error('获取设备配置失败:', err)
-        markNetworkFailed()
-        // 断网兜底：内存为空时尝试从本地存储恢复
-        if (!gd().deviceConfigCache) {
-          gd().deviceConfigCache = _loadFromStorage(_STORAGE_KEYS.deviceConfigCache)
-        }
-        done(gd().deviceConfigCache || { configMap: {} })
-      }
-    })
-  }, deliver, forceRefresh)
+  readList('deviceConfigCache', 'getDeviceConfigAll', (rows, ctx, old) => {
+    const configMap = _parseDeviceConfigRecords(rows)
+    for (const id of Object.keys(configMap)) {
+      if (!farm.accepts(ctx,id)) { delete configMap[id]; continue }
+      const prev = old && old.configMap && old.configMap[id]
+      const curr = configMap[id]
+      if (prev && prev._cfgFormat && (!curr._cfgFormat || prev._ts > curr._ts)) configMap[id] = prev
+      else if (!curr._cfgFormat) delete configMap[id]
+    }
+    if (rows.length && !Object.keys(configMap).length) return null
+    return {configMap}
+  }, (data,ok) => {
+    if (callback) callback(Object.assign({}, data, {configMap:_mergeBleLatestConfigs(data && data.configMap)}), ok)
+  }, forceRefresh)
 }
 
 // 解析设备配置 lorastr 第3段(按|分)再按,分：上报周期,开机时间,GPS工作时间[,主周期]
@@ -571,7 +531,7 @@ function getEffectiveDeviceConfig(deviceId, netConfig) {
   if (!deviceId) return netConfig || null
   let net = netConfig || null
   if (!net) {
-    const cache = gd().deviceConfigCache
+    const cache = readTable('deviceConfigCache')
     net = (cache && cache.configMap && cache.configMap[deviceId]) ? cache.configMap[deviceId] : null
   }
   const bleMap = _getBleLatestConfigMap()
@@ -602,6 +562,8 @@ function _parseDeviceConfigRecords(data) {
     const deviceId = attr.deviceId || attr.deviceid || record.deviceId || record.deviceid || ''
     if (!deviceId) return
     const configLorastr = attr.lorastr || record.lorastr || ''
+    const frame = String(configLorastr).split(/[｜|]/)
+    if (frame[0] !== '6' || frame[1] !== deviceId) return
     const parsed = _parseDeviceConfigFull(configLorastr)
     // 候选记录的两个稳定度指标：
     //   cfgFormat - lorastr 第3段含逗号才算真配置（如 "30,0M,3t,6"），对时/定位记录不算
@@ -633,7 +595,7 @@ function refreshDeviceConfigAll(callback) {
  * @returns {object|null} configMap 中的 { lorastr, reportInterval, mainPeriodMin, isDormant, powerOnTime, powerWin, gpsWin }，无缓存时返回 null
  */
 function getCachedDeviceConfig(deviceId) {
-  const cache = gd().deviceConfigCache
+  const cache = readTable('deviceConfigCache')
   const net = (cache && cache.configMap && deviceId) ? cache.configMap[deviceId] : null
   return getEffectiveDeviceConfig(deviceId, net)
 }
@@ -652,19 +614,14 @@ function setDeviceConfigById(deviceId, record) {
   // 复用 _parseDeviceConfigRecords 解析逻辑，保证结构与 getDeviceConfigAll 完全一致
   const tmp = _parseDeviceConfigRecords({ data: [record] })
   const parsed = tmp[deviceId]
-  if (!parsed) return false
-  // 确保 deviceConfigCache / configMap 存在
-  let cache = gd().deviceConfigCache
-  if (!cache || typeof cache !== 'object') {
-    cache = { configMap: {} }
-    gd().deviceConfigCache = cache
-  }
-  if (!cache.configMap || typeof cache.configMap !== 'object') {
-    cache.configMap = {}
-  }
+  if (!parsed || !parsed._cfgFormat) return false
+  const ctx = farm.context()
+  if (!farm.accepts(ctx,deviceId)) return false
+  const cache = readTable('deviceConfigCache') || {configMap:{}}
+  const prev = cache.configMap[deviceId]
+  if (prev && prev._cfgFormat && (!parsed._cfgFormat || prev._ts > parsed._ts)) return false
   cache.configMap[deviceId] = parsed
-  // 持久化（断网重启后仍可读到该设备的最新配置）
-  _saveToStorage(_STORAGE_KEYS.deviceConfigCache, cache)
+  saveTable('deviceConfigCache', cache, ctx)
   return true
 }
 
@@ -675,124 +632,131 @@ function setDeviceConfigById(deviceId, record) {
 
 /**
  * 获取设备GPS表 device_gps（ACTION = getDeviceGpsAll）
- * 有缓存就不请求网络：内存缓存 → 本地持久化缓存（cache_device_gps）→ 才发网络请求
+ * 有效期内不重复请求网络：内存缓存 → 本地持久化缓存（cache_device_gps）→ 才发网络请求
  * @param {function} callback - 回调 (cachedData)，cachedData 为 { gpsList, batteryMap }
  *   gpsList 每项：{ deviceId, lorastr, rawTime, upDateDevice, lat, lng, ts }
  *   batteryMap[deviceId]：{ battery, ts, lorastr }，兼容定位(1)/跟踪(5)帧第4段电量
  * @param {boolean} forceRefresh - 是否强制刷新
  */
 function getDeviceGpsAll(callback, forceRefresh) {
-  _loadWithDedup('deviceGps', 'deviceGpsCache', (done) => {
-    wx.request({
-      url: API_DEVICE_URL(),
-      method: 'POST',
-      data: { action: 'getDeviceGpsAll', info: { wechatid: _getWechatId() } },
-      timeout: 8000,
-      success: (res) => {
-        const cachedData = _parseDeviceGpsRecords(res.data)
-        gd().deviceGpsCache = cachedData
-        // 持久化到本地（断网时使用）
-        _saveToStorage(_STORAGE_KEYS.deviceGpsCache, cachedData)
-        done(cachedData)
-      },
-      fail: (err) => {
-        console.error('获取设备GPS失败:', err)
-        // 断网兜底：内存为空时尝试从本地存储恢复
-        if (!gd().deviceGpsCache) {
-          gd().deviceGpsCache = _loadFromStorage(_STORAGE_KEYS.deviceGpsCache)
-        }
-        done(gd().deviceGpsCache || { gpsList: [] })
-      }
-    })
-  }, callback, forceRefresh, _STORAGE_KEYS.deviceGpsCache)
+  readList('deviceGpsCache', 'getDeviceGpsAll', (rows,ctx,old) => {
+    const data = _parseDeviceGpsRecords(rows, ctx)
+    if (rows.length && !data.ids.length) return null
+    // 空表或已删除的行不复活。仍有设备行时，失败帧或较旧的回传不能抹掉有效点。
+    const ids = new Set(data.ids)
+    if (old && old.ids) old.ids.forEach(id=>{ if (!ids.has(id)) lookups.delete(scoped(id,ctx.key)) })
+    const points = new Map(data.gpsList.map(r => [r.deviceId,r]))
+    for (const prev of (old && old.gpsList) || []) {
+      if (!ids.has(prev.deviceId)) continue
+      const curr = points.get(prev.deviceId)
+      if (!curr || prev.ts > curr.ts) points.set(prev.deviceId,prev)
+    }
+    data.gpsList = Array.from(points.values())
+    return data
+  }, callback, forceRefresh, null, {gpsList:[],batteryMap:{},ids:[]})
 }
 
-/**
- * 取指定设备的 device_gps 缓存记录（按 deviceId 匹配）
- * 内存缓存优先，内存为空时回退本地存储；纯本地读，不发网络请求
- * @param {string} deviceId
- * @returns {object|null} { deviceId, lorastr, rawTime, upDateDevice, lat, lng, ts } 或 null
- */
 function getCachedDeviceGps(deviceId) {
-  if (!deviceId) return null
-  let cache = gd().deviceGpsCache
-  if (!cache || !cache.gpsList) cache = _loadFromStorage(_STORAGE_KEYS.deviceGpsCache)
-  const list = (cache && cache.gpsList) || []
-  return list.find(r => r && r.deviceId === deviceId) || null
+  const cache = readTable('deviceGpsCache')
+  return (cache && cache.gpsList || []).find(row => row.deviceId === deviceId) || null
 }
 
-/**
- * 写入/更新单条 device_gps 缓存（供蓝牙实时定位使用）。
- * 结构对齐 getCachedDeviceGps 的返回：{ deviceId, lorastr, rawTime, upDateDevice, lat, lng, ts }
- * 同时写内存与本地存储，保证首页实时定位、设备详情获取定位、地图页 marker 都能立即读到最新点，
- * 且冷启动/断网不丢。仅在 rec.ts 更新的 ts 才覆盖（避免旧数据回写冲掉较新的网络数据）。
- * @param {string} deviceId
- * @param {object} rec
- * @returns {boolean} 是否成功写入
- */
+function mergeGps(items) {
+  const ctx = farm.context()
+  if (!ctx) return false
+  const cache = readTable('deviceGpsCache',ctx) || {gpsList:[],batteryMap:{},ids:[]}
+  const byId = new Map(cache.gpsList.map(r => [r.deviceId,r]))
+  let changed = false
+  for (const rec of items) {
+    const id = rec.deviceId
+    if (!id || !farm.accepts(ctx,id)) continue
+    const raw = rec.lorastr || ''
+    const point = records.coordinates(raw,rec.upDateDevice)
+    if (!point || raw.split(/[|｜]/)[1] !== id) continue
+    const ts = Number(rec.ts) || _parseTimeToTs(rec.rawTime)
+    const prev = byId.get(id)
+    if (!ts || !Number.isFinite(ts) || (prev && prev.ts >= ts)) continue
+    byId.set(id,Object.assign({},rec,point,{ts}))
+    changed = true
+  }
+  if (changed) {
+    cache.gpsList = Array.from(byId.values())
+    saveTable('deviceGpsCache',cache,ctx)
+  }
+  return changed
+}
 function setCachedDeviceGps(deviceId, rec) {
-  if (!deviceId || !rec || isNaN(rec.lat) || isNaN(rec.lng)) return false
-  let cache = gd().deviceGpsCache
-  if (!cache || typeof cache !== 'object') cache = {}
-  if (!Array.isArray(cache.gpsList)) {
-    const saved = _loadFromStorage(_STORAGE_KEYS.deviceGpsCache)
-    cache.gpsList = (saved && Array.isArray(saved.gpsList)) ? saved.gpsList.slice() : []
+  if (!rec || !deviceId) return false
+  return mergeGps([Object.assign({},rec,{deviceId})])
+}
+
+// 仅对 GPS 表仍有记录、但没有有效坐标的已登记定位器，按需补查最近 100 条定位。
+// 只读历史，绝不触发 insertlog。失败时保留旧点，下次可以重试。
+const lookups = new Map()
+function recoverGps(ids, onPoint, onDone) {
+  const done = () => { if (onDone) onDone() }
+  const ctx = farm.context()
+  const rev = cacheRevision()
+  const todo = Array.from(new Set(ids))
+  function next() {
+    if (!farm.same(ctx) || rev !== cacheRevision()) return done()
+    const table = readTable('deviceGpsCache')
+    if (!table || !table.ids) return done()
+    while (todo.length) {
+      const id = todo.shift()
+      if (!table.ids.includes(id) || !farm.accepts(ctx,id) || getCachedDeviceGps(id)) continue
+      const key = scoped(id,ctx.key)
+      if (lookups.has(key) && Date.now() - lookups.get(key) < 1800000) continue
+      lookups.set(key,Date.now())
+      wx.request({
+        url:API_DEVICE_URL(), method:'POST', timeout:10000,
+        data:{action:'getDeviceLogbyId',info:{deviceId:id,wechatid:ctx.wid,type:1,offset:0,limit:100}},
+        success(res) {
+          if (!farm.same(ctx) || rev !== cacheRevision()) return
+          if (!records.validList(res)) { lookups.delete(key); return }
+          const current = readTable('deviceGpsCache')
+          if (!current || !current.ids.includes(id)) return
+          const best = _parseDeviceGpsRecords(res.data,ctx).gpsList.find(p => p.deviceId === id)
+          if (best && mergeGps([Object.assign({},best,{historical:true})]) && onPoint) onPoint(best)
+        },
+        fail() { lookups.delete(key) },
+        complete:next
+      })
+      return
+    }
+    done()
   }
-  const list = cache.gpsList
-  const idx = list.findIndex(r => r && r.deviceId === deviceId)
-  const existing = idx >= 0 ? list[idx] : null
-  const newTs = rec.ts || _parseTimeToTs(rec.rawTime) || 0
-  if (existing && existing.ts && newTs && newTs <= existing.ts) return false
-  const entry = {
-    deviceId,
-    lorastr: rec.lorastr || '',
-    rawTime: rec.rawTime || '',
-    upDateDevice: rec.upDateDevice || '',
-    lat: rec.lat,
-    lng: rec.lng,
-    ts: newTs
+  next()
+}
+
+function getBatteryHistory() {
+  const entry = readTable('deviceLastBattery')
+  return entry && entry.values || {}
+}
+function saveBatteries(changes) {
+  const ctx = farm.context()
+  if (!ctx) return
+  const values = getBatteryHistory()
+  let dirty = false
+  for (const id of Object.keys(changes)) {
+    const item = changes[id]
+    if (!farm.accepts(ctx,id) || !item || !item.ts || !/^\d{1,3}$/.test(item.pct) || +item.pct > 100) continue
+    if (values[id] && values[id].ts >= item.ts) continue
+    values[id] = item
+    dirty = true
   }
-  if (idx >= 0) list[idx] = entry
-  else list.push(entry)
-  gd().deviceGpsCache = cache
-  _saveToStorage(_STORAGE_KEYS.deviceGpsCache, cache)
+  if (dirty) saveTable('deviceLastBattery',{values},ctx)
+}
+function getCachedDeviceLastBattery(id) {
+  const item = getBatteryHistory()[id]
+  return item ? item.pct : ''
+}
+function setCachedDeviceLastBattery(id, pct, ts) {
+  if (!id || !ts) return false
+  saveBatteries({[id]:{pct:String(pct),ts}})
   return true
 }
 
-// ==================== 每台设备最近一次电量缓存 ====================
-// 设备列表"电量"列的兜底来源：只要对时/定位/蓝牙任一来源能拿到电量，就会把该设备最近一次电量持久化到本地，
-// 下次列表页电量所有来源都拿不到时（断网 / 同步表被清理 / 设备只上报定位且 device_gps 缓存被清），
-// 仍能展示"上次对时/上报时的电量"，避免显示空。
-
-/**
- * 读取单台设备最近一次成功缓存的电量（按 deviceId 匹配）
- * @param {string} deviceId
- * @returns {string} 原始电量字符串（如 "1.0" / "99"），无缓存返回 ''
- */
-function getCachedDeviceLastBattery(deviceId) {
-  if (!deviceId) return ''
-  const map = _loadFromStorage(_STORAGE_KEYS.deviceLastBattery) || {}
-  return map[deviceId] || ''
-}
-
-/**
- * 写入/更新单台设备最近一次电量（持久化到本地）
- * @param {string} deviceId
- * @param {string|number} battery  - 归一化前的原始电量（直接缓存原始值，显示时再 _formatBatteryPercent）
- * @returns {boolean}
- */
-function setCachedDeviceLastBattery(deviceId, battery) {
-  if (!deviceId || battery === undefined || battery === null || battery === '') return false
-  const map = _loadFromStorage(_STORAGE_KEYS.deviceLastBattery) || {}
-  if (map[deviceId] === String(battery)) return true
-  map[deviceId] = String(battery)
-  _saveToStorage(_STORAGE_KEYS.deviceLastBattery, map)
-  return true
-}
-
-/**
- * 强制刷新设备GPS数据（地图TAB无感刷新时调用）
- */
 function refreshDeviceGpsAll(callback) {
   getDeviceGpsAll(callback, true)
 }
@@ -824,7 +788,8 @@ function _parseGpsBattery(lorastr) {
  * 同一 deviceId 多条时保留 time 最新的一条。
  * 电量单独进 batteryMap：即使坐标为 0,0（定位失败）也不会丢。
  */
-function _parseDeviceGpsRecords(data) {
+function _parseDeviceGpsRecords(data, ctx) {
+  const ids = new Set()
   let rawList = []
   if (data && data.data && Array.isArray(data.data)) {
     rawList = data.data
@@ -842,37 +807,30 @@ function _parseDeviceGpsRecords(data) {
       record.primaryKey.forEach(item => { attr[item.name] = item.value })
     }
     const deviceId = attr.deviceId || attr.deviceid || record.deviceId || record.deviceid || ''
-    if (!deviceId) return
+    if (!deviceId || !farm.accepts(ctx,deviceId)) return
     const lorastr = attr.lorastr || record.lorastr || ''
     const rawTime = attr.time || record.time || ''
     const upDateDevice = attr.upDateDevice || attr.updatedevice || record.upDateDevice || record.updatedevice || ''
     const ts = _parseTimeToTs(rawTime)
-    const battery = _parseGpsBattery(lorastr)
-    if (deviceId && battery) {
+    const fields = String(lorastr).split(/[|｜]/)
+    if (!/^[15]$/.test(fields[0]) || fields[1] !== deviceId || !ts) return
+    ids.add(deviceId)
+    const battery = upDateDevice === 'wechat' ? '' : _parseGpsBattery(lorastr)
+    if (deviceId && upDateDevice !== 'wechat') {
       const prevBattery = batteryMap[deviceId]
       if (!prevBattery || (ts || 0) > (prevBattery.ts || 0)) {
-        batteryMap[deviceId] = { battery, ts, lorastr }
+        batteryMap[deviceId] = { battery, ts, lorastr, rawTime }
       }
     }
-    // 坐标在 lorastr 中：优先第 3 段 "lat,lng"，兜底整串
-    let lat = null
-    let lng = null
-    if (lorastr) {
-      const segs = String(lorastr).split(/[｜|]/)
-      const coordSeg = segs.length >= 3 ? segs[2] : String(lorastr)
-      const parts = coordSeg.split(/[,，]\s*/)
-      if (parts.length >= 2) {
-        lat = parseFloat(parts[0])
-        lng = parseFloat(parts[1])
-      }
-    }
-    if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) return
+    const point = records.coordinates(lorastr,upDateDevice)
+    if (!point) return
+    const {lat,lng} = point
     const existing = map[deviceId]
     if (!existing || (ts && ts > (existing.ts || 0))) {
       map[deviceId] = { deviceId, lorastr, rawTime, upDateDevice, lat, lng, ts }
     }
   })
-  return { gpsList: Object.keys(map).map(k => map[k]), batteryMap }
+  return { gpsList: Object.keys(map).map(k => map[k]), batteryMap, ids:Array.from(ids) }
 }
 
 /**
@@ -880,13 +838,11 @@ function _parseDeviceGpsRecords(data) {
  * 解析失败返回 0
  */
 function _parseTimeToTs(rawTime) {
-  if (!rawTime) return 0
-  let t = new Date(String(rawTime).replace(/-/g, '/')).getTime()
-  if (isNaN(t) || t <= 0) {
-    const n = parseInt(rawTime, 10)
-    if (!isNaN(n) && n > 0) t = n < 1e10 ? n * 1000 : n
-  }
-  return (isNaN(t) || t <= 0) ? 0 : t
+  const s = String(rawTime || '').trim()
+  if (/^\d{10}$/.test(s)) return Number(s) * 1000
+  if (/^\d{13}$/.test(s)) return Number(s)
+  const t = new Date(s.replace(/-/g,'/').replace('T',' ')).getTime()
+  return Number.isFinite(t) && t > 0 ? t : 0
 }
 
 // ==================== 上报GPS(gps)取值：按目标设备工作周期/大周期 ====================
@@ -996,62 +952,19 @@ function resolveGpsCmdText(deviceId, localLorastr, callback) {
   })
 }
 
-// ==================== 道路列表永久缓存（有缓存就不必网上去找） ====================
-// 行为变更：去掉「一天只请求一次」的 _isToday 判断，改为永久缓存。
-// 内存 + 本地双层：网络成功时同时写两份；冷启动由 restoreFromStorage 恢复内存；
+// ==================== 道路缓存 ====================
+// 内存 + 本地双层：网络成功时同时写两份；确认农场后按需恢复内存；
 // 网络失败时优先回退到本地（断网场景）。CRUD 后由调用方传 forceRefresh=true 强刷。
 
 /**
  * 获取道路列表数据
- * 永久缓存：内存优先，内存为空时读本地，本地为空才请求网络
+ * 内存和本地按农场读取，过期时联网更新，失败保留旧副本
  * @param {function} callback - 回调 (cachedData)，cachedData 为 { roadList }
  * @param {boolean} forceRefresh - 是否强制刷新（绕过永久缓存，直接请求网络）
  */
 function getRoadListFromCache(callback, forceRefresh) {
-  // 非强制刷新：内存命中 → 直接回调（永久有效，不再按"今天"判断）
-  if (!forceRefresh && gd().roadCache) {
-    callback(gd().roadCache)
-    return
-  }
-  // 内存为空时先尝试本地（断网/冷启动场景），命中则回调且把内存补齐，下次走内存命中
-  if (!forceRefresh) {
-    const localData = _loadFromStorage(_STORAGE_KEYS.roadCache)
-    if (localData) {
-      gd().roadCache = localData
-      gd().roadCacheTime = localData.cacheTime || gd().roadCacheTime || null
-      callback(localData)
-      return
-    }
-  }
-
-  wx.request({
-    url: API_ROUTE_PLACE_URL(),
-    method: 'POST',
-    data: { action: 'getroutetableall', info: { wechatid: _getWechatId() } },
-    success: (res) => {
-      console.log('[道路缓存] 网络请求返回:', JSON.stringify(res.data))
-      const roadList = _parseRoadRecords(res.data)
-      const cachedData = { roadList, cacheTime: Date.now() }
-      gd().roadCache = cachedData
-      gd().roadCacheTime = cachedData.cacheTime
-      // 持久化到本地（永久缓存，下次启动直接用，不必再上网络）
-      _saveToStorage(_STORAGE_KEYS.roadCache, cachedData)
-      callback(cachedData)
-    },
-    fail: (err) => {
-      console.error('[道路缓存] 获取失败:', err)
-      // 网络失败兜底：本地优先
-      const localData = _loadFromStorage(_STORAGE_KEYS.roadCache)
-      if (localData) {
-        gd().roadCache = localData
-        callback(localData)
-      } else if (gd().roadCache) {
-        callback(gd().roadCache)
-      } else {
-        callback({ roadList: [] })
-      }
-    }
-  })
+  readList('roadCache','getroutetableall', rows => ({roadList:_parseRoadRecords(rows)}),
+    callback, forceRefresh, API_ROUTE_PLACE_URL(), {roadList:[]})
 }
 
 function _parseRoadRecords(data) {
@@ -1092,66 +1005,20 @@ function refreshRoadList(callback) {
 /**
  * 清除道路缓存
  */
-function clearRoadCache() {
-  gd().roadCache = null
-  gd().roadCacheTime = null
-  // 同步清理本地持久化，避免下次又被读出来
-  _removeFromStorage(_STORAGE_KEYS.roadCache)
-}
+function clearRoadCache() { invalidate('roadCache') }
 
-// ==================== 地名列表永久缓存（有缓存就不必网上去找） ====================
+// ==================== 地名缓存 ====================
 // 与道路列表一致：内存 + 本地双层永久缓存。
 
 /**
  * 获取地名列表数据
- * 永久缓存：内存优先，内存为空时读本地，本地为空才请求网络
+ * 内存和本地按农场读取，过期时联网更新，失败保留旧副本
  * @param {function} callback - 回调 (cachedData)，cachedData 为 { placeList }
  * @param {boolean} forceRefresh - 是否强制刷新（绕过永久缓存，直接请求网络）
  */
 function getPlaceListFromCache(callback, forceRefresh) {
-  if (!forceRefresh && gd().placeCache) {
-    callback(gd().placeCache)
-    return
-  }
-  // 内存为空时先尝试本地（断网/冷启动场景）
-  if (!forceRefresh) {
-    const localData = _loadFromStorage(_STORAGE_KEYS.placeCache)
-    if (localData) {
-      gd().placeCache = localData
-      gd().placeCacheTime = localData.cacheTime || gd().placeCacheTime || null
-      callback(localData)
-      return
-    }
-  }
-
-  wx.request({
-    url: API_ROUTE_PLACE_URL(),
-    method: 'POST',
-    data: { action: 'getplacetableall', info: { wechatid: _getWechatId() } },
-    success: (res) => {
-      console.log('[地名缓存] 网络请求返回:', JSON.stringify(res.data))
-      const placeList = _parsePlaceRecords(res.data)
-      const cachedData = { placeList, cacheTime: Date.now() }
-      gd().placeCache = cachedData
-      gd().placeCacheTime = cachedData.cacheTime
-      // 持久化到本地（永久缓存，下次启动直接用，不必再上网络）
-      _saveToStorage(_STORAGE_KEYS.placeCache, cachedData)
-      callback(cachedData)
-    },
-    fail: (err) => {
-      console.error('[地名缓存] 获取失败:', err)
-      // 网络失败兜底：本地优先
-      const localData = _loadFromStorage(_STORAGE_KEYS.placeCache)
-      if (localData) {
-        gd().placeCache = localData
-        callback(localData)
-      } else if (gd().placeCache) {
-        callback(gd().placeCache)
-      } else {
-        callback({ placeList: [] })
-      }
-    }
-  })
+  readList('placeCache','getplacetableall', rows => ({placeList:_parsePlaceRecords(rows)}),
+    callback, forceRefresh, API_ROUTE_PLACE_URL(), {placeList:[]})
 }
 
 function _parsePlaceRecords(data) {
@@ -1192,12 +1059,7 @@ function refreshPlaceList(callback) {
 /**
  * 清除地名缓存
  */
-function clearPlaceCache() {
-  gd().placeCache = null
-  gd().placeCacheTime = null
-  // 同步清理本地持久化，避免下次又被读出来
-  _removeFromStorage(_STORAGE_KEYS.placeCache)
-}
+function clearPlaceCache() { invalidate('placeCache') }
 
 // ==================== 首页选中设备缓存（持久化，每天打开首页恢复上次选择的设备） ====================
 
@@ -1209,7 +1071,7 @@ const HOME_SELECTED_KEY = 'home_selected_device_id'
  */
 function getHomeSelectedDevice() {
   try {
-    const v = wx.getStorageSync(HOME_SELECTED_KEY)
+    const v = wx.getStorageSync(scoped(HOME_SELECTED_KEY))
     return v ? String(v) : ''
   } catch (e) {
     return ''
@@ -1221,11 +1083,12 @@ function getHomeSelectedDevice() {
  * @param {string} deviceId - 设备ID，传空串表示清除
  */
 function setHomeSelectedDevice(deviceId) {
+  if (!farm.owner()) return
   try {
     if (deviceId) {
-      wx.setStorageSync(HOME_SELECTED_KEY, String(deviceId))
+      wx.setStorageSync(scoped(HOME_SELECTED_KEY), String(deviceId))
     } else {
-      wx.removeStorageSync(HOME_SELECTED_KEY)
+      wx.removeStorageSync(scoped(HOME_SELECTED_KEY))
     }
   } catch (e) { /* ignore */ }
 }
@@ -1242,7 +1105,7 @@ const MAP_SELECTED_KEY = 'map_selected_device_id'
  */
 function getMapSelectedDevice() {
   try {
-    const v = wx.getStorageSync(MAP_SELECTED_KEY)
+    const v = wx.getStorageSync(scoped(MAP_SELECTED_KEY))
     return v ? String(v) : ''
   } catch (e) {
     return ''
@@ -1254,11 +1117,12 @@ function getMapSelectedDevice() {
  * @param {string} deviceId - 设备ID，传空串表示清除
  */
 function setMapSelectedDevice(deviceId) {
+  if (!farm.owner()) return
   try {
     if (deviceId) {
-      wx.setStorageSync(MAP_SELECTED_KEY, String(deviceId))
+      wx.setStorageSync(scoped(MAP_SELECTED_KEY), String(deviceId))
     } else {
-      wx.removeStorageSync(MAP_SELECTED_KEY)
+      wx.removeStorageSync(scoped(MAP_SELECTED_KEY))
     }
   } catch (e) { /* ignore */ }
 }
@@ -1300,7 +1164,7 @@ const MAP_LAYER_KEY = 'map_layer_state'
  */
 function getMapLayerState() {
   try {
-    const v = wx.getStorageSync(MAP_LAYER_KEY)
+    const v = wx.getStorageSync(scoped(MAP_LAYER_KEY))
     if (!v || typeof v !== 'object') return null
     // 防御性读取：旧数据 / 异常结构都按"未设置"处理
     const show = v.showRoadLayer === true || v.showRoadLayer === 'true' || v.showRoadLayer === 1
@@ -1319,51 +1183,29 @@ function getMapLayerState() {
  * @param {object} state - { showRoadLayer:boolean, currentLevel:number }
  */
 function setMapLayerState(state) {
+  if (!farm.owner()) return
   try {
     const show = state && (state.showRoadLayer === true || state.showRoadLayer === 'true' || state.showRoadLayer === 1)
     const lv = parseInt(state && state.currentLevel, 10)
     if (show && !isNaN(lv) && lv > 0) {
-      wx.setStorageSync(MAP_LAYER_KEY, { showRoadLayer: true, currentLevel: lv })
+      wx.setStorageSync(scoped(MAP_LAYER_KEY), { showRoadLayer: true, currentLevel: lv })
     } else {
-      wx.removeStorageSync(MAP_LAYER_KEY)
+      wx.removeStorageSync(scoped(MAP_LAYER_KEY))
     }
   } catch (e) { /* ignore */ }
 }
 
 /**
- * 清除所有缓存（一般不需要手动调用）
+ * 清除当前农场的可重建业务缓存，保护独立的本地历史。
  */
 function clearCache() {
-  if (farm.owner()) _removeFromStorage(_STORAGE_KEYS.deviceCache + '_' + farm.owner())
-  gd().deviceCache = null
-  gd().livestockCache = null
-  gd().deviceSyncCache = null
-  gd().deviceConfigCache = null
-  gd().roadCache = null
-  gd().roadCacheTime = null
-  gd().placeCache = null
-  gd().placeCacheTime = null
-  // 同时清理持久化存储（包括道路/地名的永久缓存键）
-  Object.values(_STORAGE_KEYS).forEach(_removeFromStorage)
-}
-
-/**
- * App 启动时从本地存储恢复各表缓存到内存
- * @param {object} [target] - 显式指定写入的 globalData（app.js 传 this.globalData）。
- *   若不传则回退到 gd()：但 onLaunch 阶段 getApp() 可能不可用，务必显式传入以确保写入真实 App。
- * 仅在内存为空时填充（避免覆盖仍在使用的运行时数据）
- */
-function restoreFromStorage(target) {
-  const g = (target && typeof target === 'object') ? target : gd()
-  Object.keys(_STORAGE_KEYS).forEach((cacheField) => {
-    // 设备缓存只在账号确认后按农场读取，跳过上个版本的全局缓存。
-    if (cacheField === 'deviceCache' || g[cacheField]) return
-    const data = _loadFromStorage(_STORAGE_KEYS[cacheField])
-    if (data) {
-      g[cacheField] = data
-      console.log('[data-cache] 从本地恢复缓存:', cacheField)
-    }
-  })
+  if (!farm.owner()) return false
+  revision++
+  lookups.clear()
+  let ok = true
+  Object.keys(_STORAGE_KEYS).forEach(field => { if (!invalidate(field)) ok = false })
+  // 下载日志、指纹、蓝牙历史、换电历史和账号设置由各自的入口管理。
+  return ok
 }
 
 // ============ 设备功率/版本缓存（type=8 记录） ============
@@ -1391,8 +1233,10 @@ function cacheType8FromRecords(data) {
   if (data && data.data && Array.isArray(data.data)) rawList = data.data
   else if (Array.isArray(data)) rawList = data
   if (!rawList.length) return
-  const g = gd()
-  const map = g.deviceType8Cache || {}
+  const ctx = farm.context()
+  if (!ctx) return
+  const cached = readTable('deviceType8Cache',ctx)
+  const map = cached && cached.values || {}
   let changed = false
   rawList.forEach(record => {
     try {
@@ -1426,7 +1270,7 @@ function cacheType8FromRecords(data) {
       // 设备归属：只按记录归属字段（primaryKey/attributes 的 deviceId）缓存——
       // 每台设备只存自己的一条，详情页只显示自己的功率/版本
       const deviceId = attr.deviceId || attr.deviceid || record.deviceId || record.deviceid || (segs[1] || '').trim()
-      if (!deviceId || deviceId === '-') return
+      if (!deviceId || deviceId === '-' || !farm.accepts(ctx,deviceId)) return
       // 时间核对：记录时间远大于当前时间（>2天）说明数据有错，忽略
       const ts = _parseRecordTimeTs(attr.time || record.time || '')
       if (!ts) return
@@ -1455,8 +1299,7 @@ function cacheType8FromRecords(data) {
     } catch (e) { /* 单条解析失败不影响其它 */ }
   })
   if (changed) {
-    g.deviceType8Cache = map
-    _saveToStorage(_STORAGE_KEYS.deviceType8Cache, map)
+    saveTable('deviceType8Cache',{values:map},ctx)
   }
 }
 
@@ -1464,12 +1307,8 @@ function cacheType8FromRecords(data) {
  * 取设备的功率/版本缓存：{ txPower, version, ts }，无则 null
  */
 function getType8Info(deviceId) {
-  if (!deviceId) return null
-  const g = gd()
-  if (!g.deviceType8Cache) {
-    g.deviceType8Cache = _loadFromStorage(_STORAGE_KEYS.deviceType8Cache) || {}
-  }
-  return g.deviceType8Cache[deviceId] || null
+  const entry = readTable('deviceType8Cache')
+  return entry && entry.values[deviceId] || null
 }
 
 module.exports = {
@@ -1515,6 +1354,16 @@ module.exports = {
   setRangeSelectedDevice,
   getMapLayerState,
   setMapLayerState,
-  restoreFromStorage,
+  invalidateDeviceList,
+  rememberReports,
+  recentReports,
+  cacheRevision,
+  endSession,
+  isStale,
+  peek(field) { return freshness[field] ? readTable(field) : null },
+  mergeGps,
+  recoverGps,
+  getBatteryHistory,
+  saveBatteries,
   clearCache
 }

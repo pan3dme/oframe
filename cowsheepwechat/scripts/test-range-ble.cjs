@@ -134,8 +134,10 @@ check('同一中继信号冲突不训练，等长缓存替换不复用旧圈', (
 check('按连接时账号隔离，非前缀设备重连前不会转入新农场', () => {
   user='v4'
   send(line(ts,'R',-78,raw.replace('v3-5','cow')))
-  assert.equal(storage.bt_lora_rx_cache[0].owner,'wid:v3')
+  assert.equal(storage['bt_lora_rx_cache_wid:v3'][0].owner,'wid:v3')
   assert.equal(open().data.noCache,true)
+  assert.equal(ble.getLoraRxList().some(r=>r.owner==='wid:v3'),false)
+  ble.clearAllCache()
   user='v3'
   assert.equal(read().rows.length,2)
 })

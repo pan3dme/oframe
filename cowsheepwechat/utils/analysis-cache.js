@@ -145,7 +145,7 @@ function cleanExpiredCaches(cb) {
   const ctx = farm.context()
   if (!ctx) { cb && cb(); return }
   const prefix = 'analysis_cache_v2_' + farm.filePart(ctx.key) + '_'
-  const targets = (files || []).filter(f => CACHE_FILE_RE.test(f) && f.startsWith(prefix))
+  const targets = (files || []).filter(f => [1,2,7].some(d=>f === prefix + d + 'd.json'))
   let done = 0
   const finish = () => { if (++done >= targets.length) cb && cb() }
   if (!targets.length) { cb && cb(); return }
@@ -197,6 +197,60 @@ function rowKey(row) {
   return [row.time, row.deviceId, row.upDateDevice, row.lorastr].join('|')
 }
 
+// 同一农场的多份日志分别存储，只在范围页读取时合并。用户指定天数时仍遵守取样范围。
+// 版本信息也纳入预览键，更新 1 天缓存会让旧的 7 天结果失效。
+function relatedFiles(days, ctx) {
+  const out = []
+  if (!ctx || !days) return out
+  for (const d of [1,2,7]) {
+    if (d === days) continue
+    try {
+      const fs = wx.getFileSystemManager()
+      const raw = fs.statSync(cachePath(d,ctx.key))
+      const st = raw.stats || raw
+      if (st.size) out.push([d,st.size,st.lastModifiedTime || st.mtimeMs || 0,generation(d,ctx.key)])
+    } catch (_) { /* 没有该天数的缓存 */ }
+  }
+  return out
+}
+function rangeStamp(days) {
+  return JSON.stringify(relatedFiles(days,farm.context()))
+}
+function loadForRange(days, now, callback) {
+  const ctx = farm.context()
+  module.exports.loadCache(days,(err,main) => {
+    if (!farm.same(ctx)) return callback(changed())
+    if (err || !main || !Array.isArray(main.rows)) return callback(err,main)
+    const rest = relatedFiles(days,ctx)
+    if (!rest.length) return callback(null,main)
+    const seen = new Set(main.rows.map(rowKey))
+    const rows = main.rows.slice()
+    const cutoff = now - days * 86400000
+    function next() {
+      if (!farm.same(ctx)) return callback(changed())
+      if (!rest.length) {
+        rows.sort((a,b)=>b._ts-a._ts)
+        return callback(null,Object.assign({},main,{rows,count:rows.length,
+          supplemental:rows.length-main.rows.length, fetchedAt:main.fetchedAt,
+          fetchedAtMs:main.fetchedAtMs}))
+      }
+      const d = rest.shift()[0]
+      module.exports.loadCache(d,(error,payload) => {
+        if (!farm.same(ctx)) return callback(changed())
+        if (!error && payload && payload.owner === ctx.key && Array.isArray(payload.rows)) {
+          for (const row of payload.rows) {
+            if (!row || !(row._ts >= cutoff && row._ts <= now+120000)) continue
+            const key = rowKey(row)
+            if (!seen.has(key)) { rows.push(row); seen.add(key) }
+          }
+        }
+        next()
+      })
+    }
+    next()
+  })
+}
+
 // 拉取最近 days 天全部云端数据并写入本地缓存；
 // 网络库为顺序（追加）存储、接口按最新在前返回：若已有同天数缓存，
 // 一旦翻到已缓存的记录即停止下载，把新数据并入旧缓存，避免重复拉取。
@@ -207,13 +261,13 @@ function fetchAndCache(days, onProgress, cb, opts) {
   const start = (oldRows, stopKeys) => {
     const acc = []
     const seen = new Set()
-    _fetchPage(ctx, 0, cutoff, acc, seen, stopKeys, onProgress, (err) => {
+    _fetchPage(ctx, 0, cutoff, acc, seen, stopKeys, onProgress, (err, empty) => {
       if (err) { cb && cb(err); return }
-      const merged = acc.concat(oldRows.filter(r => !seen.has(rowKey(r))))
+      const merged = empty ? [] : acc.concat(oldRows.filter(r => !seen.has(rowKey(r))))
       merged.sort((a, b) => b._ts - a._ts)
       saveCache(days, merged, (err2, payload) => {
         if (err2) { cb && cb(err2); return }
-        if (payload) payload.incremental = stopKeys.size > 0
+        if (payload) payload.incremental = !empty && stopKeys.size > 0
         cb && cb(null, payload)
       }, null, ctx)
     })
@@ -242,20 +296,24 @@ function _fetchPage(ctx, page, cutoff, acc, seen, stopKeys, onProgress, cb) {
     success(res) {
       if (!farm.same(ctx)) { cb(changed()); return }
       const rawList = Array.isArray(res.data) ? res.data : (res.data && res.data.data)
-      if ((res.statusCode && res.statusCode !== 200) || !Array.isArray(rawList)) {
+      if ((res.statusCode && res.statusCode !== 200) || !Array.isArray(rawList) ||
+          (res.data && res.data.status && res.data.status !== 'success')) {
         cb && cb(new Error('日志接口未返回记录列表'))
         return
       }
       let pageMaxMs = -Infinity
       let hit = false
       for (let i = 0; i < rawList.length; i++) {
-        const row = flattenRow(rawList[i])
+        if (!rawList[i] || typeof rawList[i] !== 'object') return cb(new Error('日志记录格式异常'))
+        let row
+        try { row = flattenRow(rawList[i]) }
+        catch (_) { return cb(new Error('日志格式异常，旧缓存未覆盖')) }
         if (!isNaN(row._ts)) pageMaxMs = Math.max(pageMaxMs, row._ts)
         const id = String(row.lorastr).split('|')[1] || row.deviceId
         if (!farm.accepts(ctx, id) || isNaN(row._ts) || row._ts < cutoff) continue
         const key = rowKey(row)
-        // 命中已缓存记录：顺序存储下再往前都已下载过，立即停止
-        if (stopKeys && stopKeys.size && stopKeys.has(key)) { hit = true; break }
+        // 命中旧记录后仍核对本页其余行，以免同批到达的其他中继漏收
+        if (stopKeys && stopKeys.size && stopKeys.has(key)) { hit = true; continue }
         if (seen.has(key)) continue
         seen.add(key)
         acc.push(row)
@@ -264,8 +322,9 @@ function _fetchPage(ctx, page, cutoff, acc, seen, stopKeys, onProgress, cb) {
         (pageMaxMs > -Infinity && pageMaxMs < cutoff) ||
         (page + 1 >= MAX_PAGES)
       onProgress && onProgress(acc.length)
+      if (page === 0 && rawList.length && !(pageMaxMs > 0)) return cb(new Error('日志缺少有效时间'))
       if (done) {
-        cb && cb(null)
+        cb && cb(null, page === 0 && rawList.length === 0)
       } else {
         _fetchPage(ctx, page + 1, cutoff, acc, seen, stopKeys, onProgress, cb)
       }
@@ -418,6 +477,8 @@ function extractReportPoints(rows) {
 
 module.exports = {
   generation,
+  loadForRange,
+  rangeStamp,
   isExpired,
   cachePath: cachePath,
   saveCache: saveCache,

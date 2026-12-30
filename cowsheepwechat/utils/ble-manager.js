@@ -11,6 +11,7 @@ const STORAGE_KEY_AUTO_UPLOAD = 'bt_auto_upload'
 const STORAGE_KEY_WIFI_ALERT = 'setting_wifi_alert'
 const dataCache = require('../config/data-cache.js')
 const farm = require('./farm-scope.js')
+const records = require('./relay-records.js')
 const aliyunProvision = require('./aliyun-provision.js')
 const wifiProvision = require('./wifi-provision.js')
 
@@ -54,18 +55,20 @@ let _inited = false
 const _subscribers = []
 
 function getState() {
+  ensureRx()
+  const ownSession = !activeSession || !activeSession.owner || activeSession.owner === rxOwner
   return {
-    connected: state.connected,
-    connectedDeviceName: state.connectedDeviceName,
-    writeDeviceInfo: state.writeDeviceInfo,
-    isSyncing: state.isSyncing,
+    connected: ownSession && state.connected,
+    connectedDeviceName: ownSession ? state.connectedDeviceName : '',
+    writeDeviceInfo: ownSession ? state.writeDeviceInfo : null,
+    isSyncing: ownSession && state.isSyncing,
     isCenterUploading: state.isCenterUploading,
     autoUpload: state.autoUpload,
     cacheQueue: state.cacheQueue,
     cacheCount: state.cacheQueue.length,
     uploading: state.uploading,
     uploadedCount: state.uploadedCount,
-    receivedList: state.receivedList,
+    receivedList: ownSession ? state.receivedList : [],
     loraRxList: state.loraRxList,
     loraRxCount: state.loraRxQueue.length,
     cmdDeviceRawList: state.cmdDeviceRawList,
@@ -96,49 +99,63 @@ function unsubscribe(fn) {
 }
 
 // ========== 本地缓存 ==========
-function loadCache() {
-  try {
-    const saved = wx.getStorageSync(STORAGE_KEY)
-    if (saved && Array.isArray(saved)) {
-      state.cacheQueue = saved
-    }
-  } catch (e) {
-    console.error('读取蓝牙缓存失败:', e)
-  }
-}
-
+// 旧版待上传队列没有可靠的农场标识，新版不再读取、删除或自动发送其中的内容。
 function saveCache() {
-  try {
-    wx.setStorageSync(STORAGE_KEY, state.cacheQueue)
-  } catch (e) {
-    console.error('保存蓝牙缓存失败:', e)
-  }
+  if (!state.cacheQueue.length || !rxOwner) return
+  try { wx.setStorageSync(STORAGE_KEY + '_' + rxOwner,state.cacheQueue) }
+  catch (_) { console.warn('蓝牙队列保存失败') }
 }
 
-// ========== [LORA RX] 专用缓存持久化（每条含 text + ts 接收时间） ==========
-function loadLoraRxCache() {
-  try {
-    const saved = wx.getStorageSync(STORAGE_KEY_LORA_RX)
-    if (saved && Array.isArray(saved)) {
-      // 兼容旧格式（纯字符串数组）：统一转成 { text, ts }
-      state.loraRxList = saved.map(it => {
-        if (it && typeof it === 'object' && it.text !== undefined) {
-          return { text: String(it.text), ts: it.ts || Date.now(), owner: it.owner || '' }
-        }
-        return { text: String(it), ts: Date.now() }
-      }).slice(0, LORA_RX_MAX)
-      state.loraRxQueue = state.loraRxList.map(it => it.text)
-    }
-  } catch (e) {
-    console.error('读取 LORA RX 缓存失败:', e)
-  }
+// 历史按连接时的农场落盘，每个农场独立保留 1000 条。旧版共享文件只读迁移，
+// 仅接续有明确 owner 或 v数字- 终端前缀的记录。空数组也代表已处理，清理后不再回读旧文件。
+let rxOwner = ''
+let rxIndex = null
+function rxKey(owner) { return STORAGE_KEY_LORA_RX + '_' + owner }
+function belongsTo(owner, item) {
+  if (!owner || !item || (item.owner && item.owner !== owner)) return false
+  const text = String(item.text || item)
+  const prefix = loraBizPrefix(text)
+  const id = prefix && text.slice(text.indexOf(prefix) + prefix.length).trim().split(/[|｜]/)[1]
+  const wid = owner.slice(4)
+  if (!id) return false
+  if (!item.owner) return /^v\d+$/i.test(wid) && id.startsWith(wid + '-')
+  return farm.accepts({wid},id)
 }
-
-function saveLoraRxCache() {
+function readRx(owner) {
+  if (!owner) return []
   try {
-    wx.setStorageSync(STORAGE_KEY_LORA_RX, state.loraRxList)
-  } catch (e) {
-    console.error('保存 LORA RX 缓存失败:', e)
+    const own = wx.getStorageSync(rxKey(owner))
+    const saved = Array.isArray(own) ? own : wx.getStorageSync(STORAGE_KEY_LORA_RX)
+    if (!Array.isArray(saved)) return []
+    const rows = saved.filter(it => belongsTo(owner,it)).slice(0,LORA_RX_MAX).map(it => ({
+      text:String(it.text || it), ts:Number(it.ts) || 0, owner
+    }))
+    if (!Array.isArray(own) && rows.length) storeRx(owner,rows)
+    return rows
+  } catch (_) { return [] }
+}
+function storeRx(owner, rows) {
+  if (!owner) return false
+  try { wx.setStorageSync(rxKey(owner),rows); return true }
+  catch (_) { console.warn('当前农场蓝牙历史未能写入本机'); return false }
+}
+function useRx(rows) {
+  state.loraRxList = rows
+  state.loraRxQueue = rows.map(r => r.text)
+  rxIndex = null
+}
+function ensureRx() {
+  const owner = farm.owner ? farm.owner() : ''
+  if (owner !== rxOwner) {
+    rxOwner = owner
+    state.cacheQueue = []
+    useRx(readRx(owner))
+    state.receivedList = []
+    state.cmdDeviceList = []
+    state.cmdDeviceRawList = []
+    state.relayList = []
+    state.discoveredRelays = []
+    state.wifiStatus = null
   }
 }
 
@@ -252,7 +269,8 @@ function playBleSound() {
 // 缓存最后连接设备信息到本地
 function saveLastDevice(deviceId, deviceName) {
   try {
-    wx.setStorageSync(STORAGE_KEY_LAST_DEVICE, { deviceId, deviceName, time: Date.now() })
+    const owner = farm.owner && farm.owner()
+    if (owner) wx.setStorageSync(STORAGE_KEY_LAST_DEVICE + '_' + owner, { deviceId, deviceName, time: Date.now() })
   } catch (e) {
     console.warn('缓存蓝牙设备ID失败:', e)
   }
@@ -438,18 +456,24 @@ function collectLoraRx(msg) {
     }
   }
   if (!picked.length) return
-  picked.reverse()  // 同批后出现的更新，置顶保持"最新在前"
-  state.loraRxList = picked.concat(state.loraRxList)
-  if (state.loraRxList.length > LORA_RX_MAX) state.loraRxList = state.loraRxList.slice(0, LORA_RX_MAX)
-  // 保留一份仅 LORA RX 的纯文本队列，便于后续上传/其它使用
-  state.loraRxQueue = state.loraRxList.map(it => it.text)
-  // 持久化，App 重启后仍保留历史缓存
-  saveLoraRxCache()
+  ensureRx()
+  const owner = picked[0].owner
+  const rows = picked.reverse().filter(item => belongsTo(owner,item))
+  if (!rows.length) return
+  const prior = owner === rxOwner ? state.loraRxList : readRx(owner)
+  const combined = rows.concat(prior).slice(0,LORA_RX_MAX)
+  if (owner === rxOwner) useRx(combined)
+  storeRx(owner,combined)
 }
 
 // 全局数据接收回调（init 时注册一次，页面销毁后依然生效）
 function handleBleData(res) {
   const msg = abToText(res.value)
+  ensureRx()
+  if (activeSession && activeSession.owner && activeSession.owner !== rxOwner) {
+    collectLoraRx(msg)
+    return
+  }
   // 提示音只在收到 LoRa 业务数据时响（[LORA RX] 与中继转发的 [RELAY] 同等待遇，兼容字面 [LORA TX]）。
   // tip 弹框 / getDeviceList 响应 / 调试日志等一律静音。
   if (isLoraBizText(msg) || msg.indexOf('[LORA TX]') !== -1) {
@@ -863,6 +887,10 @@ function toggleSync(onToggle) {
 
 // ========== 写入特征值 ==========
 function send(text, onSuccess, onFail) {
+  if (activeSession && activeSession.owner && activeSession.owner !== farm.owner()) {
+    if (onFail) onFail(new Error('农场已切换，请重新连接中继'))
+    return
+  }
   const info = state.writeDeviceInfo
   if (!info) {
     if (onFail) onFail(new Error('未找到可写入特征值'))
@@ -1060,12 +1088,13 @@ function clearCache() {
 // 返回 { deviceId: { ts(毫秒), rawTime, type } }；无可用数据时返回 {}
 // 取 [LORA RX] 缓存（最新在前），返回 [{ text, ts }]
 function getLoraRxList() {
-  if (!_inited && !state.loraRxList.length) loadLoraRxCache()
+  ensureRx()
   return state.loraRxList.slice()
 }
 
 // 取 [LORA RX] 纯文本队列（最新在前）
 function getLoraRxQueue() {
+  ensureRx()
   return state.loraRxQueue.slice()
 }
 
@@ -1151,151 +1180,75 @@ function _parseLoraRxLine(item) {
   const deviceId = (parts[1] || '').trim()
   if (!deviceId) return null
   const ts = getLoraRxEffectiveTs(item)
-  let battery = ''
-  if (type === '2' && parts.length >= 4) {
-    const b = parseInt(parts[3], 10)
-    if (!isNaN(b) && b >= 0 && b <= 100) battery = String(b)
-  } else if (type === '1' || type === '5') {
-    const raw = (parts[3] || '').trim()
-    const n = Number(raw)
-    if (raw && isFinite(n)) {
-      if (raw.indexOf('.') >= 0) {
-        if (n >= 0 && n <= 1) battery = String(n)
-      } else if (n >= 0 && n <= 100) {
-        battery = String(n)
-      }
-    }
-  }
-  // 定位(1)/跟踪(5)记录：第3段 "lat,lng" → lat/lng，需通过有效性校验（范围 + 非0,0）
-  let lat = null, lng = null
-  if ((type === '1' || type === '5') && parts.length >= 3) {
-    const coord = String(parts[2]).split(/[,，]\s*/)
-    if (coord.length >= 2) {
-      const la = parseFloat(coord[0])
-      const ln = parseFloat(coord[1])
-      if (!isNaN(la) && !isNaN(ln) && la >= -90 && la <= 90 && ln >= -180 && ln <= 180 && !(la === 0 && ln === 0)) {
-        lat = la; lng = ln
-      }
-    }
-  }
-  return { deviceId, type, lorastr: body, ts, rawTime: getLoraRxEffectiveRawTime(item), battery, lat, lng }
+  if (ts > Date.now() + 120000) return null
+  const raw = (parts[3] || '').trim()
+  const battery = /^[125]$/.test(type) && /^(?:\d{1,3}|0\.\d+|1\.0+)$/.test(raw) && Number(raw) <= 100 ? raw : ''
+  const dev = /\sdev=([^\s|]+)/i.exec(text)
+  const point = records.coordinates(body)
+  return {deviceId, type, lorastr:body, ts, rawTime:getLoraRxEffectiveRawTime(item),
+    upDateDevice:dev ? dev[1] : '', battery, lat:point && point.lat, lng:point && point.lng,
+    fromBle:true, forwarded:prefix === '[RELAY]'}
 }
 
-// 每台设备最新一条 [LORA RX] 记录的时间（供设备列表状态判断用）。
-// 返回 { deviceId: { ts(毫秒), rawTime, type, lorastr } }，与 getLatestRecordByDevice 同形。
-// 未 init 时惰性从本地缓存读出，保证打开小程序不进蓝牙页也有数据。
-function getLoraRxLatestByDevice() {
-  try { if (!state.loraRxList.length) loadLoraRxCache() } catch (e) { /* ignore */ }
-  const map = {}
-  const list = state.loraRxList || []
-  for (let i = 0; i < list.length; i++) {
-    const rec = _parseLoraRxLine(list[i])
-    if (!rec || !rec.ts) continue
-    const prev = map[rec.deviceId]
-    if (!prev || rec.ts > prev.ts) {
-      map[rec.deviceId] = { ts: rec.ts, rawTime: rec.rawTime, type: rec.type, lorastr: rec.lorastr }
+// 只在收到新数据、清理或换农场时重新解析，倒计时每秒刷新直接读索引。
+function rxByDevice() {
+  ensureRx()
+  if (rxIndex) return rxIndex
+  const index = {reports:Object.create(null), batteries:Object.create(null),
+    positions:Object.create(null), configs:Object.create(null)}
+  function newer(map,r) {
+    if (!map[r.deviceId] || map[r.deviceId].ts < r.ts) map[r.deviceId] = r
+  }
+  for (const item of state.loraRxList) {
+    const r = _parseLoraRxLine(item)
+    if (!r || !r.ts || !Number.isFinite(r.ts)) continue
+    // 无原始时间的转发缓存无法确定实际发生时间，仅在历史中展示。
+    if (r.forwarded && !_loraRxRawTMs(item)) continue
+    if (/^[125]$/.test(r.type)) {
+      newer(index.reports,r)
+      if (r.battery !== '') newer(index.batteries,r)
+      if (r.lat != null && r.lng != null) newer(index.positions,r)
+    } else if (r.type === '6' && (r.lorastr.split('|')[2] || '').includes(',')) {
+      newer(index.configs,r)
     }
   }
-  return map
+  rxIndex = index
+  return index
 }
-
-// [LORA RX] 缓存里「最新一条定位正确」的记录（type=1/5 且坐标有效非0,0）。
-// @param {string} [deviceId] - 传入时只取该设备的记录；不传则取所有设备最新一条
-// 返回结构与 dataCache.getCachedDeviceGps 对齐：
-//   { deviceId, type, lorastr, rawTime, upDateDevice, lat, lng, ts } 或 null
-// 供地图中心/当前数据显示最新定位、首页实时定位与蓝牙缓存对比用。
+function getLoraRxLatestByDevice() { return rxByDevice().reports }
+function getLoraRxValidGpsByDevice() { return rxByDevice().positions }
 function getLoraRxLatestValidGps(deviceId) {
-  try { if (!state.loraRxList.length) loadLoraRxCache() } catch (e) { /* ignore */ }
-  const list = state.loraRxList || []
-  const owner = farm.owner()
-  let best = null
-  for (let i = 0; i < list.length; i++) {
-    const item = list[i]
-    if (owner && item.owner && item.owner !== owner) continue
-    const rec = _parseLoraRxLine(item)
-    if (!rec || (rec.type !== '1' && rec.type !== '5')) continue
-    if (deviceId && rec.deviceId !== deviceId) continue
-    if (rec.lat === null || rec.lng === null) continue
-    if (!best || rec.ts > best.ts) {
-      best = {
-        deviceId: rec.deviceId,
-        type: rec.type,
-        lorastr: rec.lorastr,
-        rawTime: rec.rawTime,
-        upDateDevice: state.connectedDeviceName || rec.deviceId,
-        lat: rec.lat,
-        lng: rec.lng,
-        ts: rec.ts
-      }
-    }
-  }
-  return best
+  const gps = getLoraRxValidGpsByDevice()
+  if (deviceId) return gps[deviceId] || null
+  return Object.keys(gps).reduce((best,k) => !best || gps[k].ts > best.ts ? gps[k] : best,null)
 }
-
-// 每台设备最新一条「对时(2)/定位(1)/跟踪(5)」的电量（供设备列表电量兜底用）
-// 返回 { deviceId: '99' }
+function getLoraRxBatteryRecords() { return rxByDevice().batteries }
 function getLoraRxBatteryByDevice() {
-  try { if (!state.loraRxList.length) loadLoraRxCache() } catch (e) { /* ignore */ }
-  const map = {}
-  const bestTs = {}
-  const list = state.loraRxList || []
-  for (let i = 0; i < list.length; i++) {
-    const rec = _parseLoraRxLine(list[i])
-    if (!rec || !rec.battery) continue
-    if (!bestTs[rec.deviceId] || rec.ts > bestTs[rec.deviceId]) {
-      bestTs[rec.deviceId] = rec.ts
-      map[rec.deviceId] = rec.battery
-    }
-  }
-  return map
+  const rows = getLoraRxBatteryRecords(), out = {}
+  Object.keys(rows).forEach(k => { out[k] = rows[k].battery })
+  return out
 }
+function getLoraRxLatestConfigByDevice() { return rxByDevice().configs }
 
-// 每台设备最新一条 [LORA RX] 6 号配置记录（6|deviceId|configStr|...）
-// 返回 { deviceId: { deviceId, lorastr, ts(毫秒), rawTime } }；只取第3段含逗号的真配置帧
-function getLoraRxLatestConfigByDevice() {
-  try { if (!state.loraRxList.length) loadLoraRxCache() } catch (e) { /* ignore */ }
-  const map = {}
-  const list = state.loraRxList || []
-  for (let i = 0; i < list.length; i++) {
-    const rec = _parseLoraRxLine(list[i])
-    if (!rec || rec.type !== '6') continue
-    const parts = String(rec.lorastr || '').split('|')
-    if (!(parts.length >= 3 && String(parts[2] || '').indexOf(',') >= 0)) continue
-    const prev = map[rec.deviceId]
-    if (!prev || rec.ts > prev.ts) {
-      map[rec.deviceId] = {
-        deviceId: rec.deviceId,
-        lorastr: rec.lorastr,
-        ts: rec.ts,
-        rawTime: rec.rawTime
-      }
-    }
-  }
-  return map
-}
-
-// 清空 [LORA RX] 专用缓存（不影响接收列表 receivedList）
 function clearLoraRx() {
-  state.loraRxList = []
-  state.loraRxQueue = []
-  saveLoraRxCache()
+  ensureRx()
+  if (!storeRx(rxOwner,[])) return false
+  useRx([])
   emit()
+  return true
 }
-
-// 清空所有蓝牙缓存：接收列表 + [LORA RX] 专用缓存（持久化）+ 上传队列
 function clearAllCache() {
+  ensureRx()
+  if (!storeRx(rxOwner,[])) return false
   state.receivedList = []
-  state.loraRxList = []
-  state.loraRxQueue = []
-  state.cacheQueue = []
-  saveLoraRxCache()
-  saveCache()
+  useRx([])
   emit()
+  return true
 }
 
 function getLatestRecordByDevice() {
-  // 未 init 时缓存尚未从本地读出，这里补读一次（幂等，不影响全局状态）
-  if (!_inited) loadCache()
+  // 不导入未标记农场的旧上传队列。
+  ensureRx()
   const map = {}
   const queue = state.cacheQueue
   if (!queue || !queue.length) return map
@@ -1351,7 +1304,7 @@ function _parseCacheRecordTime(raw) {
 // @param {string} [deviceId] - 设备ID；不传则返回全部设备的缓存记录
 // @returns {Array<{deviceId:string,lorastr:string,msgType:string,rawTime:string,upDateDevice:string,rssi:string,snr:string}>}
 function getCachedRecords(deviceId) {
-  if (!_inited) loadCache()
+  ensureRx()
   const out = []
   const queue = state.cacheQueue || []
   for (let i = 0; i < queue.length; i++) {
@@ -1402,11 +1355,10 @@ function _parseCacheEntry(raw) {
 function init() {
   if (_inited) return
   _inited = true
-  // 新版不再缓存/上传：清掉历史遗留的本地缓存，避免旧数据继续在设备列表/详情页显示
+  // 旧版未分农场的待上传队列不再参与计算。
   state.cacheQueue = []
-  try { wx.removeStorageSync(STORAGE_KEY) } catch (e) { /* ignore */ }
   // [LORA RX] 专用缓存独立持久化，恢复历史（不受上面清理影响）
-  loadLoraRxCache()
+  ensureRx()
   state.autoUpload = false
   state.isCenterUploading = false
   // 全局注册数据接收回调：页面销毁后依然生效，连接保持期间持续收数
@@ -1456,6 +1408,8 @@ module.exports = {
   getLoraRxLatestByDevice,
   getLoraRxLatestValidGps,
   getLoraRxBatteryByDevice,
+  getLoraRxBatteryRecords,
+  getLoraRxValidGpsByDevice,
   getLoraRxLatestConfigByDevice,
   getLoraRxEffectiveTs,
   getLoraRxEffectiveRawTime,

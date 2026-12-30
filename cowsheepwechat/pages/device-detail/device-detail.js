@@ -540,6 +540,7 @@ Page({
   loadTodayRecords(offset, callback) {
     const deviceId = this.data.deviceId
     if (!deviceId) return
+    const rev = dataCache.cacheRevision()
     const seq = this._recordSeq = (this._recordSeq || 0) + 1
     this._recordPending = true
     if (this._recordTask && this._recordTask.abort) this._recordTask.abort()
@@ -555,13 +556,19 @@ Page({
         if (!valid()) return
         this._recordPending = false
         if (!relayRecords.validList(res)) {
-          const msg = '读取失败，请下拉重试'
+          if (!offset && !this.data.recordList.length) {
+            const offline = this._buildOfflineRecords()
+            if (offline.length) this.setData({recordList:offline,showRecordTable:true,recordOffset:0,hasMore:false})
+          }
+          const msg = this.data.recordList.length ? '未能更新，保留已有记录' : '读取失败，请下拉重试'
           this.setData({ isLoadingMore: false, isRefreshing: false, recordServerError: msg })
           if (this.data.recordList.length) wx.showToast({ title: msg, icon: 'none' })
           if (callback) callback(false)
           return
         }
+        if (rev !== dataCache.cacheRevision()) return
         const newRecords = this._parseRecords(res.data)
+        if (!offset && !info.type) dataCache.rememberReports(deviceId,newRecords)
         // 记录返回后 type=8 缓存可能已更新（_parseRecords 内扫描），刷新版本号显示
         this._refreshType8Info(deviceId)
         if (offset > 0) {
@@ -647,6 +654,13 @@ Page({
         rssi: syncRec.rssi,
         snr: syncRec.snr
       })
+    }
+
+    // 对时和有效位置独立保留，最近一次搜星失败时仍可查看上一次有效定位。
+    const gps = dataCache.getCachedDeviceGps && dataCache.getCachedDeviceGps(deviceId)
+    if (gps && gps.lorastr && !gps.fromBle &&
+        !srcList.some(r => r.lorastr === gps.lorastr && r.rawTime === gps.rawTime)) {
+      srcList.push(gps)
     }
 
     // 2) 蓝牙缓存：已接收但尚未上传的记录（可能有多条）
@@ -971,7 +985,7 @@ Page({
         }
         if (result && result.status === 'success') {
           wx.showToast({ title: result.msg || '更新成功', icon: 'success', duration: 1500 })
-          dataCache.clearCache()
+          dataCache.invalidateDeviceList()
           this.loadDeviceInfo(this.data.deviceId)
         } else {
           wx.showToast({ title: (result && result.msg) || '更新失败', icon: 'none', duration: 2500 })
@@ -1203,8 +1217,10 @@ Page({
   _tryUseCachedGps(deviceId, callback) {
     // 优先读 getDeviceGpsAll 缓存表（之前打开地图中心时已写入的定位坐标）；
     // 走纯本地读：内存 → 本地存储回退，不会触发网络请求
-    const rec = dataCache.getCachedDeviceGps(deviceId)
-    if (!rec || !rec.lat || !rec.lng || !rec.ts) {
+    const saved = dataCache.getCachedDeviceGps(deviceId)
+    const ble = bleManager.getLoraRxLatestValidGps(deviceId)
+    const rec = ble && (!saved || ble.ts > saved.ts) ? ble : saved
+    if (!rec || rec.lat == null || rec.lng == null || !rec.ts || rec.ts > Date.now() + 120000) {
       console.log('[时时定位] 缓存中无该设备定位:', deviceId)
       callback(null)
       return

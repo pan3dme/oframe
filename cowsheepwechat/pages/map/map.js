@@ -60,10 +60,33 @@ Page({
     }
     // 数据请求先发起；图标在 onReady 中绘制，避免 canvas 节点未就绪导致失败
     this.loadMap()
+    this._cacheRev = dataCache.cacheRevision()
     this.fetchDeviceGpsData()
   },
 
   onShow() {
+    const rev = dataCache.cacheRevision()
+    if (rev !== this._cacheRev) {
+      this._cacheRev = rev
+      this._pendingDeviceArgs = this._deviceInfoMap = null
+      this._deviceGpsList = this._deviceMarkers = this._placeMarkers = []
+      this._roadPolylines = []
+      this._fullRoadList = this._fullPlaceList = []
+      this._roadFetched = this._placeFetched = this._mapFetching = false
+      this._deviceSyncMap = {}
+      this._lastBleGpsFp = ''
+      this.setData({markers:[],polylines:[],activeCalloutId:-1})
+      if (this.data.showRoadLayer) { this.fetchRoadData(); this.fetchPlaceData() }
+    }
+    if (!this._mapFetching && (!this._deviceInfoMap || dataCache.isStale('deviceGpsCache') ||
+        dataCache.isStale('deviceSyncCache') || dataCache.isStale('deviceCache'))) this.fetchDeviceGpsData()
+    else if (!this._mapFetching && this._deviceInfoMap) {
+      const cache = dataCache.peek('deviceGpsCache')
+      this._deviceSyncMap = (dataCache.peek('deviceSyncCache') || {}).syncMap || {}
+      this._deviceGpsList = cache && cache.gpsList || []
+      this._renderDeviceMarkers(this._deviceGpsList,this._deviceInfoMap)
+      this._applyAllMarkers()
+    }
     // 订阅全局蓝牙数据：收到定位正确的 [LORA RX] 时更新地图中心/当前数据（避免重复订阅）
     try { bleManager.init() } catch (e) { /* ignore */ }
     if (!this._onBleUpdateBound) this._onBleUpdateBound = this._onBleUpdate.bind(this)
@@ -91,36 +114,41 @@ Page({
 
   // 收到蓝牙数据：若有定位正确的 [LORA RX]，刷新地图中心与"当前数据"显示最新那条
   _onBleUpdate() {
-    this._applyBleLatestGps()
+    this._applyBleLatestGps(true)
   },
 
-  // 取蓝牙缓存里最新一条有效定位：写 GPS 缓存（首页实时定位/设备详情立刻可读）、
-  // 把地图中心移到该点、把它作为 marker 显示并展开气泡选中该设备。同一条只处理一次。
-  _applyBleLatestGps() {
+  // 历史回放只更新图钉，只有新收到且比现有位置新的报文才移动地图。
+  _applyBleLatestGps(follow) {
+    const info = this._deviceInfoMap
+    if (!info || this._cacheRev !== dataCache.cacheRevision()) return
+    const positions = bleManager.getLoraRxValidGpsByDevice()
+    const reports = bleManager.getLoraRxLatestByDevice()
+    if (this._bleReports !== reports) {
+      this._bleReports = reports
+      this._refreshDeviceIconByStale()
+    }
+    const list = new Map((this._deviceGpsList || []).map(r=>[r.deviceId,r]))
+    const changed = []
     let latest = null
-    try { latest = bleManager.getLoraRxLatestValidGps() } catch (e) { latest = null }
-    if (!latest || !latest.deviceId) return
-    // 同一条（设备+接收时刻）不重复处理，避免每次 emit 都重绘
+    for (const id of Object.keys(positions)) {
+      if (!info[id] || !info[id].visible || info[id].hasProductKey) continue
+      const row = positions[id]
+      const local = dataCache.getCachedDeviceGps(id)
+      const candidate = local && local.ts >= row.ts ? local : row
+      if (list.has(id) && list.get(id).ts >= candidate.ts) continue
+      list.set(id,candidate)
+      changed.push(candidate)
+      if (candidate === row && (!latest || row.ts > latest.ts)) latest = row
+    }
+    if (!changed.length) return
+    dataCache.mergeGps(changed)
+    this._deviceGpsList = Array.from(list.values())
+    this._renderDeviceMarkers(this._deviceGpsList,info)
+    this._applyAllMarkers()
+    if (!follow || !latest || Math.abs(Date.now()-latest.ts)>120000) return
     const fp = latest.deviceId + '@' + latest.ts
     if (fp === this._lastBleGpsFp) return
     this._lastBleGpsFp = fp
-
-    // 1) 写设备GPS缓存 → 首页实时定位 / 设备详情获取定位等"当前数据"消费方自动读到最新点
-    dataCache.setCachedDeviceGps(latest.deviceId, latest)
-
-    // 2) 把该点合并进 _deviceGpsList（若已有同设备则替换），用于重绘 marker
-    const list = Array.isArray(this._deviceGpsList) ? this._deviceGpsList.slice() : []
-    const idx = list.findIndex(r => r && r.deviceId === latest.deviceId)
-    if (idx >= 0) list[idx] = latest
-    else list.push(latest)
-    this._deviceGpsList = list
-    const infoMap = this._deviceInfoMap || {}
-    if (!infoMap[latest.deviceId]) {
-      infoMap[latest.deviceId] = { rename: '', visible: true, hasProductKey: false }
-      this._deviceInfoMap = infoMap
-    }
-    this._renderDeviceMarkers(list, infoMap)
-    this._applyAllMarkers()
 
     // 3) 地图中心移到该点（WGS-84 → GCJ-02，与网络 marker 一致）
     const gcj = wgs84ToGcj02(latest.lng, latest.lat)
@@ -176,49 +204,51 @@ Page({
   // ==================== 设备 GPS 标记点（device_gps 表 / ACTION=getDeviceGpsAll） ====================
 
   fetchDeviceGpsData(onComplete) {
-    // 先获取设备列表（含rename别名、visible、ProductKey），构建映射
-    dataCache.getDeviceList((devData) => {
-      const deviceInfoMap = {} // deviceId -> { rename, visible, hasProductKey }
-      const recordList = devData.recordList || []
-      recordList.forEach(r => {
-        if (r.deviceId) {
-          const visible = r.visible === true || r.visible === 'true' || r.visible === 1
-          const hasProductKey = !!(r.ProductKey && r.ProductKey !== '-')
-          deviceInfoMap[r.deviceId] = {
-            rename: r.rename || '',
-            visible: visible,
-            hasProductKey: hasProductKey
-          }
-        }
+    this._mapFetching = true
+    const seq = this._gpsSeq = (this._gpsSeq || 0) + 1
+    const rev = dataCache.cacheRevision()
+    this._cacheRev = rev
+    const active = () => !this._unloaded && this._gpsSeq === seq && rev === dataCache.cacheRevision()
+    const paint = (devices,gps,sync) => {
+      if (!active()) return
+      const info = {}
+      for (const r of devices && devices.recordList || []) {
+        info[r.deviceId] = {rename:r.rename || '',visible:!!r.visible,hasProductKey:!!r.ProductKey && r.ProductKey !== '-'}
+      }
+      this._deviceInfoMap = info
+      this._deviceSyncMap = sync && sync.syncMap || {}
+      this._deviceGpsList = gps && gps.gpsList || []
+      this._renderDeviceMarkers(this._deviceGpsList,info)
+      this._applyAllMarkers()
+      this._applyBleLatestGps(false)
+      if (this._deviceGpsList.length) this._startStaleTimer()
+    }
+    const local = dataCache.getFarmDeviceCache()
+    if (local) paint(local,dataCache.peek('deviceGpsCache'),dataCache.peek('deviceSyncCache'))
+    let devices, gps, sync, failed = false, done = 0
+    const finish = ok => {
+      if (!active()) return
+      if (!ok) failed = true
+      if (++done < 3) return
+      this._mapFetching = false
+      paint(devices,gps,sync)
+      wx.hideLoading()
+      if (onComplete) onComplete()
+      if (failed) {
+        wx.showToast({title:'部分数据未刷新，请留意定位时间',icon:'none'})
+        return
+      }
+      const ids = Object.keys(this._deviceInfoMap).filter(id => {
+        const r = this._deviceInfoMap[id]
+        return r.visible && !r.hasProductKey
       })
-
-      // 对时同步表（device_sync）：用于 GPS 超1小时但最近1小时内有对时时显示浅绿色图标
-      dataCache.getDeviceSyncAll((syncData) => {
-        this._deviceSyncMap = (syncData && syncData.syncMap) || {}
-        console.log('[地图] 设备对时同步数据:', Object.keys(this._deviceSyncMap).length, '条')
-        // GPS 数据已就绪时，按最新对时信息重算设备图标颜色
-        if (this._deviceGpsList && this._deviceGpsList.length > 0) {
-          this._renderDeviceMarkers(this._deviceGpsList, deviceInfoMap)
-          this._applyAllMarkers()
-        }
-      }, true)
-
-      // 设备GPS表（device_gps，ACTION=getDeviceGpsAll）：坐标在 lorastr 第3段（type|deviceId|lat,lng|...）
-      dataCache.getDeviceGpsAll((gpsData) => {
-        const gpsList = gpsData.gpsList || []
-        console.log('[地图] 设备GPS数据:', gpsList.length, '条')
-        this._deviceGpsList = gpsList
-        this._deviceInfoMap = deviceInfoMap
-        this._renderDeviceMarkers(gpsList, deviceInfoMap)
-        this._applyAllMarkers()
-        if (gpsList.length > 0) this._startStaleTimer()
-        // 网络 GPS 回包后再叠加一次蓝牙最新定位，避免刚收到的实时点被网络列表覆盖
-        this._lastBleGpsFp = ''
-        this._applyBleLatestGps()
-        wx.hideLoading()
-        if (onComplete) onComplete()
-      }, true)
-    })
+      dataCache.recoverGps(ids, () => {
+        if (active()) paint(devices,dataCache.peek('deviceGpsCache'),sync)
+      })
+    }
+    dataCache.getDeviceList((d,ok)=>{devices=d;finish(ok)})
+    dataCache.getDeviceSyncAll((d,ok)=>{sync=d;finish(ok)},true)
+    dataCache.getDeviceGpsAll((d,ok)=>{gps=d;finish(ok)},true)
   },
 
   // 把各种格式的"时间字符串/时间戳"统一解析为毫秒时间戳，解析失败返回 NaN
@@ -256,10 +286,11 @@ Page({
   // 判断设备最近 1 小时内是否有对时同步记录（有 → GPS超1小时时用浅绿色图标显示）
   _deviceHasRecentSync(deviceId) {
     const sync = (this._deviceSyncMap || {})[deviceId]
-    if (!sync) return false
-    const ts = this._parseTimeToTs(sync.rawTime || sync.time || '')
-    if (isNaN(ts)) return false
-    return Date.now() - ts <= 3600 * 1000
+    const ble = bleManager.getLoraRxLatestByDevice()[deviceId]
+    const netTs = sync && this._parseTimeToTs(sync.rawTime || sync.time || '')
+    const ts = Math.max(netTs || 0,ble && ble.ts || 0)
+    const age = Date.now() - ts
+    return age >= -120000 && age <= 3600000
   },
 
   // 把"距上次上报GPS"的时长格式化为相对时间文案，如：刚刚 / 1分钟前 / 1小时前 / 1天3小时前
@@ -301,6 +332,7 @@ Page({
 
   _renderDeviceMarkers(gpsList, deviceInfoMap) {
     if (!gpsList || gpsList.length === 0) {
+      this._pendingDeviceArgs = null
       this._deviceMarkers = []
       return
     }
@@ -382,7 +414,7 @@ Page({
         iconPath: iconPath,
         title: '设备 ' + (item.deviceId || '-') + (rename ? '（' + rename + '）' : ''),
         callout: {
-          content: '设备:' + (item.deviceId || '-') + (rename ? '（' + rename + '）' : '') + '\n位置:' + (item.rawTime || '-') + '\n上报:' + gpsAgoText,
+          content: '设备:' + (item.deviceId || '-') + (rename ? '（' + rename + '）' : '') + (item.historical ? '\n历史定位:' : '\n位置:') + (item.rawTime || '-') + '\n定位于:' + gpsAgoText,
           display: 'BYCLICK',
           textAlign: 'center',
           fontSize: 13,
@@ -1167,6 +1199,7 @@ Page({
 
   // 页面销毁：停止设备图标老化检测定时器
   onUnload() {
+    this._unloaded = true
     if (this._staleTimer) {
       clearInterval(this._staleTimer)
       this._staleTimer = null

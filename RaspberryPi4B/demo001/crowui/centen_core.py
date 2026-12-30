@@ -2,8 +2,10 @@
 """ESP32 CENTEN 中继协议引擎的 Pi 移植（对标 arduino/esp32_centen_433/centen_core.cpp）。
 
 Pi 无 4G DTU，DTU 上报改为 uplink_cb（云端 insertlog_cloud）；
-LoRa 空口帧、明文广播、缓存回放/重组、R| 管理、对时、坐标还原、指令集与
-BLE 通知队列语义与 ESP32 CENTEN V1.12 完全一致。
+LoRa 空口帧、明文广播、缓存回放/重组、R| 管理、对时、坐标还原、指令集、
+上行白名单前缀 filt（8|name|filt|...）、蓝牙别名（含旧版低 8 位编码兼容）
+与 BLE 通知队列语义与 ESP32 CENTEN V1.15 一致；
+待发指令 16 槽、单条命令 32 字节、补报信息项 1..13 与 ESP32 对齐。
 
 本模块不依赖 Qt / GPIO / 蓝牙库，便于离线单元测试。
 """
@@ -19,7 +21,7 @@ import threading
 from . import centen_wifi
 import time
 
-RELAY_VERSION = 'V1.12'
+RELAY_VERSION = 'V1.15'
 
 MSG_TYPE_GPS = 1
 MSG_TYPE_TIME = 2
@@ -36,7 +38,7 @@ CENTEN_FRAME_SIZE = 512
 FWD_TEXT_MAX = 33
 FWD_REPEAT_LIMIT = 15000
 FWD_SEEN_MS = 20000
-CENTEN_PENDING_MAX = 30
+CENTEN_PENDING_MAX = 16
 CENTEN_REPLY_JOBS = 8
 CENTEN_FWD_QUEUE = 8
 CENTEN_CMD_DELAY_MS = 800
@@ -57,7 +59,7 @@ FOUND_NAME_MAX = 16
 TIME_DICT = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 FWD_DIGITS = TIME_DICT
 FWD_MINUTE_EXTRA = 'EFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+'
-INFO_LAST = 12
+INFO_LAST = 13
 INFO_GAP_MS = 2000
 INFO_DEADLINE_MS = 120000
 
@@ -159,6 +161,30 @@ def frame_field_valid(s, required):
     if not isinstance(s, str) or (required and not s):
         return False
     return all(0x20 <= ord(c) <= 0x7E and c != '|' for c in s)
+
+
+UPLINK_FILTER_MAX = 7
+
+
+def uplink_filter_valid(s):
+    """上行设备名前缀白名单：空=全部，最多 7 个 ASCII 标识符字符。"""
+    if not isinstance(s, str):
+        return False
+    if not s:
+        return True
+    return len(s) <= UPLINK_FILTER_MAX and ident_valid(s)
+
+
+def uplink_filter_accept(frame, filt):
+    """对标 ESP32 uplink_filter_accept：大小写不敏感匹配 seg[1] 前缀。"""
+    if not filt:
+        return True
+    if not frame or not ('1' <= frame[0] <= '9') or len(frame) < 2 or frame[1] != '|':
+        return True
+    dev = frame[2:].split('|', 1)[0]
+    if len(dev) < len(filt):
+        return False
+    return dev[:len(filt)].upper() == filt.upper()
 
 
 def split_pipe(s, max_seg=12):
@@ -485,7 +511,7 @@ def rm_parse(line, max_power):
         if value != '1':
             return None
     elif op == 'info':
-        i = parse_uint(value, 1, 12)
+        i = parse_uint(value, 1, INFO_LAST)
         if i is None or i in (2, 3):
             return None
         item = i
@@ -507,7 +533,7 @@ def rm_parse(line, max_power):
 
 
 def relay_info_frame(item, view, stats):
-    """对标 centen_info.h relay_info_frame（1..12）。"""
+    """对标 centen_info.h relay_info_frame（1..13）。"""
     ident = view['name']
     if item == 1:
         return '8|%s|INFO|0T|%uHZ|%udbm|%s|%lu|' % (
@@ -541,6 +567,8 @@ def relay_info_frame(item, view, stats):
         return '8|%s|dtu|%d,%u,%lu|' % (
             ident, stats['csq'] if stats['csqKnown'] else -1,
             view['queued'], stats['dropped'])
+    if item == 13:
+        return '8|%s|filt|%s|' % (ident, view.get('filt') or '')
     return ''
 
 
@@ -615,13 +643,15 @@ class CentenCore:
     def __init__(self, name='v0-100', config='2,0M,0M', center='',
                  tx_power=DEFAULT_POWER, freq_hz=DEFAULT_FREQ_HZ,
                  cache_limit=CACHE_LIMIT_DEF, radio=None, uplink=None,
-                 ble_notify=None, log=None, persist=None, ble_linked=False):
+                 ble_notify=None, log=None, persist=None, ble_linked=False,
+                 filt=''):
         self.name = name if device_name_valid(name) else 'v0-100'
         self.config = config if config_valid(config) and config_windows_valid(config) else '2,0M,0M'
         self.center = center if center_parse(center) else ''
         self.freq_hz = freq_hz if 400000000 <= freq_hz <= 960000000 else DEFAULT_FREQ_HZ
         self.tx_power = tx_power if 1 <= tx_power <= self.max_tx_power() else DEFAULT_POWER
         self.cache_limit = cache_limit if CACHE_LIMIT_MIN <= cache_limit <= CACHE_LIMIT_MAX else CACHE_LIMIT_DEF
+        self.filt = filt if isinstance(filt, str) and uplink_filter_valid(filt) else ''
         self.radio = radio
         self.uplink = uplink
         self.ble_notify_ext = ble_notify
@@ -631,6 +661,7 @@ class CentenCore:
 
         self.ble_linked = bool(ble_linked)
         self.ble_alias = ''
+        self.ble_alias_wire = ''
         self.lora_sw = True
         self.ground_boot_ms = u32(int(time.monotonic() * 1000))
         self.boot_ms = self.ground_boot_ms
@@ -1233,7 +1264,7 @@ class CentenCore:
         for key, val in (('centen_name', self.name), ('centen_cfg', self.config),
                          ('centen_center', self.center), ('centen_power', self.tx_power),
                          ('centen_freq', self.freq_hz), ('centen_climit', self.cache_limit),
-                         ('centen_walert', self.wifi_alert)):
+                         ('centen_walert', self.wifi_alert), ('centen_filt', self.filt)):
             self._save(key, val)
 
     def sync_relay_center(self):
@@ -1248,9 +1279,19 @@ class CentenCore:
 
     def set_ble_alias(self, alias):
         self.ble_alias = alias or ''
+        # 旧版小程序 textToAb 逐 UTF-16 字符取低 8 位，全角括号会变成 0x08/0x09；
+        # 生成同形别名，兼容新旧小程序下发命令（对标 ESP32 gBleAliasWire）。
+        wire = []
+        for ch in self.ble_alias:
+            lb = ord(ch) & 0xFF
+            if lb:
+                wire.append(chr(lb))
+        self.ble_alias_wire = ''.join(wire)
 
     def ble_alias_match(self, s):
-        return bool(self.ble_alias) and s == self.ble_alias
+        if not self.ble_alias:
+            return False
+        return s == self.ble_alias or (bool(self.ble_alias_wire) and s == self.ble_alias_wire)
 
     def start(self):
         self.boot_ms = self.now_ms()
@@ -1444,7 +1485,7 @@ class CentenCore:
         if (not frame_field_valid(dev, True) or not frame_field_valid(cmd, True)
                 or not frame_field_valid(val, False)):
             return False
-        if len(dev) >= 32 or len(cmd) >= 24 or len(val) >= 32:
+        if len(dev) >= 32 or len(cmd) >= 32 or len(val) >= 32:
             return False
         time_min = min(int(time_min or 0), 120)
         now = self.now_ms()
@@ -2000,11 +2041,13 @@ class CentenCore:
             self.replace_time_segment(seg)
         rebuilt = '|'.join(seg)
         self.last_lora_rx_tick = self.now_ms()
+        report_allowed = uplink_filter_accept(rebuilt, self.filt)
 
-        self._debug('[LORA RX] %s dev=%s t=%lu rssi=%d snr=%d',
-                    rebuilt, self.name, self.now_sec(), int(rssi), int(snr))
-        if dtype in (MSG_TYPE_GPS, MSG_TYPE_TIME, MSG_TYPE_UP_GPS,
-                     MSG_TYPE_CONFIG, MSG_TYPE_READINFO):
+        if report_allowed:
+            self._debug('[LORA RX] %s dev=%s t=%lu rssi=%d snr=%d',
+                        rebuilt, self.name, self.now_sec(), int(rssi), int(snr))
+        if report_allowed and dtype in (MSG_TYPE_GPS, MSG_TYPE_TIME, MSG_TYPE_UP_GPS,
+                                        MSG_TYPE_CONFIG, MSG_TYPE_READINFO):
             self.stats['uplinks'] += 1
             self.stats['lastRx'] = self.now_ms()
             self.stats['rssi'] = int(rssi)
@@ -2239,9 +2282,19 @@ class CentenCore:
                 self._debug('[CMD] cache limit %u', lim)
             else:
                 self._debug('[CMD] cache bad %s', v)
+        elif c == 'filt':
+            # 上行设备名前缀白名单（V3/V4/...，大小写不敏感），空=全部；只门控收到的 LoRa 上行
+            if uplink_filter_valid(v):
+                self.filt = v
+                self._save('centen_filt', v)
+                self._debug('[CMD] filt %s', v or '(all)')
+                self.send_frame_to_dtu('%d|%s|filt|%s|' % (
+                    MSG_TYPE_READINFO, self.name, v))
+            else:
+                self._debug('[CMD] filt bad')
         elif c == 'info':
             if not self.relay_query_start(self.relay_info, v, self.now_ms()):
-                self._debug('[INFO] expected 0..12')
+                self._debug('[INFO] expected 0..%d', INFO_LAST)
             else:
                 self.service_relay_info()
         elif c == 'scan':
@@ -2336,7 +2389,8 @@ class CentenCore:
                 'csq': self.csq, 'queued': 0, 'cached': len(self.cache_snapshot()),
                 'limit': self.cache_limit,
                 'pending': sum(1 for i in range(CENTEN_PENDING_MAX) if self.pending_valid(i)),
-                'batch': self.batch.get('tail', ''), 'remainingSec': 0}
+                'batch': self.batch.get('tail', ''), 'remainingSec': 0,
+                'filt': self.filt}
 
     def service_relay_info(self):
         q = self.relay_info

@@ -36,7 +36,7 @@
 /* USER CODE BEGIN PTD */
 
 /* DTU 发送队列：环形缓冲区，每条消息最??256 字节，最??5 ??*/
-#define DTU_QUEUE_SIZE 5
+#define DTU_QUEUE_SIZE 3
 #define DTU_MSG_MAX_LEN 384
 
 /* --- DTU platform PING heartbeat (server->4G->DTU->uart end-to-end link
@@ -81,7 +81,7 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER "V1.16"                // 演示版本??
+#define DEMO_VER "V1.17"                // 演示版本??
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节??
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
@@ -287,7 +287,7 @@ typedef struct {
 #define TIME_DICT "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 /* 待执行指令缓存：每个设备最多缓存一??DTU 下发的指??*/
-#define PENDING_CMD_MAX_SLOTS 30 // 最多缓存 30 个设备的待执行指令（30*112B=3.4KB，RAM 20KB 余量充足）
+#define PENDING_CMD_MAX_SLOTS 16 // max pending devices (16*108B=1728B); freed RAM reserved for stack
 
 typedef struct {
   uint8_t used;      // 该槽位是否被占用

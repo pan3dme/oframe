@@ -8,6 +8,7 @@
 点顶部标签即可切换；3D 场景用 NullScene 桩替代（本项目不启用 3D 引擎）。
 """
 
+import os
 import sys
 
 from PyQt6.QtWidgets import (
@@ -139,7 +140,42 @@ class MainWindow(QMainWindow):
                     pass
 
 
+_LOCK_FD = None
+
+
+def acquire_single_instance():
+    """树莓派单实例锁：避免开机自启与桌面图标同时拉起两个进程争抢 PAN3029/SPI/GPIO。"""
+    global _LOCK_FD
+    if not sys.platform.startswith('linux'):
+        return True
+    try:
+        import fcntl
+    except ImportError:
+        return True
+    try:
+        fd = os.open('/tmp/demo001_main.lock', os.O_CREAT | os.O_RDWR, 0o666)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False
+        try:
+            os.ftruncate(fd, 0)
+            os.write(fd, str(os.getpid()).encode('ascii'))
+        except OSError:
+            pass
+        # 不设为可继承：restart_app 走 os.execve 替换自身时锁随旧镜像关闭，
+        # 新镜像再重新加锁；避免新进程拿到旧锁 fd 后自己锁死自己。
+        _LOCK_FD = fd
+        return True
+    except OSError:
+        return True
+
+
 def main() -> int:
+    if not acquire_single_instance():
+        print('[BOOT] 已有实例在运行，本次启动退出（避免 LoRa/GPIO 冲突）', flush=True)
+        return 0
     app = QApplication(sys.argv)
     theme.apply_app_style(app)
     win = MainWindow()

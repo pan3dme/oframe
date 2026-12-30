@@ -644,8 +644,32 @@ class Pan3029:
 
     # ---------- init / receive ----------
 
+    def _recover_pad_mode(self):
+        """恢复被写坏的 SPI 引脚模式寄存器。
+
+        两个进程同时 bit-bang 同一组 GPIO 时，交错的 SPI 写入可能改坏
+        PAGE3 0x1A（3 线 SPI 选择 / MISO 焊盘模式），使芯片不再驱动 MISO，
+        之后所有寄存器都读成 0xFF。此时 MOSI 写入仍然有效，盲写回默认值
+        0x03 即可恢复。
+        """
+        try:
+            # SYS_CTL: bit7=1（不复位 1.2V 逻辑）+ 切到 PAGE3
+            self._xfer([((REG_SYS_CTL & 0x7f) << 1) | 0x01, 0x80 | PAGE3_SEL])
+            time.sleep(0.001)
+            self._xfer([((0x1A & 0x7f) << 1) | 0x01, 0x03])
+            time.sleep(0.001)
+            # 切回 PAGE0
+            self._xfer([((REG_SYS_CTL & 0x7f) << 1) | 0x01, 0x80 | PAGE0_SEL])
+            time.sleep(0.001)
+        except Exception:
+            pass
+        self._page = None
+
     def init(self):
         porreg = self.read_reg(0x04)
+        if porreg in (0x00, 0xff):
+            self._recover_pad_mode()
+            porreg = self.read_reg(0x04)
         if porreg in (0x00, 0xff):
             raise Pan3029Error(f'未检测到 PAN3029：Reg0x04=0x{porreg:02X}')
         if self.read_reg(0x04) != porreg:

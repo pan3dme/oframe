@@ -65,7 +65,18 @@ Page({
     // 确保蓝牙管理器已初始化：注册全局接收回调并从本地恢复 [LORA RX] 缓存，
     // 使设备列表页不经过蓝牙页也能拿到最新接收时间来判断状态
     try { bleManager.init() } catch (e) { console.error('蓝牙管理器初始化失败:', e) }
+    this._cacheRev = dataCache.cacheRevision()
+    this._applyLocal()
     this.fetchDeviceList()
+  },
+
+  _applyLocal() {
+    const devices = dataCache.getFarmDeviceCache()
+    if (!devices) return
+    this._lastDeviceData = devices
+    this._lastGpsData = dataCache.peek('deviceGpsCache')
+    this._lastConfigMap = (dataCache.peek('deviceConfigCache') || {}).configMap || {}
+    this._applyMergedData(dataCache.peek('deviceSyncCache'), false)
   },
 
   onShow() {
@@ -76,15 +87,19 @@ Page({
     if (mapSelected !== this.data.selectedDeviceId) {
       this.setData({ selectedDeviceId: mapSelected })
     }
-    // 页面重新可见：若有列表则用缓存重新合并一次（把离开期间蓝牙缓存新增的记录时间
-    // 也计入"最后上报时间"），并按当前时间刷新倒计时、恢复每秒跳动
-    if (this.data.deviceList && this.data.deviceList.length) {
-      if (this._lastDeviceData) {
-        this._applyMergedData(this._lastSyncData, false)
-      } else {
-        this._startCountdownTimer()
-      }
+    const revision = dataCache.cacheRevision()
+    if (revision !== this._cacheRev) {
+      this._cacheRev = revision
+      this._stopCountdownTimer()
+      this._lastDeviceData = this._lastGpsData = this._lastConfigMap = this._lastSyncData = null
+      this._allDeviceList = []
+      this._fetching = false
+      this.setData({deviceList:[],deviceConfigMap:{},refresherTriggered:false})
     }
+    if (dataCache.getFarmDeviceCache()) this._applyLocal()
+    if (!this._fetching && (!this._lastDeviceData || dataCache.isStale('deviceCache') ||
+        dataCache.isStale('deviceSyncCache') || dataCache.isStale('deviceGpsCache') ||
+        dataCache.isStale('deviceConfigCache'))) this.fetchDeviceList()
   },
 
   // 同步自定义 tabBar 的选中态（设备为第 2 个 tab，下标 1）
@@ -125,24 +140,29 @@ Page({
   // ========== 获取设备列表（下拉刷新/首屏/新增设备后）：刷新全部 4 个数据源 ==========
   // silent=true 时强制刷新但不弹"已刷新"提示（用于点击底部"设备"TAB 的无感刷新）
   fetchDeviceList(forceRefresh, onComplete, silent) {
-    // 刷新开始前重置网络失败标记（4 个数据源任一 fail 会由 dataCache 置位）
-    dataCache.resetNetworkFailed()
+    // 本次刷新单独记录四个数据源的结果，其他页面刷新不影响提示。
+    this._fetching = true
+    const seq = this._fetchSeq = (this._fetchSeq || 0) + 1
+    this._cacheRev = dataCache.cacheRevision()
+    let failed = false
     let deviceData, syncData, configMapData, gpsData
     let done = 0
-    const merge = () => {
-      done++
-      if (done < 4) return
+    const merge = ok => {
+      if (seq !== this._fetchSeq || this._cacheRev !== dataCache.cacheRevision()) return
+      if (!ok) failed = true
+      if (++done < 4) return
+      this._fetching = false
       // 缓存最近一次的全量数据，供底部 TAB 无感刷新复用
       this._lastDeviceData = deviceData
       this._lastConfigMap = configMapData
       this._lastGpsData = gpsData
-      this._applyMergedData(syncData, !!(forceRefresh && !silent), onComplete)
+      this._applyMergedData(syncData, !!(forceRefresh && !silent), onComplete, failed)
     }
 
-    dataCache.getDeviceList((data) => { deviceData = data; merge() }, forceRefresh)
-    dataCache.getDeviceSyncAll((data) => { syncData = data; merge() }, forceRefresh)
-    dataCache.getDeviceGpsAll((data) => { gpsData = data; merge() }, forceRefresh)
-    this.fetchDeviceConfigAll(forceRefresh, (configMap) => { configMapData = configMap; merge() })
+    dataCache.getDeviceList((data,ok) => { deviceData = data; merge(ok) }, forceRefresh)
+    dataCache.getDeviceSyncAll((data,ok) => { syncData = data; merge(ok) }, forceRefresh)
+    dataCache.getDeviceGpsAll((data,ok) => { gpsData = data; merge(ok) }, forceRefresh)
+    this.fetchDeviceConfigAll(forceRefresh, (configMap,ok) => { configMapData = configMap; merge(ok) })
   },
 
   // ========== 仅刷新 SYNC + GPS（底部"设备"TAB 单击无感刷新） ==========
@@ -150,8 +170,10 @@ Page({
   // GPS 表(type=1/5)也要刷新，否则新定位帧里的电量拿不到。
   // 若缓存尚未建立（如首屏首次加载时点 TAB），兜底走全量刷新
   _refreshSyncOnly(onComplete) {
-    let syncData, gpsData, done = 0
-    const apply = () => {
+    if (this._fetching) { if (onComplete) onComplete(); return }
+    let syncData, gpsData, done = 0, failed = false
+    const apply = ok => {
+      if (!ok) failed = true
       done++
       if (done < 2) return
       if (!this._lastDeviceData || !this._lastConfigMap) {
@@ -161,14 +183,15 @@ Page({
       }
       this._lastGpsData = gpsData
       this._applyMergedData(syncData, false, onComplete)
+      if (failed) wx.showToast({title:'未能完整更新，请留意上报时间',icon:'none'})
     }
-    dataCache.getDeviceSyncAll((data) => { syncData = data; apply() }, true)
-    dataCache.refreshDeviceGpsAll((data) => { gpsData = data; apply() })
+    dataCache.getDeviceSyncAll((data,ok) => { syncData = data; apply(ok) }, true)
+    dataCache.refreshDeviceGpsAll((data,ok) => { gpsData = data; apply(ok) })
   },
 
   // 把 4 类原始数据(deviceList + sync + gps + config)合并成最终 UI 列表的统一入口
   // 供 fetchDeviceList（下拉刷新/首屏）与 _refreshSyncOnly（底部 TAB 无感刷新）复用
-  _applyMergedData(syncData, showToast, onComplete) {
+  _applyMergedData(syncData, showToast, onComplete, failed) {
     // 记录本次使用的 SYNC 原始数据，供 onShow 返回页面时用缓存重新合并
     // （无需重新请求网络，即可把期间蓝牙缓存新增的记录时间计入"最后上报时间"）
     this._lastSyncData = syncData
@@ -185,9 +208,8 @@ Page({
     if (showToast) {
       // 四个数据源（设备列表/同步时间/GPS/配置）任一请求失败即提示，
       // 不论是否用本地缓存兜底；全部成功才提示"已刷新"
-      const netFailed = dataCache.wasNetworkFailed()
-      if (netFailed) {
-        wx.showToast({ title: '请求失败', icon: 'none', duration: 1200 })
+      if (failed) {
+        wx.showToast({ title: '部分数据未更新，已保留缓存', icon: 'none', duration: 2000 })
       } else {
         wx.showToast({ title: '已刷新', icon: 'success', duration: 1000 })
       }
@@ -199,31 +221,11 @@ Page({
   _buildMergedList(deviceData, syncData, configMapData, gpsData) {
     const syncMap = (syncData && syncData.syncMap) || {}
 
-    // GPS 表(type=1/5)中的电量：由 dataCache 从定位/跟踪帧第4段解析，
-    // 坐标为 0,0（定位失败）的记录也会保留电量，不会因地图过滤而丢失
-    let gpsBatteryMap = {}
-    try {
-      const rawMap = (gpsData && gpsData.batteryMap) || {}
-      Object.keys(rawMap).forEach(did => {
-        if (rawMap[did] && rawMap[did].battery) gpsBatteryMap[did] = rawMap[did].battery
-      })
-    } catch (e) { gpsBatteryMap = {} }
-
-    // 蓝牙缓存中"每台设备最新一条记录"的时间：这些数据刚通过蓝牙收到、尚未上传到服务器，
-    // 对时表里没有，需要一并作为"最后上报时间"的候选来源（读取失败不影响主流程）
-    let bleLatestMap = {}
-    try {
-      // 从 [LORA RX] 专用缓存（真实有数据的持久缓存）取每台设备最新接收时刻
-      bleLatestMap = bleManager.getLoraRxLatestByDevice() || {}
-    } catch (e) {
-      console.error('读取蓝牙缓存最新记录时间失败:', e)
-      bleLatestMap = {}
-    }
-    // 缓存里电量兜底也改从 LORA RX 对时记录取（旧的 getCachedRecords 队列恒空）
-    let bleBatteryMap = {}
-    try {
-      bleBatteryMap = bleManager.getLoraRxBatteryByDevice() || {}
-    } catch (e) { bleBatteryMap = {} }
+    const gpsBatteryMap = (gpsData && gpsData.batteryMap) || {}
+    const bleLatestMap = bleManager.getLoraRxLatestByDevice()
+    const bleBatteryMap = bleManager.getLoraRxBatteryRecords()
+    const saved = dataCache.getBatteryHistory()
+    const changes = {}
 
     // deviceData 可能为 null（网络失败且无本地缓存兜底时 getDeviceList 回传 null），此处做空值保护
     const deviceList = ((deviceData && deviceData.recordList) || []).map(item => {
@@ -237,7 +239,7 @@ Page({
       let lastLorastr = ''        // 最后上报原始 lorastr（判断定位坐标是否有效用）
 
       if (syncInfo && syncInfo.rawTime && syncInfo.rawTime !== '-') {
-        const ts = new Date(syncInfo.rawTime).getTime()
+        const ts = new Date(syncInfo.rawTime.replace(/-/g,'/')).getTime()
         if (!isNaN(ts)) {
           lastTs = ts
           lastRaw = syncInfo.rawTime
@@ -249,6 +251,13 @@ Page({
 
       // —— 第二个来源：蓝牙缓存 ——
       // 缓存里该设备最新一条记录的时间（尚未上传服务器），若比对时表更晚也计为一次上报
+      const gpsReport = gpsBatteryMap[item.deviceId]
+      if (gpsReport && gpsReport.rawTime && gpsReport.ts && (!lastTs || gpsReport.ts>lastTs)) {
+        lastTs = gpsReport.ts
+        lastRaw = gpsReport.rawTime
+        lastLorastr = gpsReport.lorastr
+        lastType = this._lorastrRecordType(lastLorastr)
+      }
       const bleRec = bleLatestMap[item.deviceId]
       if (bleRec && bleRec.ts && (isNaN(lastTs) || bleRec.ts > lastTs)) {
         lastTs = bleRec.ts
@@ -275,44 +284,23 @@ Page({
         }
       }
 
-      // 电量来源优先级：对时(2) → GPS定位/跟踪(1/5) → 蓝牙 → 本地缓存。
-      // 1|/5| 帧第4段即电量（如 1|v3-6|0.0,0.0|99|...）；第4段为空则没有电量。
-      let battery = ''
-      if (syncInfo && syncInfo.battery) {
-        // 来源①：对时表（device_sync）中该设备最新一条对时记录的电量
-        battery = this._formatBatteryPercent(syncInfo.battery)
-      } else if (syncInfo && syncInfo.lorastr) {
-        // 兜底①：sync 表记录存在但 battery 字段为空（该条 lorastr 段数/格式异常）→ 直接从 lorastr 再解析一次
-        const syncBattery = this._parseBatteryFromLorastr(syncInfo.lorastr)
-        if (syncBattery) battery = this._formatBatteryPercent(syncBattery)
+      // 电量与位置分开选，定位失败仍能更新电量。手工设置的 88 不参与。
+      const id = item.deviceId
+      let latest = saved[id]
+      const consider = (v,ts) => {
+        const raw = String(v == null ? '' : v).trim()
+        if (!ts || (latest && latest.ts >= ts) || !/^(?:\d{1,3}|0\.\d+|1\.0+)$/.test(raw) || Number(raw)>100) return
+        const pct = String(raw.includes('.') ? Math.round(Number(raw)*100) : Number(raw))
+        latest = {pct,ts}
+        changes[id] = latest
       }
-      if (!battery && gpsBatteryMap[item.deviceId]) {
-        // 兜底②：GPS 表（device_gps）中定位/跟踪帧的电量，含定位失败(0,0)的记录
-        battery = this._formatBatteryPercent(gpsBatteryMap[item.deviceId])
+      if (syncInfo && syncInfo.upDateDevice !== 'wechat') {
+        consider(this._parseBatteryFromLorastr(syncInfo.lorastr), new Date(syncInfo.rawTime.replace(/-/g,'/')).getTime())
       }
-      if (!battery) {
-        // 兜底③：蓝牙 [LORA RX] 缓存中最新的对时/定位/跟踪电量（刚收到、尚未上传服务器）
-        const bleBattery = bleBatteryMap[item.deviceId]
-        if (bleBattery) battery = this._formatBatteryPercent(bleBattery)
-      }
-      // 一旦本次成功拿到电量，写入"最近一次电量"本地缓存，给后续所有来源都拿不到时兜底用
-      // 缓存值是"归一化后"的百分比字符串（如 "99" / "0"），与显示一致；与 _formatBatteryPercent 输出一致即可
-      if (battery) {
-        dataCache.setCachedDeviceLastBattery(item.deviceId, battery)
-      } else {
-        // 兜底④：所有来源都拿不到 → 用本地缓存的"最近一次电量"
-        const lastBattery = dataCache.getCachedDeviceLastBattery(item.deviceId)
-        if (lastBattery) {
-          battery = this._formatBatteryPercent(lastBattery)
-          console.log('[电量] ' + item.deviceId + ' 来自"最近一次电量"缓存: ' + battery)
-        }
-      }
-      // 调试：电量仍缺失时打印来源数据，便于排查（如 v4-12 有对时却无电量）
-      if (!battery) {
-        console.warn('[电量] ' + item.deviceId + ' 无电量 | syncInfo:',
-          syncInfo ? JSON.stringify({ battery: syncInfo.battery, lorastr: syncInfo.lorastr, rawTime: syncInfo.rawTime }) : '无',
-          '| lastType:', lastType || '-')
-      }
+      const gps = gpsBatteryMap[id], bt = bleBatteryMap[id]
+      if (gps) consider(gps.battery,gps.ts)
+      if (bt) consider(bt.battery,bt.ts)
+      const battery = latest ? latest.pct : ''
 
       // 配置：上报间隔（分钟）来自配置表 lorastr 第3段第1项；配置表无此设备 → 不猜测，按未配置处理
       const cfg = dataCache.getEffectiveDeviceConfig(item.deviceId, (configMapData && configMapData[item.deviceId]) || null)
@@ -381,6 +369,7 @@ Page({
       })
     })
 
+    if (Object.keys(changes).length) dataCache.saveBatteries(changes)
     // 排序：无ProductKey的在前，有ProductKey的排到最后，各自内部按设备ID中"-"后面的序号数字排序
     deviceList.sort((a, b) => {
       const hasPK = (item) => !!(item.ProductKey && item.ProductKey !== '-')
@@ -405,10 +394,10 @@ Page({
   // 走 dataCache 缓存：forceRefresh=true 强制从网络刷新缓存；否则命中已缓存的 configMap（请求去重，多个页面同时请求只发一次）
   fetchDeviceConfigAll(forceRefresh, callback) {
     const that = this
-    const handler = (configData) => {
+    const handler = (configData,ok) => {
       const configMap = (configData && configData.configMap) || {}
       that.setData({ deviceConfigMap: configMap })
-      if (callback) callback(configMap)
+      if (callback) callback(configMap,ok)
     }
     if (forceRefresh) {
       dataCache.refreshDeviceConfigAll(handler)
@@ -523,24 +512,7 @@ Page({
   //   定位格式 "1|v4-22|26.52968,109.39078|1.0|5.1"，坐标在第3段
   //   0,0 / 0.0,0.0 / 0.000000,0.000000 或坐标缺失、无法解析 → 视为无效，返回 true
   _isInvalidGpsLorastr(lorastr) {
-    if (!lorastr) return true
-    const parts = String(lorastr).split(/[｜|]/)
-    if (parts.length < 3 || !parts[2]) return true
-    const coord = String(parts[2]).split(/[,，]/)
-    if (coord.length < 2) return true
-    const lat = parseFloat(coord[0])
-    const lng = parseFloat(coord[1])
-    if (isNaN(lat) || isNaN(lng)) return true
-    return lat === 0 && lng === 0
-  },
-
-  // 电量归一化为 0~100 显示：兼容 0~1 小数（如 1.0/0.87）与 0~100 整数（如 99）
-  _formatBatteryPercent(raw) {
-    if (raw === null || raw === undefined || raw === '') return ''
-    const n = parseFloat(raw)
-    if (isNaN(n)) return raw
-    const percent = n > 1 ? Math.round(n) : Math.round(n * 100)
-    return String(percent)
+    return !relayRecords.coordinates(lorastr)
   },
 
   // 从 lorastr 第4段（索引3）解析电量：

@@ -22,7 +22,7 @@ Page({
 
   onLoad() {
     // 清理超过 7 天的缓存，再刷新各天缓存状态
-    analysisCache.cleanExpiredCaches(() => this._refreshCachedDays())
+    analysisCache.cleanExpiredCaches()
   },
 
   onShow() {
@@ -103,11 +103,12 @@ Page({
     if (!ctx || this._closed) return
     if (this.data.downloading || !this.data.days) return
     const days = this.data.days
+    const previous = this.data.result
     this.setData({ downloading: true, progress: '', errorMsg: '', result: null })
     analysisCache.fetchAndCache(days, n => !this._closed && farm.same(ctx) && this.setData({ progress: '（已读取 ' + n + ' 条）' }), (err, payload) => {
       if (this._closed || !farm.same(ctx)) return
       if (err) {
-        this.setData({ downloading: false, errorMsg: '更新失败，请检查网络或稍后重试', progress: '' })
+        this.setData({ downloading: false, result:previous, errorMsg: '更新失败，原有缓存已保留，请稍后重试', progress: '' })
         return
       }
       const note = payload && payload.incremental ? '增量更新，命中已缓存部分即停止' : ''

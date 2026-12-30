@@ -2,7 +2,7 @@
 #include "centen_info.h"
 #include "centen_manage.h"
 #include <esp_timer.h>
-#define RELAY_VERSION "V1.14"
+#define RELAY_VERSION "V1.15"
 /* 1004 */
 #include "centen_forward.h"
 #include <stdarg.h>
@@ -141,11 +141,11 @@ static uint32_t gDtuLastByte = 0;
 
 static char gDtuQueue[CENTEN_DTU_QUEUE][CENTEN_DTU_MSG_MAX];
 static uint8_t gDtuQueueLen[CENTEN_DTU_QUEUE];
-static uint8_t gDtuQueueHead = 0, gDtuQueueTail = 0;
+static uint8_t gDtuQueueHead = 0, gDtuQueueTail = 0, gDtuQueueCount = 0;
 static uint32_t gDtuLastSend = 0;
 
 struct PendingCmd {
-    char dev[32], cmd[24], val[32];
+    char dev[32], cmd[32], val[32];
     uint32_t gen, stamp, expire;
     bool hasExpiry, used;
 };
@@ -1464,15 +1464,17 @@ static void queue_dtu(const char *text) {
     if (!CENTEN_DTU_ENABLE || !gDtu || !in_dtu_window()) return;
     size_t len = strlen(text);
     if (!len || len >= CENTEN_DTU_MSG_MAX) return;
-    uint8_t next = (uint8_t)((gDtuQueueTail + 1) % CENTEN_DTU_QUEUE);
-    if (next == gDtuQueueHead) {
+    /* Same semantics as STM32 enqueueDtuMsg(): full queue overwrites oldest. */
+    if (gDtuQueueCount >= CENTEN_DTU_QUEUE) {
         ++relayStats.dropped;
         gDtuQueueHead = (uint8_t)((gDtuQueueHead + 1) % CENTEN_DTU_QUEUE);
+        --gDtuQueueCount;
     }
     memcpy(gDtuQueue[gDtuQueueTail], text, len);
     gDtuQueue[gDtuQueueTail][len] = 0;
     gDtuQueueLen[gDtuQueueTail] = (uint8_t)len;
-    gDtuQueueTail = next;
+    gDtuQueueTail = (uint8_t)((gDtuQueueTail + 1) % CENTEN_DTU_QUEUE);
+    ++gDtuQueueCount;
 }
 
 static void send_to_dtu(const char *lora, int rssi, int snr) {
@@ -1509,7 +1511,7 @@ static void send_to_dtu(const char *lora, int rssi, int snr) {
 }
 
 static void service_dtu_queue(void) {
-    if (!CENTEN_DTU_ENABLE || !gDtu || gDtuQueueHead == gDtuQueueTail) return;
+    if (!CENTEN_DTU_ENABLE || !gDtu || gDtuQueueCount == 0) return;
     if (millis() - gDtuLastSend < DTU_SEND_GAP_MS) return;
     if (gQueryPending && millis() - gQueryTick < 800UL) return;
     gDtu->write(gDtuQueue[gDtuQueueHead]);
@@ -1517,6 +1519,7 @@ static void service_dtu_queue(void) {
     gDtu->flush();
     gDtuLastSend = millis();
     gDtuQueueHead = (uint8_t)((gDtuQueueHead + 1) % CENTEN_DTU_QUEUE);
+    --gDtuQueueCount;
 }
 
 static void dtu_query(const char *cmd, uint8_t stage) {
@@ -2626,10 +2629,11 @@ static void send_time_sync_to_dtu(void) {
 static void service_relay_info(void) {
     if (!relayInfo.item) return;
     uint32_t now = millis();
-    unsigned queued = (gDtuQueueTail + CENTEN_DTU_QUEUE - gDtuQueueHead) % CENTEN_DTU_QUEUE;
+    unsigned queued = gDtuQueueCount;
     bool dtu = CENTEN_DTU_ENABLE && gDtu && in_dtu_window();
     // Keep space for uplinks. BLE-only operation must not wait on a missing modem.
-    bool ready = !dtu || queued < CENTEN_DTU_QUEUE - 2u;
+    // Same threshold as STM32 serviceRelayInfo(): count < DTU_QUEUE_SIZE - 1.
+    bool ready = !dtu || queued < CENTEN_DTU_QUEUE - 1u;
     if (gBleLinked && (gBleReplyHead + 1u) % 8u == gBleReplyTail) ready = false;
     unsigned item = relay_query_next(&relayInfo,now,ready,dtu ? DTU_SEND_GAP_MS : 120u);
     if (!item) return;
@@ -2638,7 +2642,7 @@ static void service_relay_info(void) {
 
 static void report_relay_item(unsigned item, bool cache) {
     uint32_t now = millis();
-    unsigned queued = (gDtuQueueTail + CENTEN_DTU_QUEUE - gDtuQueueHead) % CENTEN_DTU_QUEUE;
+    unsigned queued = gDtuQueueCount;
     RelayView v = {};
     v.name = gName; v.version = RELAY_VERSION;
 #if defined(WIFI_LORA_32_V4) || defined(ARDUINO_HELTEC_WIFI_LORA_32_V4)
@@ -3188,7 +3192,7 @@ static void service_windows(void) {
 
 #if CENTEN_ENABLE_DEEP_SLEEP
     if (now - gBootMs > BOOT_GRACE_MS && gTimeValid && !lora && !dtu && !gPulseActive &&
-        !gSyncReportPending && gDtuQueueHead == gDtuQueueTail && !gRadioTxActive && !gQueryStage) {
+        !gSyncReportPending && gDtuQueueCount == 0 && !gRadioTxActive && !gQueryStage) {
         if (gOledSleepSink) gOledSleepSink();
         centenRadioSleep();
         gRadioWindowAsleep = true;

@@ -105,11 +105,12 @@
   <!-- 数据管理 -->
   <view class="section">
     <view class="section-title">数据管理</view>
+    <view class="wifi-note" wx:if="{{cacheSummary}}">{{cacheSummary}}</view>
     <view class="action-row" bindtap="onClearCache">
       <text class="action-icon">🗑️</text>
       <view class="action-info">
-        <text class="action-label">清理所有数据库缓存</text>
-        <text class="action-desc">清除设备、牛羊、道路、地名等本地缓存，下次打开页面将重新从服务器拉取最新数据</text>
+        <text class="action-label">清理当前农场数据缓存</text>
+        <text class="action-desc">保留蓝牙历史、分析日志、指纹和离线地图。建议联网时操作</text>
       </view>
     </view>
   </view>

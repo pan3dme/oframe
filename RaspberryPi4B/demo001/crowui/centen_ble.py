@@ -4,7 +4,7 @@
 与小程序 utils/ble-manager.js 对接：
   Service    UUID 0000ffe0-0000-1000-8000-00805f9b34fb
   Character  UUID 0000ffe1-0000-1000-8000-00805f9b34fb (READ/WRITE/NOTIFY + CCCD 2902)
-  广播名     <中继名>(PI433) 或 <中继名>(PI915)
+  广播名     <中继名>（433）或 <中继名>（915），与 ESP32 完全一致
 
 依赖 BlueZ D-Bus（Raspberry Pi OS 自带 python3-dbus + python3-gi + bluez）。
 Qt 主线程分派 GLib/BlueZ 回调，LoRa 工作线程执行指令。订阅和物理连接分别跟踪。
@@ -92,7 +92,7 @@ class CentenBleServer:
 
     @property
     def adv_name(self):
-        return self.core.name + ('(PI433)' if self.core.freq_hz < 600000000 else '(PI915)')
+        return self.core.name + ('（433）' if self.core.freq_hz < 600000000 else '（915）')
 
     @property
     def available(self):
