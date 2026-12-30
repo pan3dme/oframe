@@ -28,6 +28,8 @@ global.wx = {
   createBLEConnection(o) { o.success() }, getBLEDeviceServices() {}
 }
 global.Page = p => { template = p }
+// 离线测试只模拟原生底图，卫星图块请求不能计入日志、蓝牙或 OSS 的读写。
+wx.setStorageSync('setting_hd_map', false)
 require('../pages/range-map/range-map.js')
 function open(days) {
   const p = { ...template, data: {...template.data} }

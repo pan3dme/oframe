@@ -197,6 +197,9 @@ check('页面读取选中天数、切换设备、时间与灰点区分、重设�
   cache.loadCache = (days, cb) => { calls.push(days); cb(null,{owner:store.owner(),rows:data,fetchedAt:'2026/11/2 00:00:00'}) }
   let page
   global.Page = p => { page = p }
+  // 离线测试只模拟原生底图，卫星图块请求不能计入日志、蓝牙或 OSS 的读写。
+  wx.setStorageSync('setting_hd_map', false)
+  wx.createMapContext = () => ({includePoints(){}, removeGroundOverlay(){}})
   require('../pages/range-map/range-map.js')
   page.setData = (args,cb) => {Object.assign(page.data,args); if(cb)cb()}
   page._syncCloud = () => {}

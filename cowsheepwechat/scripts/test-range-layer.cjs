@@ -99,6 +99,8 @@ global.setTimeout=fn=>{queue.set(++timer,fn);return timer}
 global.clearTimeout=id=>queue.delete(id)
 function flush(){while(queue.size){const [k,fn]=queue.entries().next().value;queue.delete(k);fn()}}
 global.Page=p=>{template=p}
+// 离线测试只模拟原生底图，卫星图块请求不能计入日志、蓝牙或 OSS 的读写。
+wx.setStorageSync('setting_hd_map', false)
 require('../pages/range-map/range-map.js')
 function open(){
   const p={...template,data:{...template.data}}

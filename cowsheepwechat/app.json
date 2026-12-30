@@ -10,6 +10,7 @@
     "pages/livestock/livestock",
     "pages/device/device",
     "pages/device-detail/device-detail",
+    "pages/relay-records/relay-records",
     "pages/settings/settings",
     "pages/road/road",
     "pages/road/detail/detail",

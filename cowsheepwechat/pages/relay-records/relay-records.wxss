@@ -1,0 +1,28 @@
+/* 记录卡片文本/颜色统一继承 app.wxss 的 .record-item / .rec-*，此处只保留本页特有布局 */
+page { display:flex; flex-direction:column; height:100vh; background:#f0f2f5; color:#333; font-size:28rpx; }
+.header { background:white; padding:16rpx 26rpx 20rpx; border-bottom:1rpx solid #e1e9ed; }
+.line, .pages, .types, .channels, .toggle { display:flex; align-items:center; justify-content:space-between; }
+.relay, .picker { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.relay { min-width:0; font-size:32rpx; font-weight:700; color:#333; margin-right:16rpx; }
+.channels { flex-shrink:0; padding:6rpx; background:#f2f5f7; border-radius:16rpx; }
+.channel { color:#666; padding:11rpx 19rpx; font-size:24rpx; }
+.chosen { background:white; border-radius:12rpx; font-weight:600; color:#1565c0; box-shadow:0 2rpx 6rpx #dbe5e8; }
+.options { margin:15rpx 0 17rpx; }
+.options picker { min-width:0; flex:1; }
+.picker { padding:14rpx 0; font-weight:500; color:#333; }
+.toggle { font-size:24rpx; color:#666; flex-shrink:0; margin-left:16rpx; }
+.toggle switch { transform:scale(.73); transform-origin:right center; margin-left:-12rpx; }
+.types { gap:12rpx; }
+.filter { flex:1; text-align:center; border-radius:30rpx; padding:12rpx 0; background:#fff; border:2rpx solid #e5e5e5; color:#666; }
+.active { background:#1565c0; border-color:#1565c0; color:#fff; font-weight:600; }
+.summary, .pages { color:#666; font-size:24rpx; padding:15rpx 30rpx; }
+.pages { background:white; margin:0 20rpx 12rpx; border-radius:14rpx; }
+.scroll { flex:1; min-height:0; height:0; }
+.rr-card { margin:0 20rpx 14rpx; border-radius:16rpx; overflow:hidden; box-shadow:0 2rpx 16rpx rgba(0,0,0,0.05); }
+.rr-self { font-size:24rpx; font-weight:400; color:#666; }
+.action { color:#1565c0; font-weight:600; padding:8rpx 0; }
+.action:active, .filter:active, .channel:active { opacity:.65; }
+.notice { background:#fff2dd; color:#8f4c09; padding:20rpx; margin:0 20rpx 14rpx; border-radius:14rpx; font-size:24rpx; }
+.empty, .foot { color:#666; text-align:center; padding:56rpx 28rpx; font-size:26rpx; }
+.foot { font-size:25rpx; padding:24rpx 20rpx calc(36rpx + env(safe-area-inset-bottom)); }
+.foot.action { color:#1565c0; background:white; }

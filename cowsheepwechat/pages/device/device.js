@@ -1,6 +1,7 @@
 // device.js - 设备管理
 const dataCache = require('../../config/data-cache.js')
 const bleManager = require('../../utils/ble-manager.js')
+const relayRecords = require('../../utils/relay-records.js')
 
 Page({
   data: {
@@ -779,12 +780,15 @@ Page({
       },
       success: (res) => {
         wx.hideLoading()
-        console.log('新增设备返回:', JSON.stringify(res.data))
-        wx.showToast({ title: '新增成功', icon: 'success', duration: 1500 })
+        if (!relayRecords.writeOK(res, '新增成功')) {
+          this.setData({ showAddModal: true })
+          return
+        }
         this.fetchDeviceList(true)
       },
       fail: (err) => {
         wx.hideLoading()
+        this.setData({ showAddModal: true })
         console.error('新增设备失败:', err)
         wx.showToast({ title: '提交失败', icon: 'error', duration: 2000 })
       }

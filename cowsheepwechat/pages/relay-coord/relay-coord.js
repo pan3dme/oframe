@@ -6,6 +6,7 @@ const relayLocate = require('../../utils/relay-locate.js')
 const rangeBle = require('../../utils/range-ble.js')
 const store = require('../../utils/range-store.js')
 const farm = require('../../utils/farm-scope.js')
+const relayRecords = require('../../utils/relay-records.js')
 const dataCache = require('../../config/data-cache.js')
 const hdMap = require('../../utils/hd-map.js')
 const { calcDistance } = require('../../utils/coord-transform.js')
@@ -221,9 +222,9 @@ Page({
           wechatid: app.getWechatId()
         }
       },
-      success: () => {
+      success: (res) => {
         wx.hideLoading()
-        wx.showToast({ title: '坐标已设置', icon: 'success', duration: 1500 })
+        if (!relayRecords.writeOK(res, '坐标已设置')) return
         this._enter()
       },
       fail: () => {

@@ -26,6 +26,8 @@ core.train=(...args)=>{trains++;return origTrain(...args)}
 core.infer=(...args)=>{estimates++;return origInfer(...args)}
 let template
 global.Page=p=>{template=p}
+// 离线测试只模拟原生底图，卫星图块请求不能计入日志、蓝牙或 OSS 的读写。
+wx.setStorageSync('setting_hd_map', false)
 require('../pages/range-map/range-map.js')
 const rows=[]
 for(let i=0;i<10000;i++){
@@ -44,7 +46,7 @@ const open = (id='v3-7')=>{
 }
 function check(name,fn){fn();count++;console.log('OK',name)}
 let first
-check('从设备详情进入，首开分析三万条，不额外下载卫星图块',()=>{
+check('从设备详情进入，首开分析三万条，关闭高清地图时不下载卫星图块',()=>{
   save()
   first=open()
   assert.equal(first.data.selectedId,'v3-7')
@@ -61,6 +63,24 @@ check('重复进入不读完整日志，不重复训练与推算，保持原结�
   assert.deepEqual(p.data.circles,first.data.circles)
   assert.equal(p.data.cloudBadge,'测试中，未上传')
   console.log(p.data.timing)
+})
+check('高清地图开启时只请求卫星图块，不重新训练或下载日志',()=>{
+  const before=[reads,trains,estimates], urls=[]
+  const original=wx.downloadFile, context=wx.createMapContext
+  wx.setStorageSync('setting_hd_map',true)
+  wx.downloadFile=o=>{urls.push(o.url);o.fail()}
+  wx.createMapContext=()=>({includePoints(){},addGroundOverlay(o){o.success()},removeGroundOverlay(){}})
+  try {
+    const p=open()
+    assert.ok(urls.length>0 && urls.length<=25)
+    assert.ok(urls.every(url=>/^https:\/\/p[0-3]\.map\.gtimg\.com\/sateTiles\//.test(url)))
+    assert.deepEqual([reads,trains,estimates],before)
+    p.onUnload()
+  } finally {
+    wx.setStorageSync('setting_hd_map',false)
+    wx.downloadFile=original
+    wx.createMapContext=context
+  }
 })
 check('重启后读小摘要，切到未计算设备才按需分析',()=>{
   preview.forget()

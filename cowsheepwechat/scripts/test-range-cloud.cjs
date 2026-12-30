@@ -452,6 +452,9 @@ async function main(){
     global.getApp=()=>app
     let page
     global.Page=p=>{page=p}
+    // 离线测试只模拟原生底图，卫星图块请求不能计入日志、蓝牙或 OSS 的读写。
+    wx.setStorageSync('setting_hd_map', false)
+    wx.createMapContext = () => ({includePoints(){}, removeGroundOverlay(){}})
     require('../pages/range-map/range-map.js')
     page.setData=(patch,cb)=>{Object.assign(page.data,patch);if(cb)cb()}
     page._makeIcons=cb=>cb()

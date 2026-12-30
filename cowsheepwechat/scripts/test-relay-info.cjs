@@ -5,6 +5,7 @@ const vm = require('node:vm')
 const fs = require('node:fs')
 const dir = path.resolve(__dirname, '..')
 const codec = require(path.join(dir, 'utils/time-window-codec.js'))
+const display = require(path.join(dir, 'utils/record-display.js'))
 const requests = []
 const responses = []
 const app = { globalData: { api_device_Url: 'mock' }, formatTime: () => 'now', getWechatId: () => 'test' }
@@ -51,7 +52,7 @@ const ble = { loraBizPrefix: t=>['[LORA RX]','[RELAY]'].find(p=>t.startsWith(p))
 function load(name) {
   let page
   vm.runInNewContext(fs.readFileSync(path.join(dir, 'pages', name, name + '.js'),'utf8'), {
-    require: n=>n.includes('relay-info')?info:n.includes('codec')?codec:n.includes('ble-manager')?ble:cache,
+    require: n=>n.includes('relay-info')?info:n.includes('record-display')?display:n.includes('codec')?codec:n.includes('ble-manager')?ble:cache,
     Page: options => { page=options }, wx, getApp:()=>app, console:{log(){},error(){}}
   })
   page.setData=(patch,cb)=>{Object.assign(page.data,patch); if (cb) cb()}

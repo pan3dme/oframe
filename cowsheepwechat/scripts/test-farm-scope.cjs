@@ -140,6 +140,9 @@ check('同一页面重新显示时清除原农场地图、结果、提示和选�
   login('东山')
   let page
   global.Page=p=>{page=p}
+  // 离线测试只模拟原生底图，卫星图块请求不能计入日志、蓝牙或 OSS 的读写。
+  wx.setStorageSync('setting_hd_map', false)
+  wx.createMapContext = () => ({includePoints(){}, removeGroundOverlay(){}})
   require('../pages/range-map/range-map.js')
   page._makeIcons=cb=>cb()
   page._refreshOverlays=()=>{}

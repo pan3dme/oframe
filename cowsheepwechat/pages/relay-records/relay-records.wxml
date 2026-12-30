@@ -1,0 +1,59 @@
+<navigation-bar title="转发记录" back="{{true}}" color="black" background="#FFFFFF"></navigation-bar>
+<view wx:if="{{blocked}}" class="empty">{{blocked}}</view>
+<block wx:else>
+  <view class="header">
+    <view class="line">
+      <view class="relay">{{relay}}<text wx:if="{{alias}}" class="alias"> · {{alias}}</text></view>
+      <view class="channels">
+        <view class="channel {{channel === 'cloud' ? 'chosen' : ''}}" data-id="cloud" bindtap="onChannel">云端</view>
+        <view class="channel {{channel === 'ble' ? 'chosen' : ''}}" data-id="ble" bindtap="onChannel">蓝牙缓存</view>
+      </view>
+    </view>
+    <view class="line options">
+      <picker mode="selector" range="{{choices}}" range-key="label" value="{{selected}}" bindchange="onDevice">
+        <view class="picker">来源 · {{choices[selected].label}} ▾</view>
+      </picker>
+      <view class="toggle">含本机<switch checked="{{includeSelf}}" color="#007E78" bindchange="onSelf" /></view>
+    </view>
+    <view class="types">
+      <view wx:for="{{types}}" wx:key="id" class="filter {{type === item.id ? 'active' : ''}}" bindtap="onType" data-id="{{item.id}}">{{item.label}}</view>
+    </view>
+  </view>
+  <view class="line summary">
+    <text>{{channel === 'cloud' ? '已加载' : '本机缓存'}} {{shown}} 条 · {{devices}} 台设备</text>
+    <view class="action" bindtap="refresh">{{busy ? '正在读取…' : '刷新'}}</view>
+  </view>
+  <scroll-view class="scroll" scroll-y="{{true}}" refresher-enabled="{{true}}" refresher-triggered="{{refreshing}}" bindrefresherrefresh="refresh" scroll-into-view="{{anchor}}">
+    <view id="beginA"></view><view id="beginB"></view>
+    <view class="notice" wx:if="{{error && !rows.length}}" bindtap="retry">{{error}} · 点此重试</view>
+    <view wx:if="{{chunks > 1}}" class="pages">
+      <text class="{{section ? 'action' : ''}}" bindtap="prevSection">上一段</text>
+      <text>第 {{section + 1}} / {{chunks}} 段</text>
+      <text class="{{section + 1 < chunks ? 'action' : ''}}" bindtap="nextSection">下一段</text>
+    </view>
+    <view wx:for="{{rows}}" wx:key="key" class="record-item rr-card {{item.tag === '1' || item.tag === '5' ? 'record-item-tap' : ''}}" style="background-color:{{item.bgColor}}" bindtap="onRecordTap" data-index="{{index}}">
+      <view class="rec-row rec-row-time">
+        <text class="rec-val rec-val-time">{{item.time || '时间未知'}}</text>
+        <view class="rec-val rec-val-update" style="color:{{item.nameColor}}">{{item.id}}<text wx:if="{{item.self}}" class="rr-self"> 本机</text><text wx:if="{{item.alias}}" class="rec-val-alias">({{item.alias}})</text></view>
+      </view>
+      <view class="rec-row rec-row-content">
+        <text class="rec-icon-lora type-{{item.tag}}">{{item.label}}</text>
+        <text class="rec-val rec-val-lora" selectable="{{true}}">{{item.displayLorastr}}</text>
+        <text class="rec-tap-arrow" wx:if="{{item.tag === '1' || item.tag === '5'}}">›</text>
+      </view>
+      <view class="rec-row rec-row-rssi" wx:if="{{item.rssi !== '' || item.snr !== '' || item.noFix}}">
+        <text class="rec-val rec-val-rssi"><text wx:if="{{item.signalLabel}}">{{item.signalLabel}} </text><text wx:if="{{item.rssi !== ''}}">RSSI: {{item.rssi}}dBm</text></text>
+        <text class="rec-val rec-val-snr" wx:if="{{item.snr !== ''}}">SNR: {{item.snr}}</text>
+        <text wx:if="{{item.noFix}}" class="rec-nofix">无有效坐标</text>
+      </view>
+    </view>
+    <view wx:if="{{!rows.length && !busy && !error}}" class="empty">
+      {{more ? '这批没有匹配记录，可继续查找更早数据' : channel === 'ble' ? '没有匹配的蓝牙缓存' : '暂无匹配的中继记录'}}
+    </view>
+    <view class="notice" wx:if="{{error && rows.length}}" bindtap="retry">{{error}} · 点此重试</view>
+    <view class="foot" wx:elif="{{busy}}">正在读取记录…</view>
+    <view class="foot action" wx:elif="{{section + 1 < chunks}}" bindtap="nextSection">下一段 ›</view>
+    <view class="foot action" wx:elif="{{more && !error}}" bindtap="loadMore">继续查看更早记录</view>
+    <view class="foot" wx:elif="{{rows.length && !error}}">已显示全部匹配记录</view>
+  </scroll-view>
+</block>

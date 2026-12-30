@@ -1,6 +1,8 @@
 // device-detail.js - 设备详情
 const API_URL = getApp().globalData.api_device_Url
 const API_COWSHEEP_URL = getApp().globalData.api_cowsheep_Url
+const relayRecords = require('../../utils/relay-records.js')
+const farm = require('../../utils/farm-scope.js')
 const dataCache = require('../../config/data-cache.js')
 const bleManager = require('../../utils/ble-manager.js')
 const batterySwap = require('../../config/battery-swap.js')
@@ -8,6 +10,7 @@ const reportIntervalCheck = require('../../config/report-interval.js')
 const { compressImage } = require('../../utils/image-compress.js')
 const { uploadToOSS } = require('../../utils/oss-upload.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
+const display = require('../../utils/record-display.js')
 
 // DTU 指令转发云函数地址
 const FC_URL = 'https://gpsmoveinfo.cn/fc/sendtodtucmd'
@@ -63,59 +66,19 @@ Page({
     reportActualInterval: ''
   },
 
-  // 按设备名生成稳定的浅色背景色：同一设备始终同色，不同设备不同色
-  _devicePastel(deviceName) {
-    if (!deviceName || deviceName === '-') return 'hsl(0, 0%, 95%)'
-    let h = 0
-    for (let i = 0; i < deviceName.length; i++) {
-      h = (h * 31 + deviceName.charCodeAt(i)) % 360
-    }
-    const s = 35 + (h % 15)
-    const l = 86 + (h % 10)
-    return `hsl(${h}, ${s}%, ${l}%)`
-  },
-
-  // 按 upDateDevice 生成稳定文字颜色：同一设备始终同色，不同设备分配鲜艳颜色
-  _deviceColor(deviceName) {
-    if (!deviceName || deviceName === '-') return '#999'
-    // 预定义 12 个鲜艳且对比度高的颜色，确保浅色背景上清晰可见
-    const vividColors = [
-      '#E53935', // 鲜红
-      '#1E88E5', // 亮蓝
-      '#43A047', // 鲜绿
-      '#FB8C00', // 橙色
-      '#8E24AA', // 紫色
-      '#00ACC1', // 青色
-      '#F4511E', // 深橙
-      '#D81B60', // 玫红
-      '#5E35B1', // 深紫
-      '#039BE5', // 天蓝
-      '#2E7D32', // 深绿
-      '#C0CA33', // 黄绿
-    ]
-    let idx = 0
-    for (let i = 0; i < deviceName.length; i++) {
-      idx = (idx * 31 + deviceName.charCodeAt(i)) % vividColors.length
-    }
-    return vividColors[idx]
-  },
+  // 配色统一收敛到 utils/record-display.js
+  _devicePastel(deviceName) { return display.devicePastel(deviceName) },
+  _deviceColor(deviceName) { return display.deviceColor(deviceName) },
 
   // 读取本地设置（管理员、LORA显示转换）
   _readSettings() {
     let isAdmin = false
-    // 默认开启"显示转换"；仅当用户在设置页明确关闭过（存储值为 false）时才关闭
-    let showConverted = true
+    const showConverted = display.showConverted()
     try {
       const adminVal = wx.getStorageSync('setting_is_admin')
       isAdmin = !!(getApp().globalData.isAdmin || adminVal)
     } catch (e) { /* ignore */ }
-    try {
-      const conv = wx.getStorageSync('setting_show_converted')
-      if (conv !== '' && conv !== undefined && conv !== null) {
-        showConverted = conv === true || conv === 'true' || conv === 1 || conv === '1'
-      }
-    } catch (e) { /* ignore */ }
-    this.setData({ isAdmin, showConverted })
+    this.setData({ isAdmin, showConverted, canViewLogs: getApp().getUserLevel() <= 1 })
     // 开关变化后刷新已加载记录的显示文本（如从设置页返回时）
     this._refreshDisplayLorastr()
   },
@@ -174,6 +137,7 @@ Page({
       // 注意：不使用对象展开 {...deviceItem}，展开会被增强编译转成 require('@babel/runtime/helpers/objectSpread2')
       // → 其内部 require('./defineProperty') 在小程序运行时会找不到该模块导致页面崩溃，改用 Object.assign 等价实现
       const enriched = Object.assign({}, deviceItem)
+      if (!relayRecords.isRelay(enriched)) enriched.ProductKey = ''
 
       // 保存设备表原始时间作为"上次充电时间"
       const devDate = deviceItem.date && deviceItem.date !== '-' ? deviceItem.date : ''
@@ -349,6 +313,8 @@ Page({
   },
 
   onUnload() {
+    this._recordSeq = -1
+    if (this._recordTask && this._recordTask.abort) this._recordTask.abort()
     this._stopWindowTimer()
   },
 
@@ -574,23 +540,28 @@ Page({
   loadTodayRecords(offset, callback) {
     const deviceId = this.data.deviceId
     if (!deviceId) return
+    const seq = this._recordSeq = (this._recordSeq || 0) + 1
+    this._recordPending = true
+    if (this._recordTask && this._recordTask.abort) this._recordTask.abort()
     const info = { limit: this.data.recordLimit, deviceId: deviceId, type: this.data.recordType, offset: offset || 0, wechatid: getApp().getWechatId() }
-    wx.request({
+    const valid = () => seq === this._recordSeq && info.wechatid === getApp().getWechatId() &&
+      info.type === this.data.recordType && deviceId === this.data.deviceId
+    this._recordTask = wx.request({
       url: API_URL,
       method: 'POST',
-      data: {
-        action: 'getDeviceLogbyId',
-        info: info,
-        time: getApp().formatTime()
-      },
+      timeout: 15000,
+      data: { action: 'getDeviceLogbyId', info, time: getApp().formatTime() },
       success: (res) => {
-        console.log('设备轨迹查询返回:', JSON.stringify(res.data))
-        // 服务器异常（如502/进程崩溃）：返回的是 errorMessage 而不是数据，明确提示而不是误显示"暂无记录"
-        const srvErr = (res.data && res.data.errorMessage)
-          ? '服务器暂时不可用，请稍后下拉重试'
-          : ''
-        if (srvErr) console.warn('[记录] 服务器异常(' + res.statusCode + '):', res.data.errorMessage)
-        const newRecords = srvErr ? [] : this._parseRecords(res.data)
+        if (!valid()) return
+        this._recordPending = false
+        if (!relayRecords.validList(res)) {
+          const msg = '读取失败，请下拉重试'
+          this.setData({ isLoadingMore: false, isRefreshing: false, recordServerError: msg })
+          if (this.data.recordList.length) wx.showToast({ title: msg, icon: 'none' })
+          if (callback) callback(false)
+          return
+        }
+        const newRecords = this._parseRecords(res.data)
         // 记录返回后 type=8 缓存可能已更新（_parseRecords 内扫描），刷新版本号显示
         this._refreshType8Info(deviceId)
         if (offset > 0) {
@@ -600,12 +571,12 @@ Page({
           const merged = this._mergeBleRxCache(this._netRecordList)
           this.setData({
             recordList: merged,
+            recordServerError: '',
             recordOffset: offset + newRecords.length,
             hasMore: newRecords.length >= this.data.recordLimit,
             isLoadingMore: false,
             showRecordTable: merged.length > 0
           })
-          this._maybeCheckReportInterval()
         } else {
           // 首次加载或刷新：保存纯网络记录，合并蓝牙缓存后替换整个列表
           this._netRecordList = newRecords
@@ -617,17 +588,20 @@ Page({
             isLoadingMore: false,
             isRefreshing: false,
             showRecordTable: merged.length > 0,
-            recordServerError: srvErr
+            recordServerError: ''
           })
         }
         this._maybeCheckReportInterval()
-        if (callback) callback(!srvErr)
+        if (callback) callback(true)
       },
       fail: (err) => {
+        if (!valid()) return
+        this._recordPending = false
         console.error('设备轨迹查询失败:', err)
         if (offset > 0) {
           // 加载更多失败：仅关闭加载状态，保留已展示内容
           this.setData({ isLoadingMore: false, isRefreshing: false })
+          wx.showToast({ title: '加载失败，请重试', icon: 'none' })
           if (callback) callback(false)
           return
         }
@@ -637,7 +611,8 @@ Page({
         const offlineRecords = this._buildOfflineRecords()
         this.setData({
           recordList: offlineRecords,
-          recordOffset: offlineRecords.length,
+          recordOffset: 0,
+          recordServerError: offlineRecords.length ? '' : '网络不可用，暂无缓存，请下拉重试',
           hasMore: false,
           isLoadingMore: false,
           isRefreshing: false,
@@ -657,6 +632,8 @@ Page({
   _buildOfflineRecords() {
     const deviceId = this.data.deviceId
     if (!deviceId) return []
+    const ctx = farm.context()
+    if (!ctx || !relayRecords.belongs(ctx.wid, deviceId)) return []
     const srcList = []
 
     // 1) 对时表缓存：该设备的对时记录
@@ -675,6 +652,7 @@ Page({
     // 2) 蓝牙缓存：已接收但尚未上传的记录（可能有多条）
     const btRecords = bleManager.getCachedRecords(deviceId) || []
     btRecords.forEach(rec => {
+      if ((rec.owner && rec.owner !== ctx.key) || (rec.deviceId && rec.deviceId !== deviceId)) return
       srcList.push({
         deviceId: rec.deviceId || deviceId,
         lorastr: rec.lorastr,
@@ -698,7 +676,7 @@ Page({
 
     // 类型筛选（0=全部 1=定位 2=对时），与在线记录筛选保持一致
     const type = this.data.recordType
-    const filtered = type === 0 ? items : items.filter(it => String(it.msgType) === String(type))
+    const filtered = type === 0 ? items : items.filter(it => relayRecords.matchesType(type, it.msgType))
 
     // 时间倒序（最新在前）
     filtered.sort((a, b) => this._cmpRecordTime(a, b))
@@ -717,18 +695,9 @@ Page({
       msgType = String(lorastr).split('|')[0] || '-'
     }
 
-    // rssi/snr 为空时尝试从 lorastr 末尾段提取（与 _parseRecords 一致）
-    let rssi = (src.rssi !== undefined && src.rssi !== null) ? String(src.rssi) : ''
-    let snr = (src.snr !== undefined && src.snr !== null) ? String(src.snr) : ''
-    if (lorastr && lorastr !== '-') {
-      const parts = String(lorastr).split('|')
-      if (parts.length >= 2) {
-        const lastPart = parts[parts.length - 1]
-        const secLastPart = parts[parts.length - 2]
-        if (rssi === '' && /^-?\d+$/.test(lastPart)) rssi = lastPart
-        if (snr === '' && /^-?\d+(\.\d+)?$/.test(secLastPart)) snr = secLastPart
-      }
-    }
+    // 报文末尾可能是电量、计数或配置，不能作为信号强度。
+    const rssi = src.rssi == null ? '' : String(src.rssi)
+    const snr = src.snr == null ? '' : String(src.snr)
 
     const [date, time_part] = rawTime.includes(' ') ? rawTime.split(' ') : [rawTime, '']
     const displayLorastr = (this.data.showConverted && (msgType === '2' || msgType === '6'))
@@ -751,6 +720,8 @@ Page({
       ts: src.ts || 0,
       bgColor: this._devicePastel(upDateDevice),
       deviceColor: this._deviceColor(upDateDevice),
+      // 与转发记录一致：定位(1)/跟踪(5)无有效坐标时在右下角提示
+      noFix: (msgType === '1' || msgType === '5') && !relayRecords.coordinates(lorastr, upDateDevice),
       fromBle: !!src.fromBle
     }
   },
@@ -765,7 +736,10 @@ Page({
     let list = []
     try { list = bleManager.getLoraRxList() || [] } catch (e) { list = [] }
     const srcList = []
+    const ctx = farm.context()
+    if (!ctx || !relayRecords.belongs(ctx.wid, deviceId)) return []
     list.forEach((item) => {
+      if (item && item.owner && item.owner !== ctx.key) return
       const text = (item && item.text) ? item.text : (typeof item === 'string' ? item : '')
       const prefix = bleManager.loraBizPrefix(text)
       if (!prefix) return
@@ -773,7 +747,7 @@ Page({
       let body = text.substring(text.indexOf(prefix) + prefix.length).trim()
       let rssi = '', snr = '', dev = ''
       const m = body.match(/\brssi=(-?\d+)/i)
-      const ms = body.match(/\bsnr=(-?\d+)/i)
+      const ms = body.match(/\bsnr=([+-]?\d+(?:\.\d+)?)/i)
       const md = body.match(/\bdev=([^\s]+)/i)
       if (m) rssi = m[1]
       if (ms) snr = ms[1]
@@ -793,8 +767,7 @@ Page({
         lorastr: lorastr,
         ts: ts,
         rawTime: rawTime,
-        // 上报设备：优先用蓝牙行的 dev 字段（如 v3-119），没有再回退当前连接设备/目标设备
-        upDateDevice: (dev || bleManager.getState().connectedDeviceName || deviceId),
+        upDateDevice: dev || '-',
         rssi: rssi,
         snr: snr,
         fromBle: true
@@ -814,7 +787,7 @@ Page({
       // 类型筛选（0=全部）
       const type = this.data.recordType
       const msgType = String(src.lorastr || '').split('|')[0]
-      if (type !== 0 && String(msgType) !== String(type)) return
+      if (!relayRecords.matchesType(type, msgType)) return
       const item = this._buildCacheRecordItem(src, idx++)
       item._key = 'ble_' + (item.ts || 0) + '_' + idx + '_' + item.rawTime
       item.fromBle = true
@@ -848,19 +821,23 @@ Page({
 
   // 滚动到底部加载更多
   onLoadMoreRecords() {
-    if (this.data.isLoadingMore || !this.data.hasMore) return
+    if (this._recordPending || this.data.isLoadingMore || this.data.isRefreshing || !this.data.hasMore) return
     this.setData({ isLoadingMore: true })
     this.loadTodayRecords(this.data.recordOffset)
   },
 
-  // 切换记录类型筛选（0=全部 1=定位 2=对时）
-  // 切换后清空当前列表并重新从 offset=0 拉取；下拉刷新与加载更多都按当前 recordType 请求
+  onForwardedTap() {
+    if (!relayRecords.isRelay(this.data.deviceInfo) || getApp().getUserLevel() > 1) return
+    wx.navigateTo({ url: '/pages/relay-records/relay-records?deviceId=' + encodeURIComponent(this.data.deviceId) })
+  },
+
   onRecordTypeTap(e) {
     const type = parseInt(e.currentTarget.dataset.type, 10)
     const nextType = isNaN(type) ? 0 : type
     if (nextType === this.data.recordType) return
     this.setData({
       recordType: nextType,
+      recordServerError: '',
       recordList: [],
       recordOffset: 0,
       hasMore: true,
@@ -988,7 +965,6 @@ Page({
       },
       success: (res) => {
         wx.hideLoading()
-        console.log('编辑设备返回:', JSON.stringify(res.data))
         let result = res.data
         if (typeof result === 'string') {
           try { result = JSON.parse(result) } catch (e) {}
@@ -1179,8 +1155,7 @@ Page({
       },
       success: (res) => {
         wx.hideLoading()
-        console.log('中继坐标插入返回:', JSON.stringify(res.data))
-        wx.showToast({ title: '坐标已设置', icon: 'success', duration: 1500 })
+        if (!relayRecords.writeOK(res, '坐标已设置')) return
         // 刷新记录列表，让新插入的定位记录显示出来
         this.setData({ recordList: [], recordOffset: 0, hasMore: true, showRecordTable: false })
         this.loadTodayRecords(0)
@@ -1462,23 +1437,12 @@ Page({
     if (record.msgType !== '1' && record.msgType !== '5') return
 
     // 从 lorastr 中提取 GPS 坐标：格式 type|deviceId|lat,lng|...
-    let lat = null, lng = null
-    if (record.lorastr && record.lorastr !== '-') {
-      const segs = record.lorastr.split(/[｜|]/)
-      if (segs.length >= 3 && segs[2]) {
-        const parts = segs[2].split(/[,，]\s*/)
-        if (parts.length >= 2) {
-          lat = parseFloat(parts[0])
-          lng = parseFloat(parts[1])
-        }
-      }
-    }
-    if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) {
+    const point = relayRecords.coordinates(record.lorastr, record.upDateDevice)
+    if (!point) {
       wx.showToast({ title: '该记录无有效坐标', icon: 'none' })
       return
     }
-
-    // 跳转到定位地图页
+    const { lat, lng } = point
     wx.navigateTo({
       url: '/pages/location-map/location-map' +
         '?lat=' + lat +
@@ -1534,23 +1498,6 @@ Page({
       const snr = attr.snr != null ? attr.snr : (record.snr != null ? record.snr : '')
       const [date, time_part] = rawTime.includes(' ') ? rawTime.split(' ') : [rawTime, '']
 
-      // 如果 rssi/snr 为空，尝试从 lorastr 末尾段提取
-      let finalRssi = rssi
-      let finalSnr = snr
-      if (lorastr && lorastr !== '-') {
-        const parts = lorastr.split('|')
-        if (parts.length >= 2) {
-          const lastPart = parts[parts.length - 1]
-          const secLastPart = parts[parts.length - 2]
-          if (finalRssi === '' && /^-?\d+$/.test(lastPart)) {
-            finalRssi = lastPart
-          }
-          if (finalSnr === '' && /^-?\d+(\.\d+)?$/.test(secLastPart)) {
-            finalSnr = secLastPart
-          }
-        }
-      }
-
       // 解析 lorastr 类型：格式为 type|deviceId|data
       // 1=定位  2=对时  3=转发  5=跟踪  6=设置
       let msgType = '-'
@@ -1562,7 +1509,14 @@ Page({
       // 显示文本：默认显示原始LORA数据；仅当设置"显示转换"时，对时记录(TYPE=2)与配置记录(TYPE=6)显示换算内容，其余类型仍保持原始数据
       const displayLorastr = (this.data.showConverted && (msgType === '2' || msgType === '6')) ? this._buildDisplayLorastr(lorastr, msgType) : lorastr
 
-      return { _key: rawTime + '_' + idx, deviceId, upDateDevice, upDateDeviceAlias, lorastr, displayLorastr, msgType, rssi: finalRssi, snr: finalSnr, date: date || '-', time_part: time_part || '', rawTime, bgColor: this._devicePastel(upDateDevice), deviceColor: this._deviceColor(upDateDevice) }
+      const key = deviceId + '_' + (attr.auto_id != null ? attr.auto_id : rawTime + '_' + idx)
+      return {
+        _key: key, deviceId, upDateDevice, upDateDeviceAlias, lorastr, displayLorastr, msgType,
+        rssi, snr, date: date || '-', time_part: time_part || '', rawTime,
+        bgColor: this._devicePastel(upDateDevice), deviceColor: this._deviceColor(upDateDevice),
+        // 与转发记录一致：定位(1)/跟踪(5)无有效坐标时在右下角提示
+        noFix: (msgType === '1' || msgType === '5') && !relayRecords.coordinates(lorastr, upDateDevice)
+      }
     })
     records.sort((a, b) => {
       const ta = new Date(a.rawTime).getTime()
@@ -1582,65 +1536,11 @@ Page({
   //   如 "6|v4-26|5,0M,30|1" → "6|v4-26|5,00:00-23:59 10:00-12:00|1"
   //   带主周期: "6|v4-26|5,0M,30,2|1" → "6|v4-26|5,00:00-23:59 10:00-12:00,2|1"
   // 无法转换时原样返回
+  // 显示转换统一收敛到 utils/record-display.js
   _buildDisplayLorastr(lorastr, msgType) {
-    if (!lorastr || lorastr === '-') return lorastr
-    if (msgType === '2') {
-      const parts = String(lorastr).split('|')
-      if (parts.length < 3 || !parts[2]) return lorastr
-      const fmt = this._formatTsToDateTime(parts[2])
-      if (!fmt) return lorastr
-      parts[2] = fmt
-      return parts.join('|')
-    }
-    if (msgType === '6') {
-      return this._formatConfigLorastr(lorastr)
-    }
-    return lorastr
+    return display.buildDisplayLorastr(lorastr, msgType, this.data.showConverted)
   },
-
-  // TYPE=6 配置记录转换：第3段格式 "周期,开机时间代号,GPS工作时间代号[,主周期]"
-  // → "周期,工作时间 GPS工作时间[,主周期]"（换算后不再保留原始代号；第4段主周期原样保留显示）
-  _formatConfigLorastr(lorastr) {
-    if (!lorastr || lorastr === '-') return lorastr
-    const parts = String(lorastr).split('|')
-    if (parts.length < 3 || !parts[2]) return lorastr
-    const segs = parts[2].split(',')
-    if (segs.length < 3) return lorastr
-    const workTime = timeWindowCodec.formatTimeRange(segs[1])
-    const gpsTime = timeWindowCodec.formatTimeRange(segs[2])
-    // 解析失败时保留原代号
-    const workDisplay = workTime === '-' ? segs[1] : workTime
-    const gpsDisplay = gpsTime === '-' ? segs[2] : gpsTime
-    // 第4段主周期（参数 1-10 = 10-100分钟），存在则追加在两个时间后面显示
-    let mainPeriodPart = ''
-    if (segs.length >= 4 && /^\d{1,2}$/.test(segs[3])) {
-      mainPeriodPart = ',' + segs[3]
-    }
-    parts[2] = segs[0] + ',' + workDisplay + ' ' + gpsDisplay + mainPeriodPart
-    return parts.join('|')
-  },
-
-  // 秒级时间戳（兼容13位毫秒）→ "YYYY-MM-DD HH:mm:ss"（UTC时间）；无法转换返回空串
-  _formatTsToDateTime(raw) {
-    if (raw === undefined || raw === null || raw === '') return ''
-    const s = String(raw).trim()
-    let ms = NaN
-    if (/^\d{10}$/.test(s)) {
-      // 秒级时间戳
-      ms = parseInt(s, 10) * 1000
-    } else if (/^\d{13}$/.test(s)) {
-      // 毫秒级时间戳
-      ms = parseInt(s, 10)
-    } else if (/^\d{10}\.\d+$/.test(s)) {
-      // 带小数的秒级时间戳
-      ms = Math.round(parseFloat(s) * 1000)
-    }
-    if (isNaN(ms)) return ''
-    const d = new Date(ms)
-    if (isNaN(d.getTime())) return ''
-    const pad = (n) => String(n).padStart(2, '0')
-    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
-      ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds())
-  },
+  _formatConfigLorastr(lorastr) { return display.formatConfigLorastr(lorastr) },
+  _formatTsToDateTime(raw) { return display.formatTsToDateTime(raw) },
 
 })

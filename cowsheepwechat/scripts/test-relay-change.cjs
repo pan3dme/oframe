@@ -193,18 +193,23 @@ test('页面提示、按台确认、更换登录名保留设置，切换农场�
   cache.loadCache=(days,cb)=>cb(null,{owner:store.owner(),rows:data()})
   let p
   global.Page=page=>{p=page}
+  // 离线测试只模拟原生底图，卫星图块请求不能计入日志、蓝牙或 OSS 的读写。
+  wx.setStorageSync('setting_hd_map', false)
+  wx.createMapContext = () => ({includePoints(){}, removeGroundOverlay(){}})
   require('../pages/range-map/range-map.js')
   p.setData=(v,cb)=>{Object.assign(p.data,v);if(cb)cb()}
   p._makeIcons=cb=>cb()
   p._refreshOverlays=()=>{}
   p._syncCloud=()=>{}
   p.onLoad({days:'7'})
-  assert.ok(p.data.suspect.includes('A'))
+  assert.match(p.data.autoInfo, /A 检测到移动，2026\/11\/11 00:00 前已排除/)
+  assert.equal(p._suggestion.name, 'A')
   p.onMoveEdit({currentTarget:{dataset:{suggest:'1'}}})
   assert.equal(p.data.editDate,'2026-11-11')
   p.onMoveSave()
   assert.equal(store.cutoffs(start).A,at)
-  assert.equal(p.data.suspect,'')
+  assert.doesNotMatch(p.data.autoInfo, /A 检测到移动/)
+  assert.equal(p._suggestion, null)
   assert.equal(p._model.samples.filter(x=>x.rx.A).length,10)
   app.globalData.loginInfo.username='north'
   assert.equal(store.cutoffs(start).A,at)

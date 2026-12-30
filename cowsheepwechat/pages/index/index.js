@@ -6,7 +6,9 @@ const dataCache = require('../../config/data-cache.js')
 const batterySwap = require('../../config/battery-swap.js')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
 const relayInfo = require('../../utils/relay-info.js')
+const relayRecords = require('../../utils/relay-records.js')
 const bleManager = require('../../utils/ble-manager.js')
+const display = require('../../utils/record-display.js')
 const { compressImage } = require('../../utils/image-compress.js')
 const { uploadToOSS } = require('../../utils/oss-upload.js')
 
@@ -26,7 +28,7 @@ Page({
     // 数据记录列表
     showRecordTable: false,
     recordList: [],
-    recordLimit: 10,
+    recordLimit: 20,
     recordOffset: 0,
     hasMore: true,
     isLoadingMore: false,
@@ -58,16 +60,16 @@ Page({
       { id: 'setting',  label: '设备设置', color: '#26A69A', icon: '⚙' },
       { id: 'battery',  label: '电量走势', color: '#1E88E5', icon: '🔋' },
       { id: 'range',    label: '预估位置', color: '#5C6BC0', icon: '📍' },
-      { id: 'logout',   label: '注销登入', color: '#EF5350', icon: '🚪' }
+      { id: 'logout',   label: '退出登录', color: '#EF5350', icon: '🚪' }
     ],
-    // 中继设备功能按钮（有ProductKey，太阳能供电、无GPS定位）：数据列表/设置坐标/设备设置/修改密码/注销登入，与普通设备不同
+    // 本机数据和经本机转发的数据分开查询。
     relayFeatureBtns: [
       { id: 'records',  label: '数据列表', color: '#00ACC1', icon: '📋' },
+      { id: 'forwarded', label: '转发记录', color: '#007E78', icon: '📡' },
       { id: 'setcoord', label: '中继坐标', color: '#8E24AA', icon: '📌' },
       { id: 'setting',  label: '设备设置', color: '#26A69A', icon: '⚙' },
       { id: 'battery',  label: '电量走势', color: '#1E88E5', icon: '🔋' },
-      { id: 'password', label: '修改密码', color: '#5C6BC0', icon: '🔑' },
-      { id: 'logout',   label: '注销登入', color: '#EF5350', icon: '🚪' }
+      { id: 'logout',   label: '退出登录', color: '#EF5350', icon: '🚪' }
     ]
   },
 
@@ -144,9 +146,7 @@ Page({
     const id = dataCache.getHomeSelectedDevice()
     if (!id) return
     this._setHomeTabSpinning(true)
-    this._loadAll(id, true, () => {
-      this._setHomeTabSpinning(false)
-    })
+    this._loadAll(id, true)
   },
 
   // 设置底部"设备详情"TAB 的转圈加载态
@@ -179,17 +179,10 @@ Page({
   // 读取本地设置（管理员控制头部编辑按钮，管理按钮统一跳完整详情页）
   _readSettings() {
     let isAdmin = false
-    // 默认开启"显示转换"；仅当用户在设置页明确关闭过（存储值为 false）时才关闭
-    let showConverted = true
+    const showConverted = display.showConverted()
     try {
       const adminVal = wx.getStorageSync('setting_is_admin')
       isAdmin = !!(getApp().globalData.isAdmin || adminVal)
-    } catch (e) { /* ignore */ }
-    try {
-      const conv = wx.getStorageSync('setting_show_converted')
-      if (conv !== '' && conv !== undefined && conv !== null) {
-        showConverted = conv === true || conv === 'true' || conv === 1 || conv === '1'
-      }
     } catch (e) { /* ignore */ }
     // 读取用户 level：数据列表/设备设置按钮需 level<=1，轨迹地图按钮需 level<=2
     let userLevel = 99
@@ -228,22 +221,37 @@ Page({
       return
     }
     this._loading = true
+    if (id !== this.data.selectedDeviceId) {
+      this._swapTime = ''
+      this._swapTimeTs = 0
+      this._configParsed = null
+      this._configLorastr = ''
+      this.setData({ deviceInfo: null, recordList: [], showRecordTable: false, recordOffset: 0, isRefreshing: false, isLoadingMore: false })
+    }
     this.setData({ hasSelected: true, selectedDeviceId: id, navTitle: '设备详情', loading: true })
-    this._loadAll(id, force, () => {
-      this._loading = false
-      this.setData({ loading: false })
-    })
+    this._loadAll(id, force)
   },
 
   // 并行加载设备信息/配置/换电时间/当天记录
   _loadAll(deviceId, force, done) {
     const that = this
-    const finish = () => {
-      if (done) done()
+    if (deviceId !== this.data.selectedDeviceId) {
+      this._setHomeTabSpinning(false)
+      this._loadSelection(force)
+      return
+    }
+    const finish = ok => {
+      if (deviceId !== this.data.selectedDeviceId) return
+      if (this._loading) {
+        this._loading = false
+        this.setData({ loading: false })
+      }
+      this._setHomeTabSpinning(false)
+      if (done) done(ok)
     }
     // 设备信息就绪后再拉记录列表
     this.loadDeviceInfo(deviceId, force, () => {
-      that.loadTodayRecords(0, () => finish())
+      that.loadTodayRecords(0, finish)
     })
     this.loadDeviceConfig(deviceId, force)
     this.loadSwapTime(deviceId)
@@ -256,30 +264,12 @@ Page({
       this._relayReq = (this._relayReq || 0) + 1
       this.setData({ visionInfo: null })
     }
-    // 先用已缓存的版本号即时显示（无缓存则等预取/记录返回后更新）
+    // 先用已缓存的版本号即时显示（无缓存则等记录返回后更新）
     this._refreshType8Info(deviceId)
-    // 专项预取：index 页 loadTodayRecords 不带 type:0，返回里通常没有 type=8 报文，
-    // 这里用 type:0 混合记录单独拉一次，保证版本号缓存有数据
-    wx.request({
-      url: API_URL,
-      method: 'POST',
-      data: {
-        action: 'getDeviceLogbyId',
-        info: { limit: 20, deviceId: deviceId, type: 0, offset: 0, wechatid: getApp().getWechatId() },
-        time: getApp().formatTime()
-      },
-      timeout: 8000,
-      success: (res) => {
-        console.log('[type8] 首页预取返回:', JSON.stringify(res.data).slice(0, 200))
-        dataCache.cacheType8FromRecords(res.data)
-        this._refreshType8Info(deviceId)
-      },
-      fail: (err) => {
-        console.error('[type8] 首页预取失败:', err)
-      }
-    })
+    // 当前页的混合记录也会填充版本缓存，不再为同一台设备重复拉取第一页。
     let deviceItem = null
     const merge = () => {
+      if (deviceId !== this.data.selectedDeviceId) return
       if (!deviceItem) {
         // 选中设备已不存在（可能被删除/隐藏），退回空状态引导重新选择
         this.setData({ hasSelected: false, selectedDeviceId: deviceId, deviceInfo: null, recordList: [], showRecordTable: false })
@@ -288,6 +278,7 @@ Page({
       }
 
       const enriched = Object.assign({}, deviceItem)
+      if (!relayRecords.isRelay(enriched)) enriched.ProductKey = ''
 
       // 设备表原始时间作为"上次充电时间"
       const devDate = deviceItem.date && deviceItem.date !== '-' ? deviceItem.date : ''
@@ -301,11 +292,12 @@ Page({
       enriched.powerOnTime = '-'
       enriched.gpsReportTime = '-'
       enriched.inPowerOn = true
-      enriched.swapTime = ''
-      enriched.swapTimeRel = ''
+      enriched.swapTime = this._swapTime || ''
+      enriched.swapTimeRel = this._swapTimeTs ? batterySwap.formatRelativeTime(this._swapTimeTs) : ''
 
       const that = this
       const showInfo = () => {
+        if (deviceId !== that.data.selectedDeviceId) return
         const baseInfo = Object.assign({}, enriched, { bindName: that._bindName || '' })
         // 若配置接口在设备信息就绪前已返回，合并解析结果，避免开机时间/上报周期显示为 '-'
         if (that._configParsed) {
@@ -325,6 +317,7 @@ Page({
         return
       }
       dataCache.getLivestockList((livestockData) => {
+        if (deviceId !== this.data.selectedDeviceId) return
         const list = (livestockData && livestockData.livestockList) ? livestockData.livestockList : []
         const found = list.find(v => v.cowsheepId === deviceItem.link_cowsheep_id)
         that._bindName = found ? found.name : ''
@@ -333,6 +326,7 @@ Page({
     }
 
     dataCache.getDeviceList((deviceData) => {
+      if (deviceId !== this.data.selectedDeviceId) return
       if (deviceData && deviceData.recordList) {
         deviceItem = deviceData.recordList.find(v => v.deviceId === deviceId) || null
         // 缓存全部设备id → 别名映射，用于记录列表显示上传设备别名
@@ -350,6 +344,7 @@ Page({
   loadSwapTime(deviceId) {
     const that = this
     const apply = (swap) => {
+      if (deviceId !== this.data.selectedDeviceId) return
       const timeStr = swap ? (swap.timeStr || '') : ''
       const ts = swap && swap.time ? swap.time : (timeStr ? new Date(timeStr).getTime() : 0)
       // 2025年之前视为历史脏数据
@@ -388,6 +383,7 @@ Page({
       that._applyConfigFromLorastr(cachedConfig.lorastr)
     }
     dataCache.getDeviceConfigAll((configData) => {
+      if (deviceId !== this.data.selectedDeviceId) return
       const configMap = (configData && configData.configMap) ? configData.configMap : {}
       const config = configMap[deviceId]
       if (config && config.lorastr) {
@@ -496,9 +492,10 @@ Page({
       if (callback) callback()
       return
     }
-    const info = { limit: this.data.recordLimit, deviceId: deviceId, offset: offset || 0, wechatid: getApp().getWechatId() }
+    const seq = this._recordSeq = (this._recordSeq || 0) + 1
+    const info = { limit: this.data.recordLimit, deviceId: deviceId, type: 0, offset: offset || 0, wechatid: getApp().getWechatId() }
     wx.request({
-      url: API_URL,
+      url: API_URL, timeout: 15000,
       method: 'POST',
       data: {
         action: 'getDeviceLogbyId',
@@ -506,6 +503,12 @@ Page({
         time: getApp().formatTime()
       },
       success: (res) => {
+        if (seq !== this._recordSeq || deviceId !== this.data.selectedDeviceId || info.wechatid !== getApp().getWechatId()) return
+        if (!relayRecords.validList(res)) {
+          this.setData({ isLoadingMore: false, isRefreshing: false })
+          if (callback) callback(false)
+          return
+        }
         const newRecords = this._parseRecords(res.data)
         // 记录返回后 type=8 缓存可能已更新（_parseRecords 内扫描），刷新版本号显示
         this._refreshType8Info()
@@ -532,9 +535,10 @@ Page({
         if (callback) callback()
       },
       fail: (err) => {
+        if (seq !== this._recordSeq || deviceId !== this.data.selectedDeviceId) return
         console.error('设备轨迹查询失败:', err)
         this.setData({ isLoadingMore: false, isRefreshing: false })
-        if (callback) callback()
+        if (callback) callback(false)
       }
     })
   },
@@ -548,15 +552,16 @@ Page({
       this.setData({ isRefreshing: false })
       return
     }
-    this._loadAll(id, true, () => {
+    this._loadAll(id, true, ok => {
       this.setData({ isRefreshing: false })
+      if (ok === false) return wx.showToast({ title: '记录未刷新，请重试', icon: 'none' })
       wx.showToast({ title: '已刷新', icon: 'success', duration: 800 })
     })
   },
 
   // 滚动到底部加载更多记录
   onLoadMoreRecords() {
-    if (this.data.isLoadingMore || !this.data.hasMore) return
+    if (this.data.isLoadingMore || this.data.isRefreshing || !this.data.hasMore) return
     this.setData({ isLoadingMore: true })
     this.loadTodayRecords(this.data.recordOffset)
   },
@@ -730,22 +735,12 @@ Page({
     const record = this.data.recordList[index]
     if (!record) return
     if (record.msgType !== '1' && record.msgType !== '5') return
-    let lat = null
-    let lng = null
-    if (record.lorastr && record.lorastr !== '-') {
-      const segs = record.lorastr.split(/[｜|]/)
-      if (segs.length >= 3 && segs[2]) {
-        const parts = segs[2].split(/[,，]\s*/)
-        if (parts.length >= 2) {
-          lat = parseFloat(parts[0])
-          lng = parseFloat(parts[1])
-        }
-      }
-    }
-    if (isNaN(lat) || isNaN(lng)) {
+    const point = relayRecords.coordinates(record.lorastr, record.upDateDevice)
+    if (!point) {
       wx.showToast({ title: '该记录无有效坐标', icon: 'none' })
       return
     }
+    const { lat, lng } = point
     wx.navigateTo({
       url: '/pages/location-map/location-map' +
         '?lat=' + lat +
@@ -799,22 +794,6 @@ Page({
       const snr = attr.snr != null ? attr.snr : (record.snr != null ? record.snr : '')
       const [date, time_part] = rawTime.includes(' ') ? rawTime.split(' ') : [rawTime, '']
 
-      let finalRssi = rssi
-      let finalSnr = snr
-      if (lorastr && lorastr !== '-') {
-        const parts = lorastr.split('|')
-        if (parts.length >= 2) {
-          const lastPart = parts[parts.length - 1]
-          const secLastPart = parts[parts.length - 2]
-          if (finalRssi === '' && /^-?\d+$/.test(lastPart)) {
-            finalRssi = lastPart
-          }
-          if (finalSnr === '' && /^-?\d+(\.\d+)?$/.test(secLastPart)) {
-            finalSnr = secLastPart
-          }
-        }
-      }
-
       let msgType = '-'
       if (lorastr && lorastr !== '-') {
         const parts = lorastr.split('|')
@@ -825,15 +804,15 @@ Page({
         : lorastr
 
       return {
-        _key: rawTime + '_' + idx,
+        _key: deviceId + '_' + (attr.auto_id != null ? attr.auto_id : rawTime + '_' + idx),
         deviceId,
         upDateDevice,
         upDateDeviceAlias,
         lorastr,
         displayLorastr,
         msgType,
-        rssi: finalRssi,
-        snr: finalSnr,
+        rssi,
+        snr,
         date: date || '-',
         time_part: time_part || '',
         rawTime,
@@ -852,88 +831,20 @@ Page({
     return records
   },
 
-  // 对时/配置记录显示转换
+  // 显示转换与配色统一收敛到 utils/record-display.js
   _buildDisplayLorastr(lorastr, msgType) {
-    if (!lorastr || lorastr === '-') return lorastr
-    if (msgType === '2') {
-      const parts = String(lorastr).split('|')
-      if (parts.length < 3 || !parts[2]) return lorastr
-      const fmt = this._formatTsToDateTime(parts[2])
-      if (!fmt) return lorastr
-      parts[2] = fmt
-      return parts.join('|')
-    }
-    if (msgType === '6') {
-      return this._formatConfigLorastr(lorastr)
-    }
-    return lorastr
+    return display.buildDisplayLorastr(lorastr, msgType, this.data.showConverted)
   },
-
-  _formatConfigLorastr(lorastr) {
-    if (!lorastr || lorastr === '-') return lorastr
-    const parts = String(lorastr).split('|')
-    if (parts.length < 3 || !parts[2]) return lorastr
-    const segs = parts[2].split(',')
-    if (segs.length < 3) return lorastr
-    const workTime = timeWindowCodec.formatTimeRange(segs[1])
-    const gpsTime = timeWindowCodec.formatTimeRange(segs[2])
-    const workDisplay = workTime === '-' ? segs[1] : workTime
-    const gpsDisplay = gpsTime === '-' ? segs[2] : gpsTime
-    let mainPeriodPart = ''
-    if (segs.length >= 4 && /^\d{1,2}$/.test(segs[3])) {
-      mainPeriodPart = ',' + segs[3]
-    }
-    parts[2] = segs[0] + ',' + workDisplay + ' ' + gpsDisplay + mainPeriodPart
-    return parts.join('|')
-  },
-
-  _formatTsToDateTime(raw) {
-    if (raw === undefined || raw === null || raw === '') return ''
-    const s = String(raw).trim()
-    let ms = NaN
-    if (/^\d{10}$/.test(s)) {
-      ms = parseInt(s, 10) * 1000
-    } else if (/^\d{13}$/.test(s)) {
-      ms = parseInt(s, 10)
-    } else if (/^\d{10}\.\d+$/.test(s)) {
-      ms = Math.round(parseFloat(s) * 1000)
-    }
-    if (isNaN(ms)) return ''
-    const d = new Date(ms)
-    if (isNaN(d.getTime())) return ''
-    const pad = (n) => String(n).padStart(2, '0')
-    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
-      ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds())
-  },
-
-  // 稳定浅色背景（按上传设备名）
-  _devicePastel(deviceName) {
-    if (!deviceName || deviceName === '-') return 'hsl(0, 0%, 95%)'
-    let h = 0
-    for (let i = 0; i < deviceName.length; i++) {
-      h = (h * 31 + deviceName.charCodeAt(i)) % 360
-    }
-    const s = 35 + (h % 15)
-    const l = 86 + (h % 10)
-    return 'hsl(' + h + ', ' + s + '%, ' + l + '%)'
-  },
-
-  // 稳定鲜艳文字颜色（按上传设备名）
-  _deviceColor(deviceName) {
-    if (!deviceName || deviceName === '-') return '#999'
-    const vividColors = ['#E53935', '#1E88E5', '#43A047', '#FB8C00', '#8E24AA', '#00ACC1', '#F4511E', '#D81B60', '#5E35B1', '#039BE5', '#2E7D32', '#C0CA33']
-    let idx = 0
-    for (let i = 0; i < deviceName.length; i++) {
-      idx = (idx * 31 + deviceName.charCodeAt(i)) % vividColors.length
-    }
-    return vividColors[idx]
-  },
+  _formatConfigLorastr(lorastr) { return display.formatConfigLorastr(lorastr) },
+  _formatTsToDateTime(raw) { return display.formatTsToDateTime(raw) },
+  _devicePastel(deviceName) { return display.devicePastel(deviceName) },
+  _deviceColor(deviceName) { return display.deviceColor(deviceName) },
 
   // ========== 设备功能按钮 ==========
   onFeatureBtnTap(e) {
     const id = e.currentTarget.dataset.id
     // 中继设备(有ProductKey)用 relayFeatureBtns，普通设备用 featureBtns
-    const isRelay = this.data.deviceInfo && this.data.deviceInfo.ProductKey
+    const isRelay = relayRecords.isRelay(this.data.deviceInfo)
     const btns = isRelay ? this.data.relayFeatureBtns : this.data.featureBtns
     const btn = btns.find(b => b.id === id)
     console.log('功能按钮点击:', id, btn && btn.label)
@@ -945,6 +856,7 @@ Page({
       this.onViewTrackTap()
       return
     }
+    if ((id === 'records' || id === 'setting') && getApp().getUserLevel() > 1) return
     if (id === 'setting') {
       // 设备设置：中继设备(有ProductKey)进入中继DTU指令页 relay-dtu-cmd，普通设备进入 dtu-cmd
       this.onSendCmdTap()
@@ -952,6 +864,12 @@ Page({
     }
     if (id === 'records') {
       this.onDataListTap()
+      return
+    }
+    if (id === 'forwarded') {
+      const relay = this.data.selectedDeviceId
+      if (!isRelay || !relay || this.data.deviceInfo.deviceId !== relay || getApp().getUserLevel() > 1) return
+      wx.navigateTo({ url: '/pages/relay-records/relay-records?deviceId=' + encodeURIComponent(relay) })
       return
     }
     if (id === 'battery') {
@@ -968,7 +886,7 @@ Page({
       return
     }
     if (id === 'logout') {
-      // 注销登入：确认弹框后清除本地登录状态并跳转登录页
+      // 退出登录：确认弹框后清除本地登录状态并跳转登录页
       this.onLogoutTap()
       return
     }
@@ -1008,10 +926,10 @@ Page({
     })
   },
 
-  // ========== 注销登入 ==========
+  // ========== 退出登录 ==========
   onLogoutTap() {
     wx.showModal({
-      title: '注销登入',
+      title: '退出登录',
       content: '确定要退出当前账号吗？',
       confirmText: '退出',
       cancelText: '取消',
@@ -1022,7 +940,7 @@ Page({
           wx.removeStorageSync('login_info')
           wx.removeStorageSync('login_server_data')
         } catch (e) {
-          console.error('[注销登入] 清除本地登录数据失败:', e)
+          console.error('[退出登录] 清除本地登录数据失败:', e)
         }
         // 重置全局登录状态
         const app = getApp()
@@ -1090,8 +1008,7 @@ Page({
       },
       success: (res) => {
         wx.hideLoading()
-        console.log('中继坐标插入返回:', JSON.stringify(res.data))
-        wx.showToast({ title: '坐标已设置', icon: 'success', duration: 1500 })
+        if (!relayRecords.writeOK(res, '坐标已设置')) return
         // 强制刷新设备信息与当天记录，让新插入的定位记录显示出来
         this._loadAll(deviceId, true, () => {})
       },
@@ -1506,7 +1423,6 @@ Page({
       },
       success: (res) => {
         wx.hideLoading()
-        console.log('编辑设备返回:', JSON.stringify(res.data))
         let result = res.data
         if (typeof result === 'string') {
           try { result = JSON.parse(result) } catch (e) {}

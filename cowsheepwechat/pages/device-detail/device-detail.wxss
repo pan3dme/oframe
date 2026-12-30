@@ -530,33 +530,7 @@ page {
   color: #1565c0;
 }
 
-.record-list {
-  border-radius: 0;
-  overflow: hidden;
-}
-
-.record-item {
-  padding: 20rpx 24rpx;
-  font-size: 32rpx;
-  border-bottom: 1rpx solid rgba(0, 0, 0, 0.04);
-  line-height: 1.6;
-}
-.record-item:last-child {
-  border-bottom: none;
-}
-
-.rec-row {
-  display: flex;
-  align-items: center;
-  padding: 6rpx 0;
-}
-
-.rec-row-time {
-  padding-bottom: 0;
-}
-
-.rec-row-content {
-}
+/* 记录卡片统一样式已收敛到 app.wxss，改一处全小程序列表同步生效 */
 
 .rec-icon {
   width: 48rpx;
@@ -566,74 +540,6 @@ page {
   line-height: 1;
 }
 
-.rec-val {
-  flex: 1;
-  font-size: 28rpx;
-  color: #333;
-  word-break: break-all;
-}
-
-.rec-val-time {
-  color: #555;
-  font-weight: 500;
-}
-
-.rec-val-update {
-  color: #888;
-  font-size: 30rpx;
-  font-weight: bold;
-  flex-shrink: 0;
-}
-
-.rec-val-alias {
-  font-size: 24rpx;
-  font-weight: normal;
-  color: #000;
-}
-
-/* 蓝牙来源记录角标：蓝色圆点 + 白色蓝牙图标，区别于网络记录 */
-.rec-ble-badge {
-  flex-shrink: 0;
-  width: 30rpx;
-  height: 30rpx;
-  margin-left: 10rpx;
-  border-radius: 50%;
-  background-color: #1989fa;
-  background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZmZmZiIgZD0iTTE3LjcxIDcuNzFMMTIgMmgtMXY3LjU5TDYuNDEgNSA1IDYuNDEgMTAuNTkgMTIgNSAxNy41OSA2LjQxIDE5IDExIDE0LjQxVjIyaDFsNS43MS01LjcxLTQuMy00LjI5IDQuMy00LjI5ek0xMyA1LjgzbDEuODggMS44OEwxMyA5LjU5VjUuODN6bTEuODggMTAuNDZMMTMgMTguMTd2LTMuNzZsMS44OCAxLjg4eiIvPjwvc3ZnPg==");
-  background-repeat: no-repeat;
-  background-position: center;
-  background-size: 22rpx 22rpx;
-}
-
-.rec-val-lora {
-  color: #1565c0;
-  font-size: 32rpx;
-}
-
-/* 定位记录点击箭头 */
-.rec-tap-arrow {
-  font-size: 40rpx;
-  color: #1976d2;
-  font-weight: 700;
-  flex-shrink: 0;
-  margin-left: 12rpx;
-  line-height: 1;
-}
-
-/* RSSI / SNR 行 */
-.rec-row-rssi {
-  padding-top: 4rpx;
-  justify-content: space-between;
-}
-.rec-val-rssi {
-  font-size: 24rpx;
-  flex-shrink: 0;
-}
-.rec-val-snr {
-  font-size: 24rpx;
-  flex-shrink: 0;
-}
-
 /* 加载更多提示 */
 .load-more-tip {
   text-align: center;
@@ -641,33 +547,6 @@ page {
   color: #999;
   padding: 24rpx 0;
   background: #fff;
-}
-
-.rec-icon-lora {
-  display: inline-block;
-  padding: 2rpx 10rpx;
-  border-radius: 6rpx;
-  font-size: 22rpx;
-  color: #fff;
-  background: #999;
-  margin-right: 10rpx;
-  flex-shrink: 0;
-  line-height: 1.6;
-}
-.rec-icon-lora.type-1 {
-  background: #1976d2;
-}
-.rec-icon-lora.type-2 {
-  background: #ff9500;
-}
-.rec-icon-lora.type-3 {
-  background: #4CAF50;
-}
-.rec-icon-lora.type-5 {
-  background: #8E24AA;
-}
-.rec-icon-lora.type-6 {
-  background: #607D8B;
 }
 
 /* 类型标签 */

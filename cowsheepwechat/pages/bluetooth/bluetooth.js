@@ -4,6 +4,7 @@
 const bleManager = require('../../utils/ble-manager.js')
 const dataCache = require('../../config/data-cache')
 const timeWindowCodec = require('../../utils/time-window-codec.js')
+const display = require('../../utils/record-display.js')
 const relayInfo = require('../../utils/relay-info.js')
 const wifiProvision = require('../../utils/wifi-provision.js')
 
@@ -113,16 +114,9 @@ Page({
     this._syncFromManager()
   },
 
-  // 读取设置页的"显示转换"开关（与设备记录页同款逻辑：默认开启，仅明确关闭时关闭）
+  // 读取设置页的"显示转换"开关（统一收敛到 utils/record-display.js）
   _readShowConverted() {
-    let showConverted = true
-    try {
-      const conv = wx.getStorageSync('setting_show_converted')
-      if (conv !== '' && conv !== undefined && conv !== null) {
-        showConverted = conv === true || conv === 'true' || conv === 1 || conv === '1'
-      }
-    } catch (e) { /* ignore */ }
-    this.data.showConverted = showConverted
+    this.data.showConverted = display.showConverted()
   },
 
   onHide() {
@@ -505,51 +499,11 @@ Page({
       ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds())
   },
 
-  // ===== 显示转换：与设备记录页同款，把管道串里的时间/配置代号转成明文 =====
+  // ===== 显示转换：统一收敛到 utils/record-display.js =====
   _buildDisplayLoraValue(loraValue, typeId) {
-    if (!this.data.showConverted || !loraValue || loraValue === '-') return loraValue
-    if (typeId === '2') {
-      // 对时记录：第3段是秒级时间戳 → YYYY-MM-DD HH:mm:ss
-      const parts = String(loraValue).split('|')
-      if (parts.length < 3 || !parts[2]) return loraValue
-      const fmt = this._formatTsToDateTime(parts[2])
-      if (!fmt) return loraValue
-      parts[2] = fmt
-      return parts.join('|')
-    }
-    if (typeId === '6') {
-      // 设置记录：第3段 "周期,开机代号,GPS代号[,主周期]" → 明文时间窗口
-      const parts = String(loraValue).split('|')
-      if (parts.length < 3 || !parts[2]) return loraValue
-      const segs = parts[2].split(',')
-      if (segs.length < 3) return loraValue
-      const workTime = timeWindowCodec.formatTimeRange(segs[1])
-      const gpsTime = timeWindowCodec.formatTimeRange(segs[2])
-      const workDisplay = workTime === '-' ? segs[1] : workTime
-      const gpsDisplay = gpsTime === '-' ? segs[2] : gpsTime
-      let mainPeriodPart = ''
-      if (segs.length >= 4 && /^\d{1,2}$/.test(segs[3])) mainPeriodPart = ',' + segs[3]
-      parts[2] = segs[0] + ',' + workDisplay + ' ' + gpsDisplay + mainPeriodPart
-      return parts.join('|')
-    }
-    return loraValue
+    return display.buildDisplayLorastr(loraValue, typeId, this.data.showConverted)
   },
-
-  // 秒级时间戳（兼容13位毫秒/带小数秒）→ "YYYY-MM-DD HH:mm:ss"（UTC）；无法转换返回空串
-  _formatTsToDateTime(raw) {
-    if (raw === undefined || raw === null || raw === '') return ''
-    const s = String(raw).trim()
-    let ms = NaN
-    if (/^\d{10}$/.test(s)) ms = parseInt(s, 10) * 1000
-    else if (/^\d{13}$/.test(s)) ms = parseInt(s, 10)
-    else if (/^\d{10}\.\d+$/.test(s)) ms = Math.round(parseFloat(s) * 1000)
-    if (isNaN(ms)) return ''
-    const d = new Date(ms)
-    if (isNaN(d.getTime())) return ''
-    const pad = (n) => String(n).padStart(2, '0')
-    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
-      ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds())
-  },
+  _formatTsToDateTime(raw) { return display.formatTsToDateTime(raw) },
 
   // 切换显示模式：逐条列表 <-> 终端窗口（单按钮，点一下取反）
   onToggleDisplayMode() {

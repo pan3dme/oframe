@@ -98,6 +98,7 @@
       <text class="filter-chip-icon">⏱</text>
       <text class="filter-chip-text">对时</text>
     </view>
+    <view wx:if="{{deviceInfo.ProductKey && canViewLogs}}" style="margin-left:auto;flex-shrink:0;padding:16rpx 0;color:#00766f;font-size:26rpx;font-weight:600" bindtap="onForwardedTap">转发记录 ›</view>
   </view>
 
   <!-- 轨迹数据列表（可滑动刷新 + 无限加载） -->
@@ -123,9 +124,10 @@
             <text class="rec-val rec-val-lora">{{item.displayLorastr}}</text>
             <text class="rec-tap-arrow" wx:if="{{item.msgType === '1' || item.msgType === '5'}}">›</text>
           </view>
-          <view class="rec-row rec-row-rssi" wx:if="{{item.rssi !== '' || item.snr !== ''}}">
+          <view class="rec-row rec-row-rssi" wx:if="{{item.rssi !== '' || item.snr !== '' || item.noFix}}">
             <text class="rec-val rec-val-rssi" wx:if="{{item.rssi !== ''}}">RSSI: {{item.rssi}}dBm</text>
             <text class="rec-val rec-val-snr" wx:if="{{item.snr !== ''}}">SNR: {{item.snr}}</text>
+            <text wx:if="{{item.noFix}}" class="rec-nofix">无有效坐标</text>
           </view>
         </view>
       </view>
@@ -134,7 +136,7 @@
       <view class="load-more-tip" wx:elif="{{!hasMore && recordList.length > 0}}">— 没有更多了 —</view>
     </view>
     <view class="empty-tip" wx:elif="{{recordServerError}}">⚠️ {{recordServerError}}</view>
-    <view class="empty-tip" wx:else>{{recordType === 1 ? '暂无定位记录' : recordType === 2 ? '暂无对时记录' : '暂无轨迹记录'}}</view>
+    <view class="empty-tip" wx:else>{{recordType === 1 ? '暂无定位记录' : recordType === 2 ? '暂无对时记录' : '暂无设备记录'}}</view>
   </scroll-view>
 </block>
 

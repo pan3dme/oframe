@@ -2,6 +2,7 @@
 const API_URL = getApp().globalData.api_device_Url
 const dataCache = require('../../config/data-cache.js')
 const bleManager = require('../../utils/ble-manager.js')
+const display = require('../../utils/record-display.js')
 
 // 各筛选项对应的 getlastlog type 参数：GPS记录 type=2，对时记录 type=1，全部不带 type 属性
 const FILTER_TYPE_PARAMS = {
@@ -36,6 +37,7 @@ Page({
   },
 
   onLoad() {
+    this.data.showConverted = display.showConverted()
     const that = this
     // 构建 设备id -> 别名 映射，用于记录列表显示上传设备别名（与设备详情一致）
     dataCache.getDeviceList((deviceData) => {
@@ -243,7 +245,7 @@ Page({
         upDateDevice,
         upDateDeviceAlias,
         lorastr,
-        displayLorastr: lorastr,
+        displayLorastr: this._displayLorastr(lorastr, msgType),
         msgType,
         rssi: finalRssi,
         snr: finalSnr,
@@ -314,7 +316,7 @@ Page({
         upDateDevice: upDateDevice,
         upDateDeviceAlias: (this._deviceRenameMap && this._deviceRenameMap[upDateDevice]) || '',
         lorastr: lorastr,
-        displayLorastr: lorastr,
+        displayLorastr: this._displayLorastr(lorastr, msgType),
         msgType: msgType,
         rssi: rssi,
         snr: snr,
@@ -337,31 +339,26 @@ Page({
     return out
   },
 
-  // 按设备名生成稳定的浅色背景色：同一设备始终同色，不同设备不同色（与设备详情一致）
-  _devicePastel(deviceName) {
-    if (!deviceName || deviceName === '-') return 'hsl(0, 0%, 95%)'
-    let h = 0
-    for (let i = 0; i < deviceName.length; i++) {
-      h = (h * 31 + deviceName.charCodeAt(i)) % 360
-    }
-    const s = 35 + (h % 15)
-    const l = 86 + (h % 10)
-    return `hsl(${h}, ${s}%, ${l}%)`
+  // 显示转换与配色统一收敛到 utils/record-display.js
+  _devicePastel(deviceName) { return display.devicePastel(deviceName) },
+  _deviceColor(deviceName) { return display.deviceColor(deviceName) },
+  _displayLorastr(lorastr, msgType) {
+    return display.buildDisplayLorastr(lorastr, msgType, this.data.showConverted)
   },
-
-  // 按 upDateDevice 生成稳定文字颜色：同一设备始终同色，不同设备分配鲜艳颜色
-  _deviceColor(deviceName) {
-    if (!deviceName || deviceName === '-') return '#999'
-    const vividColors = [
-      '#E53935', '#1E88E5', '#43A047', '#FB8C00', '#8E24AA',
-      '#00ACC1', '#F4511E', '#D81B60', '#5E35B1', '#039BE5',
-      '#2E7D32', '#C0CA33',
-    ]
-    let idx = 0
-    for (let i = 0; i < deviceName.length; i++) {
-      idx = (idx * 31 + deviceName.charCodeAt(i)) % vividColors.length
-    }
-    return vividColors[idx]
+  onShow() {
+    const showConverted = display.showConverted()
+    if (showConverted === this.data.showConverted) return
+    this.data.showConverted = showConverted
+    const byType = this.data.recordsByType
+    Object.keys(byType).forEach(k => {
+      byType[k].list = (byType[k].list || []).map(r =>
+        Object.assign({}, r, { displayLorastr: this._displayLorastr(r.lorastr, r.msgType) }))
+    })
+    this.setData({
+      recordsByType: byType,
+      filteredRecords: (this.data.filteredRecords || []).map(r =>
+        Object.assign({}, r, { displayLorastr: this._displayLorastr(r.lorastr, r.msgType) }))
+    })
   },
 
   // ========== 筛选：三个选项独立显示内容 ==========
