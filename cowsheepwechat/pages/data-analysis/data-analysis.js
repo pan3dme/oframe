@@ -110,7 +110,8 @@ Page({
         this.setData({ downloading: false, errorMsg: '更新失败，请检查网络或稍后重试', progress: '' })
         return
       }
-      this.setData({ downloading: false, progress: '', result: { summary: this._summaryOf(days, payload, false) } })
+      const note = payload && payload.incremental ? '增量更新，命中已缓存部分即停止' : ''
+      this.setData({ downloading: false, progress: '', result: { summary: this._summaryOf(days, payload, false, note) } })
       this._refreshCachedDays()
     })
   },

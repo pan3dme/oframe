@@ -68,8 +68,12 @@ Page({
     configPeriodIndex: 1,        // 上报周期滚轮索引（默认10分钟）
     configWorkStart: 0,          // 开机时间开始（小时索引）
     configWorkEnd: 24,           // 开机时间结束（24=23:59）
-    configRecvStart: 0,          // 接收时间开始（小时索引）
-    configRecvEnd: 24,           // 接收时间结束（24=23:59）
+    configRecvStart: 0,          // 接收时间开始（小时值，限开机时间内）
+    configRecvEnd: 24,           // 接收时间结束（小时值，限开机时间内）
+    configRecvStartRange: [],    // 接收开始时间可选小时（随开机时间联动）
+    configRecvEndRange: [],      // 接收结束时间可选小时（随开机时间联动）
+    configRecvStartIndex: 0,     // 接收开始时间在 range 中的索引
+    configRecvEndIndex: 0,       // 接收结束时间在 range 中的索引
     // 非工作时段每小时接收窗口（分钟）：0=关闭，3/5=STM32 中继脉冲窗口
     configPulseRange: ['0 分钟（关闭）', '3 分钟', '5 分钟'],
     configPulseMinutes: [0, 3, 5],
@@ -759,16 +763,49 @@ Page({
         if (diff < best) { best = diff; pIdx = i }
       })
     }
-    this.setData({
+    const win = this._configWindowPatch(
+      d.configWorkStart !== undefined ? d.configWorkStart : 0,
+      d.configWorkEnd !== undefined ? d.configWorkEnd : 24,
+      d.configRecvStart !== undefined ? d.configRecvStart : 0,
+      d.configRecvEnd !== undefined ? d.configRecvEnd : 24
+    )
+    this.setData(Object.assign({
       showConfigModal: true,
       configPeriodIndex: pIdx,
-      configWorkStart: d.configWorkStart !== undefined ? d.configWorkStart : 0,
-      configWorkEnd: d.configWorkEnd !== undefined ? d.configWorkEnd : 24,
-      configRecvStart: d.configRecvStart !== undefined ? d.configRecvStart : 0,
-      configRecvEnd: d.configRecvEnd !== undefined ? d.configRecvEnd : 24,
       configPulseIndex: Math.max(0, this.data.configPulseMinutes.indexOf(
         d.configPulseMin !== undefined ? d.configPulseMin : 0))
-    })
+    }, win))
+  },
+
+  // 接收时间必须落在开机时间范围内：开机时间变化时重算接收时间选项，
+  // 原接收窗口若仍完全在新开机时间内则保留，否则跟随开机时间同步变化。
+  _configWindowPatch(workStart, workEnd, recvStart, recvEnd) {
+    let ws = Math.max(0, Math.min(23, Number(workStart) || 0))
+    let we = Math.max(0, Math.min(24, Number(workEnd) || 0))
+    // 结束填 24 代表 23:59，编码要求 start < 23
+    if (ws >= (we >= 24 ? 23 : we)) {
+      if (ws >= 23) { ws = 22; we = 24 }
+      else we = Math.min(24, ws + 1)
+    }
+    const recvStartRange = []
+    for (let h = ws; h <= Math.min(22, we - 1); h++) recvStartRange.push(h)
+    const recvEndRange = []
+    for (let h = ws + 1; h <= we; h++) recvEndRange.push(h)
+    const rs = Number(recvStart), re = Number(recvEnd)
+    let start = rs, end = re
+    if (!Number.isInteger(rs) || !Number.isInteger(re) || rs < ws || re > we ||
+        rs >= re || rs > 22 || recvStartRange.indexOf(rs) < 0 || recvEndRange.indexOf(re) < 0) {
+      start = ws
+      end = we
+    }
+    const si = Math.max(0, recvStartRange.indexOf(start))
+    const ei = Math.max(0, recvEndRange.indexOf(end))
+    return {
+      configWorkStart: ws, configWorkEnd: we,
+      configRecvStartRange: recvStartRange, configRecvEndRange: recvEndRange,
+      configRecvStartIndex: si, configRecvEndIndex: ei,
+      configRecvStart: recvStartRange[si], configRecvEnd: recvEndRange[ei]
+    }
   },
 
   // 解析设备配置 lorastr 第3段: 上报周期,开机时间(,GPS工作时间,主周期) → 弹框默认值
@@ -815,19 +852,39 @@ Page({
   },
 
   onConfigWorkStartChange(e) {
-    this.setData({ configWorkStart: parseInt(e.detail.value, 10) })
+    this.setData(this._configWindowPatch(
+      parseInt(e.detail.value, 10), this.data.configWorkEnd,
+      this.data.configRecvStart, this.data.configRecvEnd))
   },
 
   onConfigWorkEndChange(e) {
-    this.setData({ configWorkEnd: parseInt(e.detail.value, 10) })
+    this.setData(this._configWindowPatch(
+      this.data.configWorkStart, parseInt(e.detail.value, 10),
+      this.data.configRecvStart, this.data.configRecvEnd))
   },
 
   onConfigRecvStartChange(e) {
-    this.setData({ configRecvStart: parseInt(e.detail.value, 10) })
+    const idx = parseInt(e.detail.value, 10) || 0
+    const start = this.data.configRecvStartRange[idx]
+    const endRange = this.data.configRecvEndRange
+    let ei = endRange.indexOf(Math.max(start + 1, this.data.configRecvEnd))
+    if (ei < 0) ei = endRange.length - 1
+    this.setData({
+      configRecvStartIndex: idx, configRecvStart: start,
+      configRecvEndIndex: ei, configRecvEnd: endRange[ei]
+    })
   },
 
   onConfigRecvEndChange(e) {
-    this.setData({ configRecvEnd: parseInt(e.detail.value, 10) })
+    const idx = parseInt(e.detail.value, 10) || 0
+    const end = this.data.configRecvEndRange[idx]
+    const startRange = this.data.configRecvStartRange
+    let si = startRange.indexOf(Math.min(this.data.configRecvStart, Math.min(22, end - 1)))
+    if (si < 0) si = startRange.length - 1
+    this.setData({
+      configRecvEndIndex: idx, configRecvEnd: end,
+      configRecvStartIndex: si, configRecvStart: startRange[si]
+    })
   },
 
   onConfigPulseChange(e) {
@@ -855,8 +912,9 @@ Page({
       return
     }
     const recvCode = timeWindowCodec.encodeTimeWindow(this.data.configRecvStart, this.data.configRecvEnd)
-    if (!recvCode) {
-      wx.showToast({ title: '接收时间需为当天整点且持续≥1小时', icon: 'none' })
+    if (!recvCode || this.data.configRecvStart < this.data.configWorkStart ||
+        this.data.configRecvEnd > this.data.configWorkEnd) {
+      wx.showToast({ title: '接收时间需在开机时间范围内且持续≥1小时', icon: 'none' })
       return
     }
 

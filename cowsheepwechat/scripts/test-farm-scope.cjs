@@ -194,4 +194,41 @@ check('未登录、身份不完整或登录主键不一致时拒绝读写',()=>{
   login('东山','')
   assert.equal(store.owner(),'')
 })
+check('重新下载命中已缓存部分即停止，只合并新增记录',()=>{
+  login('东山')
+  const at=(id,time)=>{const r=row(id);r.time=time;r._ts=cache.parseWallTime(time);return r}
+  save(1,[at('v3-10','2026/12/25 11:50:00'),at('v3-11','2026/12/25 11:49:00')])
+  let result
+  cache.fetchAndCache(1,null,(err,p)=>{assert.ifError(err);result=p})
+  const req=requests.shift()
+  assert.equal(req.data.info.wechatid,'v3')
+  reply(req,[
+    at('v3-12','2026/12/25 11:59:00'),
+    at('v3-13','2026/12/25 11:58:00'),
+    at('v3-10','2026/12/25 11:50:00'),
+    at('v3-11','2026/12/25 11:49:00')
+  ])
+  assert.equal(requests.length,0,'命中已缓存记录后不再继续翻页')
+  assert.equal(result.incremental,true)
+  assert.deepEqual(result.rows.map(r=>r.deviceId),['v3-12','v3-13','v3-10','v3-11'])
+  assert.equal(load(1).rows.length,4)
+  // 强制全量下载仍可从头拉取并覆盖缓存
+  cache.fetchAndCache(1,null,(err,p)=>{assert.ifError(err);result=p},{force:true})
+  reply(requests.shift(),[at('v3-14','2026/12/25 11:57:00')])
+  assert.equal(result.incremental,false)
+  assert.deepEqual(result.rows.map(r=>r.deviceId),['v3-14'])
+})
+check('数据分析页重新下载显示增量更新提示',()=>{
+  login('东山')
+  let page
+  global.Page=p=>{page=p}
+  require('../pages/data-analysis/data-analysis.js')
+  page.setData=obj=>Object.assign(page.data,obj)
+  page.data.days=1
+  page.onRefreshTap()
+  const at=(id,time)=>{const r=row(id);r.time=time;r._ts=cache.parseWallTime(time);return r}
+  reply(requests.shift(),[at('v3-15','2026/12/25 11:59:00'),at('v3-14','2026/12/25 11:57:00')])
+  assert.equal(requests.length,0)
+  assert.match(page.data.result.summary,/增量更新，命中已缓存部分即停止/)
+})
 console.log(count+' 项农场隔离测试通过')

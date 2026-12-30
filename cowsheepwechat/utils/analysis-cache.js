@@ -192,22 +192,43 @@ function flattenRow(record) {
   }
 }
 
-// 拉取最近 days 天全部云端数据并写入本地缓存；分页按最新在前，遇到整页早于截止时间即停
-function fetchAndCache(days, onProgress, cb) {
+// 一行缓存记录的身份键：用于增量下载时判断是否已到达上次缓存的位置
+function rowKey(row) {
+  return [row.time, row.deviceId, row.upDateDevice, row.lorastr].join('|')
+}
+
+// 拉取最近 days 天全部云端数据并写入本地缓存；
+// 网络库为顺序（追加）存储、接口按最新在前返回：若已有同天数缓存，
+// 一旦翻到已缓存的记录即停止下载，把新数据并入旧缓存，避免重复拉取。
+function fetchAndCache(days, onProgress, cb, opts) {
   const ctx = farm.context()
   if (!ctx) { if (cb) cb(changed()); return }
   const cutoff = parseWallTime(_now()) - days * 86400000
-  const acc = []
-  _fetchPage(ctx, 0, cutoff, acc, onProgress, (err) => {
-    if (err) { cb && cb(err); return }
-    saveCache(days, acc, (err2, payload) => {
-      if (err2) { cb && cb(err2); return }
-      cb && cb(null, payload)
-    }, null, ctx)
+  const start = (oldRows, stopKeys) => {
+    const acc = []
+    const seen = new Set()
+    _fetchPage(ctx, 0, cutoff, acc, seen, stopKeys, onProgress, (err) => {
+      if (err) { cb && cb(err); return }
+      const merged = acc.concat(oldRows.filter(r => !seen.has(rowKey(r))))
+      merged.sort((a, b) => b._ts - a._ts)
+      saveCache(days, merged, (err2, payload) => {
+        if (err2) { cb && cb(err2); return }
+        if (payload) payload.incremental = stopKeys.size > 0
+        cb && cb(null, payload)
+      }, null, ctx)
+    })
+  }
+  if (opts && opts.force) return start([], new Set())
+  loadCache(days, (err, payload) => {
+    if (!farm.same(ctx)) { if (cb) cb(changed()); return }
+    const oldRows = (!err && payload && Array.isArray(payload.rows))
+      ? payload.rows.filter(r => !isNaN(r._ts) && r._ts >= cutoff)
+      : []
+    start(oldRows, new Set(oldRows.map(rowKey)))
   })
 }
 
-function _fetchPage(ctx, page, cutoff, acc, onProgress, cb) {
+function _fetchPage(ctx, page, cutoff, acc, seen, stopKeys, onProgress, cb) {
   if (!farm.same(ctx)) { cb(changed()); return }
   wx.request({
     url: _apiUrl(),
@@ -226,20 +247,27 @@ function _fetchPage(ctx, page, cutoff, acc, onProgress, cb) {
         return
       }
       let pageMaxMs = -Infinity
+      let hit = false
       for (let i = 0; i < rawList.length; i++) {
         const row = flattenRow(rawList[i])
         if (!isNaN(row._ts)) pageMaxMs = Math.max(pageMaxMs, row._ts)
         const id = String(row.lorastr).split('|')[1] || row.deviceId
-        if (farm.accepts(ctx, id) && !isNaN(row._ts) && row._ts >= cutoff) acc.push(row)
+        if (!farm.accepts(ctx, id) || isNaN(row._ts) || row._ts < cutoff) continue
+        const key = rowKey(row)
+        // 命中已缓存记录：顺序存储下再往前都已下载过，立即停止
+        if (stopKeys && stopKeys.size && stopKeys.has(key)) { hit = true; break }
+        if (seen.has(key)) continue
+        seen.add(key)
+        acc.push(row)
       }
-      const done = rawList.length < PAGE_LIMIT ||
+      const done = hit || rawList.length < PAGE_LIMIT ||
         (pageMaxMs > -Infinity && pageMaxMs < cutoff) ||
         (page + 1 >= MAX_PAGES)
+      onProgress && onProgress(acc.length)
       if (done) {
         cb && cb(null)
       } else {
-        onProgress && onProgress(acc.length)
-        _fetchPage(ctx, page + 1, cutoff, acc, onProgress, cb)
+        _fetchPage(ctx, page + 1, cutoff, acc, seen, stopKeys, onProgress, cb)
       }
     },
     fail(err) {
