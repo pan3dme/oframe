@@ -4,12 +4,12 @@ const analysisCache = require('../../utils/analysis-cache.js')
 const farm = require('../../utils/farm-scope.js')
 Page({
   data: {
-    farmLabel: '', days: 0,
+    farmLabel: '', days: 7, maxRows: analysisCache.MAX_ROWS,
     downloading: false,
     progress: '',
     errorMsg: '',
     result: null,          // { summary }
-    cachedMap: {},         // { 1: true, 2: false, 7: true } 已有有效缓存的天数
+    cachedMap: {},         // { 7: true } 已有有效 7 天缓存
     extraBtns: [
       { id: 1, icon: '🔋', label: '电池健康分析' },
       { id: 2, icon: '📡', label: '上报状态分析' },
@@ -30,10 +30,14 @@ Page({
     const key = ctx ? ctx.key : ''
     if (this._farm !== key) {
       this._farm = key
-      this.setData({ farmLabel: ctx ? ctx.username : '', days: 0, result: null, progress: '',
+      this.setData({ farmLabel: ctx ? ctx.username : '', days: 7, result: null, progress: '',
         downloading: false, errorMsg: ctx ? '' : '请先登录农场账号', cachedMap: {} })
     }
-    if (ctx) this._refreshCachedDays()
+    if (ctx) {
+      this._refreshCachedDays()
+      // 旧版只下载过 7 天缓存时，后台补写 1/2 天本地切片（不请求云端）
+      analysisCache.ensureSlices()
+    }
   },
 
   onUnload() { this._closed = true },
@@ -41,15 +45,9 @@ Page({
   _refreshCachedDays() {
     const ctx = farm.context()
     if (!ctx || this._closed) return
-    const daysList = [1, 2, 7]
-    const map = {}
-    let done = 0
-    daysList.forEach(d => {
-      analysisCache.loadCache(d, (err, payload) => {
-        if (this._closed || !farm.same(ctx)) return
-        map[d] = !!(payload && !err)
-        if (++done === daysList.length) this.setData({ cachedMap: map })
-      })
+    analysisCache.loadCache(7, (err, payload) => {
+      if (this._closed || !farm.same(ctx)) return
+      this.setData({ cachedMap: { 7: !!(payload && !err) } })
     })
   },
 
@@ -58,7 +56,7 @@ Page({
     const ctx = farm.context()
     if (!ctx || this._closed) return
     if (this.data.downloading) return
-    const days = Number(e.currentTarget.dataset.days)
+    const days = Number(e.currentTarget.dataset.days) || 7
     this.setData({ days, downloading: true, progress: '', errorMsg: '', result: null })
     const that = this
     analysisCache.loadCache(days, (err, payload) => {
@@ -101,8 +99,8 @@ Page({
   onRefreshTap() {
     const ctx = farm.context()
     if (!ctx || this._closed) return
-    if (this.data.downloading || !this.data.days) return
-    const days = this.data.days
+    if (this.data.downloading) return
+    const days = this.data.days || 7
     const previous = this.data.result
     this.setData({ downloading: true, progress: '', errorMsg: '', result: null })
     analysisCache.fetchAndCache(days, n => !this._closed && farm.same(ctx) && this.setData({ progress: '（已读取 ' + n + ' 条）' }), (err, payload) => {
@@ -128,8 +126,9 @@ Page({
       }
     }
     const prefix = reused ? '已有缓存，无需重复下载' : '已缓存'
+    const limitNote = payload.truncated ? '（已达下载上限 ' + (payload.maxRows || analysisCache.MAX_ROWS) + ' 条，仅保留最近部分）' : ''
     return prefix + (note ? '（' + note + '）' : '') + '：最近 ' + days + ' 天 ' + rows.length + ' 条记录' +
-      (rows.length ? ('（' + first + ' ~ ' + last + '）') : '（无数据）') +
+      (rows.length ? ('（' + first + ' ~ ' + last + '）') : '（无数据）') + limitNote +
       ' · 缓存于 ' + (payload.fetchedAt || '—')
   },
 

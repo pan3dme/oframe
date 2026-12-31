@@ -1,11 +1,14 @@
 // utils/analysis-cache.js — 数据分析本地缓存
-// 下载页按 1/2/7 天把云端原始日志拉取并缓存到本地文件；
-// 分析页直接读缓存做统计，避免重复下载。
+// 下载页统一只下载最近 7 天云端原始日志并缓存到本地文件；
+// 落盘后本地切出最近 1/2 天缓存（零额外请求），供各分析页的天数切换读取。
 
 const farm = require('./farm-scope.js')
 const changed = () => new Error('登录账号已切换，请重新下载')
 const PAGE_LIMIT = 100
-const MAX_PAGES = 300
+const MAX_ROWS = 30000        // 单次最多缓存记录条数（按时间最新优先截断）
+const MAX_PAGES = Math.ceil(MAX_ROWS / PAGE_LIMIT)
+const DOWNLOAD_DAYS = 7       // 统一下载天数：最近 7 天
+const SLICE_DAYS = [1, 2]     // 由 7 天缓存本地切出的短周期缓存
 const CACHE_TTL_DAYS = 7     // 缓存有效期：超过 7 天视为过期并删除
 const CACHE_FILE_RE = /^analysis_cache_(?:v2_.+_)?(\d+)d\.json$/
 
@@ -251,9 +254,41 @@ function loadForRange(days, now, callback) {
   })
 }
 
+// 把 7 天缓存按时间切出最近 1/2 天并写入各自缓存文件（本地操作，不请求云端），
+// 让电池健康/上报状态/高级分析等页面的「1/2/7 天」切换都有数据可读。
+function _writeSlices(payload, ctx, cb) {
+  if (!payload || !Array.isArray(payload.rows)) { cb && cb(); return }
+  const nowWall = parseWallTime(payload.fetchedAt) || parseWallTime(_now())
+  let left = SLICE_DAYS.length
+  const step = () => { if (--left <= 0) cb && cb() }
+  SLICE_DAYS.forEach(d => {
+    const cutoff = nowWall - d * 86400000
+    const rows = payload.rows.filter(r => !isNaN(r._ts) && r._ts >= cutoff)
+    saveCache(d, rows, () => step(), payload, ctx)
+  })
+}
+
+// 旧版只下载过 7 天缓存时补写 1/2 天派生缓存；已有短周期缓存则跳过。
+function ensureSlices(cb) {
+  const ctx = farm.context()
+  if (!ctx) { cb && cb(); return }
+  let fs
+  try { fs = wx.getFileSystemManager() } catch (e) { cb && cb(); return }
+  let missing = false
+  for (const d of SLICE_DAYS) {
+    try { fs.statSync(cachePath(d, ctx.key)) } catch (_) { missing = true }
+  }
+  if (!missing) { cb && cb(); return }
+  loadCache(DOWNLOAD_DAYS, (err, payload) => {
+    if (err || !payload || !Array.isArray(payload.rows)) { cb && cb(); return }
+    _writeSlices(payload, ctx, cb)
+  })
+}
+
 // 拉取最近 days 天全部云端数据并写入本地缓存；
 // 网络库为顺序（追加）存储、接口按最新在前返回：若已有同天数缓存，
 // 一旦翻到已缓存的记录即停止下载，把新数据并入旧缓存，避免重复拉取。
+// 最多缓存 MAX_ROWS 条（最新优先），达到上限时 payload.truncated=true。
 function fetchAndCache(days, onProgress, cb, opts) {
   const ctx = farm.context()
   if (!ctx) { if (cb) cb(changed()); return }
@@ -261,14 +296,23 @@ function fetchAndCache(days, onProgress, cb, opts) {
   const start = (oldRows, stopKeys) => {
     const acc = []
     const seen = new Set()
-    _fetchPage(ctx, 0, cutoff, acc, seen, stopKeys, onProgress, (err, empty) => {
+    _fetchPage(ctx, 0, cutoff, acc, seen, stopKeys, onProgress, MAX_ROWS, (err, empty, truncated) => {
       if (err) { cb && cb(err); return }
-      const merged = empty ? [] : acc.concat(oldRows.filter(r => !seen.has(rowKey(r))))
+      let merged = empty ? [] : acc.concat(oldRows.filter(r => !seen.has(rowKey(r))))
       merged.sort((a, b) => b._ts - a._ts)
+      if (merged.length > MAX_ROWS) { merged = merged.slice(0, MAX_ROWS); truncated = true }
       saveCache(days, merged, (err2, payload) => {
         if (err2) { cb && cb(err2); return }
-        if (payload) payload.incremental = !empty && stopKeys.size > 0
-        cb && cb(null, payload)
+        if (payload) {
+          payload.incremental = !empty && stopKeys.size > 0
+          payload.truncated = !!truncated
+          payload.maxRows = MAX_ROWS
+        }
+        if (days === DOWNLOAD_DAYS && payload) {
+          _writeSlices(payload, ctx, () => cb && cb(null, payload))
+        } else {
+          cb && cb(null, payload)
+        }
       }, null, ctx)
     })
   }
@@ -282,7 +326,7 @@ function fetchAndCache(days, onProgress, cb, opts) {
   })
 }
 
-function _fetchPage(ctx, page, cutoff, acc, seen, stopKeys, onProgress, cb) {
+function _fetchPage(ctx, page, cutoff, acc, seen, stopKeys, onProgress, maxRows, cb) {
   if (!farm.same(ctx)) { cb(changed()); return }
   wx.request({
     url: _apiUrl(),
@@ -318,15 +362,16 @@ function _fetchPage(ctx, page, cutoff, acc, seen, stopKeys, onProgress, cb) {
         seen.add(key)
         acc.push(row)
       }
-      const done = hit || rawList.length < PAGE_LIMIT ||
+      const capped = acc.length >= maxRows
+      const done = hit || capped || rawList.length < PAGE_LIMIT ||
         (pageMaxMs > -Infinity && pageMaxMs < cutoff) ||
         (page + 1 >= MAX_PAGES)
       onProgress && onProgress(acc.length)
-      if (page === 0 && rawList.length && !(pageMaxMs > 0)) return cb(new Error('日志缺少有效时间'))
+      if (page === 0 && rawList.length && !(pageMaxMs > 0)) return cb && cb(new Error('日志缺少有效时间'))
       if (done) {
-        cb && cb(null, page === 0 && rawList.length === 0)
+        cb && cb(null, page === 0 && rawList.length === 0, capped && !hit)
       } else {
-        _fetchPage(ctx, page + 1, cutoff, acc, seen, stopKeys, onProgress, cb)
+        _fetchPage(ctx, page + 1, cutoff, acc, seen, stopKeys, onProgress, maxRows, cb)
       }
     },
     fail(err) {
@@ -488,6 +533,9 @@ module.exports = {
   flattenRow: flattenRow,
   fetchAndCache: fetchAndCache,
   deriveCache: deriveCache,
+  ensureSlices: ensureSlices,
+  MAX_ROWS: MAX_ROWS,
+  DOWNLOAD_DAYS: DOWNLOAD_DAYS,
   parseWallTime: parseWallTime,
   parseBatteryValue: parseBatteryValue,
   extractBatteryPoints: extractBatteryPoints,
