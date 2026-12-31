@@ -47,7 +47,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DEMO_VER     "V2.30"
+#define DEMO_VER     "V2.31"
 #define GPS_MIN_BATTERY_PCT 30u /* below this: GPS off; LoRa remains available */
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
@@ -108,7 +108,7 @@ static uint8_t debugEnabled = 1;   /* debug 指令值（0/1，Flash 持久化，
 #define SRCHTM_MAGIC        0xA5A55A5F  /* change to invalidate flash data */
 #define VER_FLASH_ADDR      0x0800E000  /* firmware version marker (8th page from end) */
 #define VER_MAGIC           0xA5A55A60  /* change to invalidate version marker */
-#define APP_VERSION         39u          /* bump on EVERY new program: if it differs
+#define APP_VERSION         40u          /* bump on EVERY new program: if it differs
                                        * from the Flash marker, the first cycle
                                        * reports all readinfo items once, then
                                        * the new version is stored */
@@ -215,6 +215,7 @@ static uint32_t gpsDaySearchMs = 0;    /* 当天累计搜星毫秒数（所有�
 static uint32_t gpsDaySearchDay = 0;   /* 累计所对应的天序号 (Unix秒/86400)，变化时清零 */
 static uint32_t gpsExtendMin = GPS_EXT_DEFAULT_MIN;
 static uint8_t gpsPre5Enabled = 0u; /* persisted opt-in, never written by a fix */
+static uint8_t briefEnabled = 0u;   /* 0=full coords + full timestamp (default), 1=compact report */
 static uint32_t gpsSearchMaxMs = GPS_SEARCH_DEFAULT_MIN * 60000UL; /* GPS search max ms; searchtime cmd 2~10 min, flash-saved */
 static uint8_t  gpsPreFixOk    = 0;    /* 预搜结果??=拿到有效坐标 */
 static uint32_t gpsPreSec = 0;
@@ -614,6 +615,7 @@ typedef struct {
   uint16_t format;
   uint32_t freqHz; /* V2.28: append, do not move any V2.25-27 fields. */
   uint32_t pre5; /* V2.30: appended after the V2.28/29 channel */
+  uint8_t brief; /* appended after pre5: 0=full report (default), 1=compact */
 } RuntimeSettings;
 #define RUNTIME_FORMAT 0x5246u
 
@@ -625,7 +627,8 @@ static uint8_t supportedMHz(uint32_t mhz)
 
 static void saveRuntimeSettings(void)
 {
-  RuntimeSettings cfg = {APP_VERSION, sendModeVal, debugEnabled, RUNTIME_FORMAT, currentFreqHz, gpsPre5Enabled};
+  RuntimeSettings cfg = {APP_VERSION, sendModeVal, debugEnabled, RUNTIME_FORMAT,
+                         currentFreqHz, gpsPre5Enabled, briefEnabled};
   nvSaveOrReset(VER_FLASH_ADDR, VER_MAGIC, &cfg, sizeof(cfg));
 }
 
@@ -636,6 +639,7 @@ static void checkVersionReportFlag(void)
   uint8_t hasFreq = full || NvStore_Load(VER_FLASH_ADDR, VER_MAGIC, &cfg,
                                          offsetof(RuntimeSettings, pre5), 0u);
   gpsPre5Enabled = 0u;
+  briefEnabled = 0u;
   if ((hasFreq || NvStore_Load(VER_FLASH_ADDR, VER_MAGIC, &cfg,
                             offsetof(RuntimeSettings, freqHz), 0u)) &&
       cfg.format == RUNTIME_FORMAT && cfg.debug <= 1u) {
@@ -645,7 +649,11 @@ static void checkVersionReportFlag(void)
       currentFreqHz = cfg.freqHz;
       if (full && cfg.pre5 <= 1u) {
         gpsPre5Enabled = (uint8_t)cfg.pre5;
-        if (cfg.version == APP_VERSION) return;
+        /* Old flash records have 0xFF in the appended brief byte; migrate them. */
+        if (cfg.brief <= 1u) {
+          briefEnabled = cfg.brief;
+          if (cfg.version == APP_VERSION) return;
+        }
       }
     }
   }
@@ -992,6 +1000,10 @@ static void sendReadInfoMessage(void)
     sendComAckMessage("pre5", gpsPre5Enabled ? "1" : "0");
     return;
   }
+  if (readInfoValue == 13u) {
+    sendComAckMessage("brief", briefEnabled ? "1" : "0");
+    return;
+  }
   if (readInfoValue == 10u) {
     char minutes[12];
     snprintf(minutes, sizeof(minutes), "%lu", (unsigned long)gpsExtendMin);
@@ -1236,7 +1248,7 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t txMode,
   if (hasFix) {
     int32_t dlat = gpsFix.lat - centerLat1e5;
     int32_t dlng = gpsFix.lng - centerLng1e5;
-    if (centerValid && dlat >= -9000 && dlat <= 9000 &&
+    if (briefEnabled && centerValid && dlat >= -9000 && dlat <= 9000 &&
         dlng >= -10500 && dlng <= 10500) {
       snprintf(coord, sizeof(coord), "%ld,%ld", (long)dlat, (long)dlng);
     } else {
@@ -3217,6 +3229,24 @@ static void parse_rx_message(uint8_t *buf, uint8_t len)
             }
           }
         }
+        /* 9|device|brief|0 or 1: 1=compact (default, day-second + relay-relative
+         * offset), 0=full (device Unix timestamp + absolute 5-decimal coords).
+         * Persisted in flash; always ACKs 8|dev|brief|0/1|cnt|. */
+        else if (strcmp(fields[2], "brief") == 0 && field_count >= 4) {
+          if (cmdIsForMe(fields)) {
+            if ((field_count != 4 && !(field_count == 5 && !fields[4][0])) ||
+                (strcmp(fields[3], "0") && strcmp(fields[3], "1"))) break;
+            uint8_t enabled = (uint8_t)(fields[3][0] == '1');
+            if (enabled != briefEnabled) {
+              briefEnabled = enabled;
+              saveRuntimeSettings();
+            }
+            printf("[CMD] brief=%u\r\n", (unsigned)briefEnabled);
+            snprintf(comAckCmd, sizeof(comAckCmd), "brief");
+            snprintf(comAckVal, sizeof(comAckVal), "%u", (unsigned)briefEnabled);
+            comAckNeedReport = 1u;
+          }
+        }
         /* 9|device|extendtime|minutes, optional trailing delimiter. */
         else if (strcmp(fields[2], "extm") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
@@ -3544,15 +3574,17 @@ static void OnMaster(void)
   } else {
     if (gpsPowerState) gpsPowerOff();
     gpsExtLimit = 0;
-    uint32_t today_sec = getTodaySecond();
+    /* Compact sends seconds-of-day; full sends the device's own Beijing-epoch
+     * Unix timestamp so relays pass it through without adding their date. */
+    uint32_t timeField = briefEnabled ? getTodaySecond() : getCurrentTimestamp();
     txCountNext();
 #if TX_COUNT_ENABLE
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|%lu|",
-             MSG_TYPE_TIME, deviceName, (unsigned long)today_sec, cachedBatteryPercent,
+             MSG_TYPE_TIME, deviceName, (unsigned long)timeField, cachedBatteryPercent,
              (unsigned long)tx_count);
 #else
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|",
-             MSG_TYPE_TIME, deviceName, (unsigned long)today_sec, cachedBatteryPercent);
+             MSG_TYPE_TIME, deviceName, (unsigned long)timeField, cachedBatteryPercent);
 #endif
     if (loraTx(tx_msg, 1u)) markPeriodicReport();
   }

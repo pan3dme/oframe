@@ -12,8 +12,8 @@
  *   - 对时（4|ts|relay）+ 晶振偏差采样/收敛/EMA 补偿
  *   - GPS 自动时段上报、提前搜星、连续跟踪（gps|N）、卫星授时兜底
  *   - 下发指令: ren / gps / mode / dbg / dcnt / info / stat / pwr /
- *     cent / cfg / reset / srch / extm / pre5 / freq / txlen
- *   - info 1~11，另用 info|12 单独查询预搜提前上报开关
+ *     cent / cfg / reset / srch / extm / pre5 / brief / freq / txlen
+ *   - info 1~11，另用 info|12 查询预搜早报开关、info|13 查询简报开关
  *   - 配置/中心坐标/复位原因/发送超时 回帧；指令确认帧
  *   - 深睡省电（ESP32 deep sleep，RTC 内存保持状态）
  *   - 下行静默按工作区间分两级恢复，4 小时无 TXDONE 独立保护
@@ -47,8 +47,8 @@ extern "C" {
 #include "gps_signal.h"
 
 /* ============================== 版本/常量 ============================== */
-#define DEMO_VER            "V2.30-ESP"
-#define APP_VERSION         39u
+#define DEMO_VER            "V2.31-ESP"
+#define APP_VERSION         40u
 
 #define TX_LEN              128
 #define LORA_TX_MAX         56     /* 空口硬上限(含NUL+CRC2)：数组按此固定分配，运行时不可超过 */
@@ -139,6 +139,7 @@ static uint8_t  loraTxMax = LORA_TX_MAX;  /* 运行时单帧空口上限，默�
 static uint32_t bootTxRounds = 0;
 static uint32_t gpsExtendMin = GPS_EXT_DEFAULT_MIN;
 static uint8_t gpsPre5Enabled = 0u; /* persisted opt-in, never written by a fix */
+static uint8_t briefEnabled = 0u;   /* 0=full coords + full timestamp (default), 1=compact report */
 static uint32_t gpsSearchMaxMs = (uint32_t)GPS_SEARCH_DEFAULT_MIN * 60000UL;
 
 /* 对时锚点 */
@@ -551,6 +552,7 @@ static void loadNvsAll(void) {
   uint32_t extra = prefs.getUInt("extendtime", GPS_EXT_DEFAULT_MIN);
   gpsExtendMin = extra <= GPS_EXT_MAX_MIN ? extra : GPS_EXT_DEFAULT_MIN;
   gpsPre5Enabled = prefs.getUInt("pre5", 0u) == 1u;
+  briefEnabled = prefs.getUInt("brief", 0u) == 1u;
   prefs.end();
 
   if (currentFreqHz < 400000000UL || currentFreqHz > 960000000UL)
@@ -983,6 +985,10 @@ static void sendReadInfoMessage(void) {
 
   if (readInfoValue == 12u) {
     sendComAckMessage("pre5", gpsPre5Enabled ? "1" : "0");
+    return;
+  }
+  if (readInfoValue == 13u) {
+    sendComAckMessage("brief", briefEnabled ? "1" : "0");
     return;
   }
   if (readInfoValue == 10u) {
@@ -1629,7 +1635,7 @@ static void sendGpsPositionMessage(uint8_t hasFix, uint8_t txMode,
   if (hasFix) {
     int32_t dlat = gpsFix.lat - centerLat1e5;
     int32_t dlng = gpsFix.lng - centerLng1e5;
-    if (centerValid && dlat >= -9000 && dlat <= 9000 &&
+    if (briefEnabled && centerValid && dlat >= -9000 && dlat <= 9000 &&
         dlng >= -10500 && dlng <= 10500) {
       snprintf(coord, sizeof(coord), "%ld,%ld", (long)dlat, (long)dlng);
     } else {
@@ -2364,6 +2370,27 @@ static void parse_rx_message(uint8_t *buf, uint8_t len) {
             }
           }
         }
+        /* 9|device|brief|0 or 1: 1=compact (day-second + relay-relative
+         * offset), 0=full (device Unix timestamp + absolute 5-decimal coords).
+         * Persisted in NVS; always ACKs 8|dev|brief|0/1|cnt|. */
+        else if (strcmp(fields[2], "brief") == 0 && field_count >= 4) {
+          if (cmdIsForMe(fields)) {
+            if ((field_count != 4 && !(field_count == 5 && !fields[4][0])) ||
+                (strcmp(fields[3], "0") && strcmp(fields[3], "1"))) break;
+            uint8_t enabled = (uint8_t)(fields[3][0] == '1');
+            if (enabled != briefEnabled) {
+              if (!saveUInt("brief", enabled)) {
+                Serial.printf("[CMD] brief save failed\r\n");
+                break;
+              }
+              briefEnabled = enabled;
+            }
+            Serial.printf("[CMD] brief=%u\r\n", (unsigned)briefEnabled);
+            snprintf(comAckCmd, sizeof(comAckCmd), "brief");
+            snprintf(comAckVal, sizeof(comAckVal), "%u", (unsigned)briefEnabled);
+            comAckNeedReport = 1u;
+          }
+        }
         /* 9|device|extendtime|minutes, optional trailing delimiter. */
         else if (strcmp(fields[2], "extm") == 0 && field_count >= 4) {
           if (cmdIsForMe(fields)) {
@@ -2527,14 +2554,17 @@ static void OnMaster(void)
   } else {
     if (gpsPowerState) gpsPowerOff();
     gpsExtLimit = 0;
+    /* Compact sends seconds-of-day; full sends the device's own Beijing-epoch
+     * Unix timestamp so relays pass it through without adding their date. */
+    uint32_t timeField = briefEnabled ? today_sec : getCurrentTimestamp();
     txCountNext();
 #if TX_COUNT_ENABLE
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|%lu|",
-             MSG_TYPE_TIME, deviceName, (unsigned long)today_sec, cachedBatteryPercent,
+             MSG_TYPE_TIME, deviceName, (unsigned long)timeField, cachedBatteryPercent,
              (unsigned long)tx_count);
 #else
     snprintf(tx_msg, sizeof(tx_msg), "%d|%s|%lu|%d|",
-             MSG_TYPE_TIME, deviceName, (unsigned long)today_sec, cachedBatteryPercent);
+             MSG_TYPE_TIME, deviceName, (unsigned long)timeField, cachedBatteryPercent);
 #endif
     if (loraTx(tx_msg, 1u)) markPeriodicReport();
   }

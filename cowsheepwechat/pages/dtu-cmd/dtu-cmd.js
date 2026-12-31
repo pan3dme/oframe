@@ -28,7 +28,7 @@ function batchError(cmd, value) {
   if (!/^[!-~]+$/.test(value) || value.includes('|')) return '参数不能为空或含空格、竖线及中文'
   if (cmd.length + 1 + value.length > 25) return '指令名、逗号和参数合计最多 25 字节'
   const ranges = {
-    pre5: [0, 1], dbg: [0, 1], pwr: [10, 20], srch: [2, 10],
+    pre5: [0, 1], brief: [0, 1], dbg: [0, 1], pwr: [10, 20], srch: [2, 10],
     extm: [0, 10], gps: [0, 60], txlen: [24, 48], info: [0, 13],
     dcnt: [1, 60], mode: [0, 255], freq: [400, 960]
   }
@@ -89,9 +89,10 @@ Page({
       '9 错误统计 err',
       '10 续搜时长 extm',
       '11 当天搜星总长 daytm',
-      '12 预搜早报开关 pre5'
+      '12 预搜早报开关 pre5',
+      '13 简报开关 brief'
     ],
-    readinfoValues: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'],
+    readinfoValues: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13'],
     readInfoSheetShow: false, // 获取信息选择弹层（13项，actionSheet 上限6项故自定义）
     gpsReportSheetShow: false, // 上报GPS选择弹层（7项，超过 actionSheet 上限6项故自定义）
     gpsReportLabels: [
@@ -109,6 +110,7 @@ Page({
     extendtimeValue: 0, // 延长搜星时间：弹出选择（0/2/3/5/8/10 分钟），按钮显示当前值
     txPowerValue: 20,   // 发射功率：弹出选择（10/15/18/20/24 dbm），按钮显示当前值
     pre5Action: '', // 仅标识待发送的操作，设备状态以查询回执为准
+    briefAction: '', // 仅标识待发送的简报操作，设备状态以查询回执为准
     relayrebootValue: 0, // 设备重启当前值（0/1 循环切换）
     debugValue: 0,     // debug：下一次点击将发送的 value（0↔1 切换）
     loraHzValue: 433,  // LoRa 频段：433↔915 切换（点击发当前值，再翻转）
@@ -427,6 +429,26 @@ Page({
           cmdText: this._commandText(cmd, value),
           quickSelected: 31,
           pre5Action: action,
+          readinfoIndex: query ? this.data.readinfoValues.indexOf(value) : this.data.readinfoIndex
+        })
+      }
+    })
+  },
+
+  // 简报开关：1=压缩上报(当天秒+中继相对偏移)，0=全量上报(完整时间戳+绝对5位小数坐标)
+  onQuickBrief() {
+    wx.showActionSheet({
+      itemList: ['开启简报（压缩）', '关闭简报（全量）', '查询简报开关'],
+      success: ({ tapIndex }) => {
+        const action = ['开', '关', '查'][tapIndex]
+        if (!action) return
+        const query = tapIndex === 2
+        const cmd = query ? 'info' : 'brief'
+        const value = query ? '13' : (tapIndex === 0 ? 1 : 0)
+        this.setData({
+          cmdText: this._commandText(cmd, value),
+          quickSelected: 32,
+          briefAction: action,
           readinfoIndex: query ? this.data.readinfoValues.indexOf(value) : this.data.readinfoIndex
         })
       }
