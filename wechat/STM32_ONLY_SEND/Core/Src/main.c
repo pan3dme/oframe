@@ -38,6 +38,7 @@
 #include "nvstore.h"
 #include "low_power.h"
 #include "gps_signal.h"
+#include "lora_bin_codec.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -52,7 +53,7 @@
 
 #define TX_LEN       128   /* build buffer: frames may be composed freely */
 #define LORA_TX_MAX  56    /* 空口硬上限(含NUL+CRC2)：数组按此固定分配，运行时不可超过 */
-#define LORA_TX_CFG_MIN 24 /* 运行时可设下限：正文21字节；仅够对时帧，定位帧会被截断(用户按需取前面部分) */
+#define LORA_TX_CFG_MIN 24 /* 运行时可设下限：HEX二进制帧最大23字节，24字节档可完整发下对时与定位 */
 #define LORA_TX_CFG_MAX 48 /* 运行时可设上限：留足空口余量，仍小于硬上限56 */
 #define RX_LEN       64
 #define TX_DONE_WAIT_MS 5500u /* TX_DONE 最长等待：SF11/BW125 满帧空口~4.4s+余量；超时=发送失败 */
@@ -768,17 +769,6 @@ static void txCountNext(void)
  * @param  msg: ??'\0' 结尾的帧字符串（连同结束符一起发送）
  * @note   原本 5 处上行帧各自复制同一段三行发送样板，统一收敛于此
  */
-static uint16_t loraCrc16(const uint8_t *data, uint16_t len)
-{
-  uint16_t crc = 0xFFFFu;
-  for (uint16_t i = 0; i < len; ++i) {
-    crc ^= (uint16_t)data[i] << 8;
-    for (uint8_t b = 0; b < 8u; ++b)
-      crc = (crc & 0x8000u) ? (uint16_t)((crc << 1) ^ 0x1021u) : (uint16_t)(crc << 1);
-  }
-  return crc;
-}
-
 static uint8_t txGuardDue(uint32_t now)
 {
   return (uint32_t)(now - lastTxDoneRtc) >= TX_SILENCE_SEC;
@@ -878,20 +868,16 @@ static uint8_t loraTx(const char *msg, uint8_t txMode)
     }
   }
 
-  /* HW CRC off; on air = <text><NUL><crc_lo><crc_hi>.
-   * CRC16 covers <text><NUL>. Cap keeps total (len+3) <= LORA_TX_MAX. */
+  /* HW CRC off; on air = binary HEX frame (0xA5 magic) with CRC16, capped at
+   * loraTxMax (24~48). All frames are binary; long raw frames are truncated
+   * at the payload tail instead of falling back to plain text. */
   uint8_t txbuf[LORA_TX_MAX + 4u];
-  uint32_t len = strlen(out);
-  uint16_t crc;
+  uint32_t len;
   uint8_t txFail = 0u;
-  if (len > (uint32_t)loraTxMax - 3u)
-    len = (uint32_t)loraTxMax - 3u;
-  memcpy(txbuf, out, len);
-  txbuf[len] = 0;
-  crc = loraCrc16(txbuf, (uint16_t)(len + 1u));
-  txbuf[len + 1u] = (uint8_t)(crc & 0xFFu);
-  txbuf[len + 2u] = (uint8_t)(crc >> 8);
-  if (txMode == TX_PRE_FIX) return sendPreFixOnce(txbuf, (uint8_t)(len + 3u));
+  int blen = lora_bin_encode_capped(out, txbuf, loraTxMax);
+  if (blen <= 0) return 0;
+  len = (uint32_t)blen;
+  if (txMode == TX_PRE_FIX) return sendPreFixOnce(txbuf, (uint8_t)len);
   /* Routine reports are never duplicated. On failure rebuild before the
    * existing TXTO diagnostic. The four-hour recovery gets bounded retries. */
   uint8_t recovery = txGuardDue(rtc_read_counter());
@@ -902,7 +888,7 @@ static uint8_t loraTx(const char *msg, uint8_t txMode)
     gpsRadioDelay(RADIO_WAKE_LEAD_SEC * 1000u);
   }
   for (;;) {
-    if (tryTx(txbuf, (uint8_t)(len + 3u))) break;
+    if (tryTx(txbuf, (uint8_t)len)) break;
     if (withRx) ++txFailCount;
     printf("[RF] TX failed seq=%lu attempts-left=%u\r\n",
            (unsigned long)tx_count, attempts - 1u);
@@ -940,7 +926,7 @@ static uint8_t loraTx(const char *msg, uint8_t txMode)
   if (withRx && !txFail) Safety_Begin(STAGE_RX, RX_STAGE_LIMIT_MS);
   else Safety_Begin(STAGE_MAIN, 15000u);
   printf("[TX%s] %luB: %s\r\n", txFail ? " FAIL" : "",
-         (unsigned long)(len + 3u), out);
+         (unsigned long)len, out);
   return !txFail;
 }
 
@@ -3393,36 +3379,25 @@ static void openRxWindow5000(void)
       local_buf[i] = RxDoneParams.Payload[i];
     __enable_irq();
 
-    /* SW CRC16: on air <text><NUL><crc_lo><crc_hi>. Drop on mismatch so a
-     * corrupted command is never acted on. */
-    if (local_size >= 4u) {
-      uint16_t want = loraCrc16(local_buf, (uint16_t)(local_size - 2u));
-      uint16_t got = (uint16_t)local_buf[local_size - 2u] |
-                     ((uint16_t)local_buf[local_size - 1u] << 8);
-      if (want != got) {
-        rxCrcErrCount++;
-        if (!windowPrintOff) printf("[RX] SW CRC error, drop\r\n");
-        Safety_Begin(STAGE_MAIN, 15000u);
-        return;
-      }
-      local_size -= 2u; /* strip CRC, keep <text><NUL> */
-    } else {
+    /* Binary HEX wire frame (0xA5) with CRC16; legacy text frames accepted
+     * for mixed-firmware grayscale. Drop on CRC/format error so a corrupted
+     * command is never acted on. */
+    char decoded[RX_LEN + 32u];
+    int isBin = 0;
+    int dlen = lora_bin_decode(local_buf, local_size, decoded, sizeof(decoded), &isBin);
+    if (dlen <= 0) {
       rxCrcErrCount++;
-      if (!windowPrintOff) printf("[RX] SW CRC error (short), drop\r\n");
+      if (!windowPrintOff) printf("[RX] SW CRC/format error, drop\r\n");
       Safety_Begin(STAGE_MAIN, 15000u);
       return;
     }
-
-    if (local_size < RX_LEN)
-      local_buf[local_size] = '\0';
-    else
-      local_buf[RX_LEN - 1] = '\0';
+    decoded[dlen] = '\0';
 
     if (!windowPrintOff)
-      printf("[RX] 长度=%d RSSI=%d SNR=%d 数据=%s\r\n",
-             local_size, local_rssi - 256, local_snr, (char *)local_buf);
+      printf("[RX] %s 长度=%d RSSI=%d SNR=%d 数据=%s\r\n",
+             isBin ? "BIN" : "TXT", dlen, local_rssi - 256, local_snr, decoded);
 
-    parse_rx_message(local_buf, local_size);
+    parse_rx_message((uint8_t *)decoded, (uint8_t)dlen);
   }
   Safety_Begin(STAGE_MAIN, 15000u);
 }

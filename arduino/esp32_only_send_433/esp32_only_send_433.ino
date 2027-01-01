@@ -45,6 +45,7 @@ extern "C" {
 #include <stdlib.h>
 #include <stdio.h>
 #include "gps_signal.h"
+#include "lora_bin_codec.h"
 
 /* ============================== 版本/常量 ============================== */
 #define DEMO_VER            "V2.31-ESP"
@@ -52,7 +53,7 @@ extern "C" {
 
 #define TX_LEN              128
 #define LORA_TX_MAX         56     /* 空口硬上限(含NUL+CRC2)：数组按此固定分配，运行时不可超过 */
-#define LORA_TX_CFG_MIN     24     /* 运行时可设下限：正文21字节；仅够对时帧，定位帧会被截断(用户按需取前面部分) */
+#define LORA_TX_CFG_MIN     24     /* 运行时可设下限：HEX二进制帧最大23字节，24字节档可完整发下对时与定位 */
 #define LORA_TX_CFG_MAX     48     /* 运行时可设上限：留足空口余量，仍小于硬上限56 */
 #define RX_LEN              64
 #define TX_DONE_WAIT_MS     5500u
@@ -787,14 +788,11 @@ static bool loraTx(const char *msg, uint8_t txMode) {
   }
 
   uint8_t txbuf[LORA_TX_MAX + 4u];
-  uint32_t len = strlen(out);
-  if (len > (uint32_t)loraTxMax - 3u) len = (uint32_t)loraTxMax - 3u;
-  memcpy(txbuf, out, len);
-  txbuf[len] = 0;
-  uint16_t crc = loraCrc16(txbuf, (uint16_t)(len + 1u));
-  txbuf[len + 1u] = (uint8_t)(crc & 0xFFu);
-  txbuf[len + 2u] = (uint8_t)(crc >> 8);
-  if (txMode == TX_PRE_FIX) return sendPreFixOnce(txbuf, (uint8_t)(len + 3u));
+  uint32_t len;
+  int blen = lora_bin_encode_capped(out, txbuf, loraTxMax);
+  if (blen <= 0) return false;
+  len = (uint32_t)blen;
+  if (txMode == TX_PRE_FIX) return sendPreFixOnce(txbuf, (uint8_t)len);
 
   bool recovery = txGuardDue(rtcRead());
   unsigned attempts = recovery ? TX_RECOVERY_ATTEMPTS : 1u;
@@ -803,7 +801,7 @@ static bool loraTx(const char *msg, uint8_t txMode) {
     gpsRadioDelay(RADIO_WAKE_LEAD_SEC * 1000u);
   }
   for (;;) {
-    if (tryTx(txbuf, (uint8_t)(len + 3u))) break;
+    if (tryTx(txbuf, (uint8_t)len)) break;
     if (withRx) ++txFailCount;
     --attempts;
     Serial.printf("[RF] TX failed seq=%lu attempts-left=%u\r\n",
@@ -828,7 +826,7 @@ static bool loraTx(const char *msg, uint8_t txMode) {
     rxDoneFlag = 0; rxTimeoutFlag = 0; rxErrorFlag = 0;
   }
   if (!windowPrintOff)
-    Serial.printf("[TX] %luB: %s\r\n", (unsigned long)(len + 3u), out);
+    Serial.printf("[TX] %luB: %s\r\n", (unsigned long)len, out);
   return true;
 }
 
@@ -893,44 +891,33 @@ static void openRxWindow(void) {
     if (size > RX_LEN) size = RX_LEN;
     memcpy(local, rxBuf, size);
 
-    if (size >= 4u) {
-      uint16_t want = loraCrc16(local, (uint16_t)(size - 2u));
-      uint16_t got = (uint16_t)local[size - 2u] |
-                     ((uint16_t)local[size - 1u] << 8);
-      if (want != got) {
-        rxCrcErrCount++;
-        if (!windowPrintOff) {
-          char hex[3u * 16u + 1u];
-          size_t hp = 0;
-          for (uint8_t i = 0; i < size && i < 16u; i++) {
-            int w = snprintf(hex + hp, sizeof(hex) - hp, "%02X ", local[i]);
-            if (w <= 0) break;
-            hp += (size_t)w;
-          }
-          int nulPos = -1;
-          for (uint8_t i = 0; i < size; i++) {
-            if (local[i] == 0u) { nulPos = (int)i; break; }
-          }
-          Serial.printf("[RX] SW CRC error n=%u want=%04X got=%04X rssi=%d snr=%d nul=%d: %s\r\n",
-                        size, want, got, (int)rssi - 256, (int)snr, nulPos, hex);
-        }
-        return;
-      }
-      size -= 2u;
-    } else {
+    /* Binary HEX wire frame (0xA5) with CRC16; legacy text frames accepted
+     * for mixed-firmware grayscale. */
+    char decoded[RX_LEN + 32u];
+    int isBin = 0;
+    int dlen = lora_bin_decode(local, size, decoded, sizeof(decoded), &isBin);
+    if (dlen <= 0) {
       rxCrcErrCount++;
-      if (!windowPrintOff) Serial.printf("[RX] SW CRC error (short)\r\n");
+      if (!windowPrintOff) {
+        char hex[3u * 16u + 1u];
+        size_t hp = 0;
+        for (uint8_t i = 0; i < size && i < 16u; i++) {
+          int w = snprintf(hex + hp, sizeof(hex) - hp, "%02X ", local[i]);
+          if (w <= 0) break;
+          hp += (size_t)w;
+        }
+        Serial.printf("[RX] SW CRC/format error n=%u rssi=%d snr=%d: %s\r\n",
+                      size, (int)rssi - 256, (int)snr, hex);
+      }
       return;
     }
-
-    if (size < RX_LEN) local[size] = '\0';
-    else local[RX_LEN - 1] = '\0';
+    decoded[dlen] = '\0';
 
     if (!windowPrintOff)
-      Serial.printf("[RX] len=%d RSSI=%d SNR=%d: %s\r\n",
-                    size, (int)rssi - 256, (int)snr, (char *)local);
+      Serial.printf("[RX] %s len=%d RSSI=%d SNR=%d: %s\r\n",
+                    isBin ? "BIN" : "TXT", dlen, (int)rssi - 256, (int)snr, decoded);
 
-    parse_rx_message(local, size);
+    parse_rx_message((uint8_t *)decoded, (uint8_t)dlen);
   }
 }
 

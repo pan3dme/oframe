@@ -26,6 +26,7 @@
 #include "pan3029_rf.h"   // PAN3029 LoRa 射频驱动头文??
 #include "radio.h"        // LoRa 射频参数配置 (DEFAULT_FREQ/DEFAULT_SF ??
 #include "crc.h"          // CRC16-CCITT (SW frame check)
+#include "lora_bin_codec.h"
 #include "stdio.h"        // 标准输入输出库，用于 printf 调试输出
 #include "stdlib.h"       // 标准库函数，提供 atoi() 等工具函??
 #include "string.h"       // 字符串处理库，提??memcpy/strncmp/memset 等函??
@@ -472,18 +473,17 @@ static int radioEnterRx(void) {
 static int startLoraTx(const uint8_t *data, int len, int pendingSlot) {
   uint32_t txTime = 0;
   uint8_t frame[CENTEN_LORA_TX_MAX + 4u];
-  uint16_t crc;
+  char text[CENTEN_LORA_TX_MAX + 4u];
+  int wireLen;
   if (!loraSwOn || radioTxActive || len <= 0)
     return 0;
-  if (len > CENTEN_LORA_TX_MAX - 3)
-    len = CENTEN_LORA_TX_MAX - 3; /* cap: text+NUL+CRC <= 36 bytes on air */
-  memcpy(frame, data, (size_t)len);
-  frame[len] = 0u;
-  crc = crc16(frame, (uint16_t)(len + 1));
-  frame[len + 1] = (uint8_t)(crc & 0xFFu);
-  frame[len + 2] = (uint8_t)(crc >> 8);
+  if (len > (int)sizeof(text) - 1) len = (int)sizeof(text) - 1;
+  memcpy(text, data, (size_t)len);
+  text[len] = 0;
+  wireLen = lora_bin_encode_capped(text, frame, CENTEN_LORA_TX_MAX);
+  if (wireLen <= 0) return 0;
   rf_set_transmit_flag(RADIO_FLAG_IDLE);
-  if (rf_single_tx_data(frame, (uint8_t)(len + 3), &txTime) != RF_OK ||
+  if (rf_single_tx_data(frame, (uint8_t)wireLen, &txTime) != RF_OK ||
       centen_radio_spi_failed()) {
     scheduleRadioRecovery();
     return 0;
@@ -652,40 +652,36 @@ static void OnSlave(void) {
   if (!loraSwOn || radioTxActive) return;
   if (rf_get_recv_flag() == RADIO_FLAG_RXDONE) {
     rf_set_recv_flag(RADIO_FLAG_IDLE);
-    /* SW CRC16: on air <text><NUL><crc_lo><crc_hi>. Verify then strip so a
-     * corrupted frame is never relayed. */
-    if (RxDoneParams.Size < 4u) {
+    /* Binary HEX wire frame (0xA5) with CRC16; legacy text frames accepted
+     * for mixed-firmware grayscale. Decode back to internal text frame so
+     * cache / DTU / batch / ONEBYONE logic is unchanged. */
+    if (RxDoneParams.Size < 6u) {
       ++relayStats.rejected;
       radioRxRejected++;
       radioEnterRx();
       return;
     }
     {
-      uint16_t crcWant = crc16(RxDoneParams.Payload, (uint16_t)(RxDoneParams.Size - 2u));
-      uint16_t crcGot = (uint16_t)RxDoneParams.Payload[RxDoneParams.Size - 2u] |
-                        ((uint16_t)RxDoneParams.Payload[RxDoneParams.Size - 1u] << 8);
-      if (crcWant != crcGot) {
+      char decoded[RX_LEN + 32u];
+      int isBin = 0;
+      int dlen = lora_bin_decode(RxDoneParams.Payload, (size_t)RxDoneParams.Size,
+                                 decoded, sizeof(decoded), &isBin);
+      if (dlen <= 0 || dlen > RX_LEN) {
         ++relayStats.rejected;
         radioRxRejected++;
-        printf("[RF] crc drop n=%u want=%04X got=%04X\r\n",
-               (unsigned)RxDoneParams.Size, (unsigned)crcWant, (unsigned)crcGot);
+        printf("[RF] bin/crc drop n=%u\r\n", (unsigned)RxDoneParams.Size);
         radioEnterRx();
         return;
       }
+      local_size = (uint8_t)dlen;
+      local_rssi = RxDoneParams.Rssi;
+      local_snr = RxDoneParams.Snr;
+      memcpy(local_buf, decoded, local_size);
+      local_buf[local_size] = 0;
+      (void)isBin;
     }
-    int textSize = centen_text_payload_size(RxDoneParams.Payload, (size_t)(RxDoneParams.Size - 2u), RX_LEN);
-    if (textSize <= 0) {
-      radioRxRejected++;
-      radioEnterRx();
-      return;
-    }
-    local_size = (uint8_t)textSize;
-    local_rssi = RxDoneParams.Rssi;
-    local_snr = RxDoneParams.Snr;
-    memcpy(local_buf, RxDoneParams.Payload, local_size);
-    local_buf[local_size] = 0;
     if (!strncmp(report, "R|", 2)) {
-      if (RxDoneParams.Size <= 36u && RxDoneParams.Size == local_size + 3u)
+      if (RxDoneParams.Size <= 48u)
         receiveManagement((char *)local_buf);
       return;
     }
@@ -696,7 +692,7 @@ static void OnSlave(void) {
     msgType = local_buf[0] - '0';
     if (msgType == CENTEN_MSG_RELAY_CMD) {
       /* No type 7 frame is queued as DTU data, acknowledged or relayed again. */
-      if (RxDoneParams.Size > CENTEN_LORA_TX_MAX || local_size > FWD_TEXT_MAX) { radioRxRejected++; return; }
+      if (local_size > FWD_TEXT_MAX) { radioRxRejected++; return; }
       int batchResult = fwd_receive_batch(&gBatch, &relayHistory, report, HAL_GetTick());
       if (batchResult) {
         if (batchResult < 0) radioRxRejected++;

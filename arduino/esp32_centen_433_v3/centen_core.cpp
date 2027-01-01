@@ -5,6 +5,7 @@
 #define RELAY_VERSION "V1.15"
 /* 1004 */
 #include "centen_forward.h"
+#include "lora_bin_codec.h"
 #include <stdarg.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -1750,19 +1751,14 @@ static void send_lora_now(const char *text, int pendingSlot = -1) {
     (void)pendingSlot;
     return;
 #endif
-    size_t n = strlen(text);
-    if (n > CENTEN_LORA_TX_MAX - 3u) n = CENTEN_LORA_TX_MAX - 3u; /* text+NUL+CRC <= 36 */
     uint8_t frame[CENTEN_LORA_TX_MAX + 4u];
-    memcpy(frame, text, n);
-    frame[n] = 0u;                                         /* <text><NUL> */
-    uint16_t crc = centen_crc16(frame, (uint16_t)(n + 1u));
-    frame[n + 1u] = (uint8_t)(crc & 0xFFu);                /* CRC low first */
-    frame[n + 2u] = (uint8_t)(crc >> 8);                   /* CRC high */
+    int wireLen = lora_bin_encode_capped(text, frame, CENTEN_LORA_TX_MAX);
+    if (wireLen <= 0) return;
     if (!centen_lora_enabled()) return;
     gRadioTxPendingSlot = pendingSlot;
     gRadioTxGeneration = (pendingSlot >= 0) ? gPending[pendingSlot].gen : 0;
     centen_debug_printf("[TX] %s\r\n", text);
-    centenRadioSend(frame, (uint16_t)(n + 3u));
+    centenRadioSend(frame, (uint16_t)wireLen);
     gRadioTxActive = 1;
     gRadioTxTick = millis();
 }
@@ -2420,31 +2416,27 @@ static void handle_raw_rx_frame(const char *frame, int16_t rssi, int8_t snr) {
 
 void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr) {
     if (!size || size >= CENTEN_LORA_RX_MAX) return;
-    /* Software CRC16 (trailing 2 bytes, low first). Drop frame on mismatch. */
-    if (size < 4u) { ++relayStats.rejected; return; }
-    {
-        uint16_t want = centen_crc16(payload, (uint16_t)(size - 2u));
-        uint16_t got = (uint16_t)payload[size - 2u] | ((uint16_t)payload[size - 1u] << 8);
-        if (want != got) {
-            ++relayStats.rejected;
-            centen_debug_printf("[RF] crc drop n=%u want=%04X got=%04X\r\n",
-                                (unsigned)size, (unsigned)want, (unsigned)got);
-            return;
-        }
-        size -= 2u; /* strip CRC; remainder is <msg><NUL> */
-    }
+    /* Binary HEX wire frame (0xA5) with CRC16; legacy text frames accepted
+     * for mixed-firmware grayscale. Decode back to internal text frame so
+     * cache / DTU / batch / ONEBYONE reassembly logic is unchanged. */
     char frame[CENTEN_LORA_RX_MAX];
-    memcpy(frame, payload, size);
-    frame[size] = 0;
+    int isBin = 0;
+    int dlen = lora_bin_decode(payload, size, frame, sizeof(frame), &isBin);
+    if (dlen <= 0) {
+        ++relayStats.rejected;
+        centen_debug_printf("[RF] bin/crc drop n=%u\r\n", (unsigned)size);
+        return;
+    }
+    size = (uint16_t)dlen;
+    (void)isBin;
     if (!strncmp(frame,"R|",2)) {
-        if (size + 2u <= CENTEN_LORA_TX_MAX && strlen(frame)+1u == size)
+        if (size <= CENTEN_LORA_TX_MAX)
             manage_received(frame);
         return;
     }
     if (frame[0] == (char)('0' + CENTEN_MSG_RELAY_CMD) && frame[1] == '|') {
         gLastLoraRxTick = millis();
-        if (size + 2u > CENTEN_LORA_TX_MAX || strlen(frame)>FWD_TEXT_MAX ||
-            (strlen(frame)!=size && strlen(frame)+1u!=size)) return;
+        if (strlen(frame) > FWD_TEXT_MAX) return;
         handle_relay_cmd_frame(frame, rssi, snr);
         return;
     }
