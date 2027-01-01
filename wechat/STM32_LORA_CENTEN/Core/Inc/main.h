@@ -72,8 +72,8 @@ void centen_watchdog_start_early(void);
  *    LoRa 开关窗 = 配置第 3 段（LoRa 开启时间）；
  *    未对时/无对应字段/idx 越界时视为"在区间内"，保证开机必能对时 */
 #define DTU_WIN_GATE 1
-#define DTU_BOOT_GRACE_MS 120000u /* 开机/复位后前 2 分钟 DTU 强制视为在区间内（保证重启后能通信对时） */
-#define LORA_BOOT_GRACE_MS 120000u /* 开机/复位后前 2 分钟 LoRa 强制开启（不受配置窗口影响） */
+#define DTU_BOOT_GRACE_MS 3600000u /* 开机/复位后前 1 小时 DTU 强制视为在区间内：非工作时段重启也能收指令/对时/上报 */
+#define LORA_BOOT_GRACE_MS 3600000u /* 开机/复位后前 1 小时 LoRa 强制开启（不受配置窗口影响） */
 /* 本板仅 PB15 一个 LED：LED2(PB13)/LED3(PB14) 已无此硬件，定义一并删除
  * LED4(PA0) 原本只存在于注释中，从未有实际定义 */
 /* K1(PB4)/K2(PB5) 已从本板移除，引脚定义与中断配置一并删除 */

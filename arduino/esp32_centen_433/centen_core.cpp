@@ -22,7 +22,8 @@
 #define DTU_FIRST_QUERY_MS   3000UL
 #define DTU_QUERY_GAP_MS     300UL
 #define DTU_SEND_GAP_MS      2000UL
-#define DTU_BOOT_GRACE_MS    120000UL
+#define DTU_BOOT_GRACE_MS    120000UL   /* timer deep-sleep wake: short grace before window */
+#define BOOT_WORK_GRACE_MS   3600000UL  /* power-on/reboot: behave like work window for 1h */
 #define BOOT_GRACE_MS        60000UL
 /* No valid LoRa frame for 10 min while the radio is on -> report + re-arm RX. */
 #define LORA_SILENT_REPORT_MS 600000UL
@@ -819,7 +820,8 @@ static bool config_windows_valid(const char *cfg) {
 }
 
 static bool in_window(int code) {
-    if (millis() < DTU_BOOT_GRACE_MS || !gTimeValid) return true;
+    uint32_t grace = gTimerWake ? DTU_BOOT_GRACE_MS : BOOT_WORK_GRACE_MS;
+    if (millis() < grace || !gTimeValid) return true;
     if (code < 0) return true;
     uint8_t s = 0, e = 0;
     if (!index_window(code, &s, &e)) return true;
