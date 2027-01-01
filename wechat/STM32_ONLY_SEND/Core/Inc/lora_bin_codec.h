@@ -117,8 +117,9 @@ static int lb_u32(const char *s, uint32_t *out) {
     if (!s || !*s) return 0;
     for (; *s; ++s) {
         if (*s < '0' || *s > '9') return 0;
-        v = v * 10u + (uint32_t)(*s - '0');
-        if (v > 0x7FFFFFFFu) return 0;
+        uint32_t d = (uint32_t)(*s - '0');
+        if (v > (0x7FFFFFFFu - d) / 10u) return 0;
+        v = v * 10u + d;
     }
     *out = v;
     return 1;
@@ -152,6 +153,7 @@ static int lb_deg1e5(const char *s, int32_t *out) {
     }
     if (*p == '.') {
         ++p;
+        if (*p < '0' || *p > '9') return 0;
         while (*p >= '0' && *p <= '9') {
             if (fd < 5u) {
                 frac = frac * 10u + (uint32_t)(*p - '0');
@@ -193,7 +195,7 @@ static int lb_dev_id(const char *s, uint32_t *id) {
     int a, b;
     uint32_t num = 0u;
     const char *p;
-    if (!s) return 0;
+    if (!s || strlen(s) < 4u || (s[3] == '0' && s[4])) return 0;
     a = lb_b62_idx(s[0]);
     b = lb_b62_idx(s[1]);
     if (a < 0 || b < 0 || s[2] != '-' || !s[3]) return 0;
@@ -216,16 +218,17 @@ static void lb_dev_name(uint32_t id, char *out) {
 }
 
 /* Write device id; returns byte count, or -1 on overflow. */
-static int lb_put_dev(uint8_t *p, const char *s, uint8_t *flags) {
+static int lb_put_dev(uint8_t *p, size_t room, const char *s, uint8_t *flags) {
     uint32_t id;
     if (lb_dev_id(s, &id)) {
+        if (room < 3u) return -1;
         p[0] = (uint8_t)(id & 0xFFu);
         p[1] = (uint8_t)((id >> 8) & 0xFFu);
         p[2] = (uint8_t)((id >> 16) & 0x3Fu);
         return LORA_BIN_DEV_BYTES;
     }
     size_t n = strlen(s);
-    if (n > 30u || n > 255u) return -1;
+    if (!n || n > 30u || n + 1u > room) return -1;
     *flags |= LORA_BIN_F_ID_ASCII;
     p[0] = (uint8_t)n;
     memcpy(p + 1, s, n);
@@ -236,13 +239,15 @@ static int lb_put_dev(uint8_t *p, const char *s, uint8_t *flags) {
 static int lb_get_dev(const uint8_t *p, size_t len, uint8_t flags, char *out, size_t cap) {
     uint32_t id;
     if (flags & LORA_BIN_F_ID_ASCII) {
-        if (len < 1u || p[0] == 0u || (size_t)(1u + p[0]) > len || (size_t)p[0] >= cap) return -1;
+        if (len < 1u || p[0] == 0u || p[0] > 30u || (size_t)(1u + p[0]) > len || (size_t)p[0] >= cap) return -1;
+        if (memchr(p+1, 0, p[0]) || memchr(p+1, '|', p[0])) return -1;
         memcpy(out, p + 1, p[0]);
         out[p[0]] = 0;
         return (int)(1u + p[0]);
     }
     if (len < LORA_BIN_DEV_BYTES || cap < 8u) return -1;
     id = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)(p[2] & 0x3Fu) << 16);
+    if (id >= 62u * 62u * 1000u) return -1;
     lb_dev_name(id, out);
     return LORA_BIN_DEV_BYTES;
 }
@@ -296,14 +301,13 @@ static const char *lb_cmd_name(uint8_t id) {
 
 static int lb_split(char *s, char *f[], int maxf) {
     int n = 0;
-    char *p = s;
-    f[n++] = p;
-    while (*p && n < maxf) {
-        if (*p == '|') {
-            *p = 0;
-            f[n++] = p + 1;
-        }
-        ++p;
+    while (n < maxf) {
+        f[n++] = s;
+        if (n == maxf) break;
+        char *next = strchr(s, '|');
+        if (!next) break;
+        *next = 0;
+        s = next+1;
     }
     return n;
 }
@@ -316,7 +320,7 @@ static void lb_hdr(uint8_t *out, uint8_t type, uint8_t flags) {
 static int lb_encode_raw(const char *text, uint8_t *out, size_t cap) {
     size_t n = strlen(text);
     uint16_t crc;
-    if (n > LORA_BIN_TEXT_MAX || cap < LORA_BIN_HDR + n + LORA_BIN_CRC) return -1;
+    if (n < 2u || n > LORA_BIN_TEXT_MAX || cap < LORA_BIN_HDR + n + LORA_BIN_CRC) return -1;
     lb_hdr(out, LORA_BIN_T_ASCII_RAW, 0u);
     memcpy(out + LORA_BIN_HDR, text, n);
     crc = lora_bin_crc16(out, (uint16_t)(LORA_BIN_HDR + n));
@@ -358,16 +362,13 @@ static int lora_bin_encode(const char *text, uint8_t *out, size_t cap) {
         int rel = 0, noFix = 0, hasCnt = 0, last;
         const char *batt, *sec, *sta, *cnt = "", *rxb = "";
         if (nf < 7 || nf > 10) return lb_encode_raw(text, out, cap);
-        if (strchr(f[2], '.')) {
-            const char *comma = strchr(f[2], ',');
-            if (!comma || !lb_deg1e5(f[2], &lat) || !lb_deg1e5(comma + 1, &lng))
-                return lb_encode_raw(text, out, cap);
-        } else {
-            const char *comma = strchr(f[2], ',');
-            if (!comma || !lb_i32(f[2], &lat) || !lb_i32(comma + 1, &lng))
-                return lb_encode_raw(text, out, cap);
-            rel = 1;
-        }
+        char *comma = strchr(f[2], ',');
+        if (!comma) return lb_encode_raw(text, out, cap);
+        rel = !strchr(f[2], '.');
+        *comma++ = 0;
+        if (rel ? (!lb_i32(f[2], &lat) || !lb_i32(comma, &lng))
+                : (!lb_deg1e5(f[2], &lat) || !lb_deg1e5(comma, &lng)))
+            return lb_encode_raw(text, out, cap);
         /* Detect no-fix layout by the shared firmware tag field. */
         for (int i = 6; i < nf; ++i)
             if (!strcmp(f[i], LORA_BIN_GPS_VERTAG)) noFix = 1;
@@ -387,13 +388,13 @@ static int lora_bin_encode(const char *text, uint8_t *out, size_t cap) {
         if (hasCnt) flags |= LORA_BIN_F_HAS_CNT;
         {
             uint8_t st = 0u;
-            if (!lb_status_pack(sta, &st, &out[1])) return lb_encode_raw(text, out, cap);
+            if (!lb_status_pack(sta, &st, &flags)) return lb_encode_raw(text, out, cap);
             lb_hdr(out, type, flags);
             n = LORA_BIN_HDR;
-            devLen = lb_put_dev(out + n, f[1], &out[1]);
+            devLen = lb_put_dev(out + n, cap - n, f[1], &out[1]);
             if (devLen < 0) return -1;
             n += (size_t)devLen;
-            if (n + (noFix ? 4u : 12u) > cap) return -1;
+            if (n + (noFix ? 4u : 11u) + (hasCnt ? 2u : 0u) + 2u > cap) return -1;
             if (!noFix) {
                 lb_put32(out + n, (uint32_t)lat); n += 4u;
                 lb_put32(out + n, (uint32_t)lng); n += 4u;
@@ -405,7 +406,7 @@ static int lora_bin_encode(const char *text, uint8_t *out, size_t cap) {
             out[n++] = st;
             if (noFix) {
                 size_t rl = strlen(rxb);
-                if (!rl || rl > 24u || n + 1u + rl + 2u > cap) return lb_encode_raw(text, out, cap);
+                if (!rl || rl > 24u || n + 1u + rl + (hasCnt ? 2u : 0u) + 2u > cap) return lb_encode_raw(text, out, cap);
                 out[n++] = (uint8_t)rl;
                 memcpy(out + n, rxb, rl);
                 n += rl;
@@ -432,10 +433,10 @@ static int lora_bin_encode(const char *text, uint8_t *out, size_t cap) {
         }
         lb_hdr(out, type, flags);
         n = LORA_BIN_HDR;
-        devLen = lb_put_dev(out + n, f[1], &out[1]);
+        devLen = lb_put_dev(out + n, cap - n, f[1], &out[1]);
         if (devLen < 0) return -1;
         n += (size_t)devLen;
-        if (n + 7u + 2u > cap) return -1;
+        if (n + 5u + (cntField[0] ? 2u : 0u) + 2u > cap) return -1;
         lb_put32(out + n, ts); n += 4u;
         out[n++] = (uint8_t)batt;
         if (flags & LORA_BIN_F_HAS_CNT) { lb_put16(out + n, (uint16_t)cnt); n += 2u; }
@@ -444,12 +445,12 @@ static int lora_bin_encode(const char *text, uint8_t *out, size_t cap) {
     if (type == LORA_BIN_T_SYNC_TIME) {
         /* 4|ts|relayName| */
         uint32_t ts;
-        if (nf < 4 || !lb_u32(f[1], &ts)) return lb_encode_raw(text, out, cap);
+        if (nf != 4 || f[3][0] || !lb_u32(f[1], &ts)) return lb_encode_raw(text, out, cap);
         lb_hdr(out, type, 0u);
         if (cap < LORA_BIN_HDR + 6u + LORA_BIN_CRC) return -1;
         lb_put32(out + LORA_BIN_HDR, ts);
         n = LORA_BIN_HDR + 4u;
-        devLen = lb_put_dev(out + n, f[2], &out[1]);
+        devLen = lb_put_dev(out + n, cap - n, f[2], &out[1]);
         if (devLen < 0) return -1;
         n += (size_t)devLen;
         return lb_finish(out, n, cap);
@@ -457,28 +458,30 @@ static int lora_bin_encode(const char *text, uint8_t *out, size_t cap) {
     if (type == LORA_BIN_T_CMD) {
         /* 9|dev|cmd|[value] */
         const char *val;
-        if (nf < 3) return lb_encode_raw(text, out, cap);
+        if (nf < 3 || !f[2][0] || nf > 5 || (nf == 5 && f[4][0])) return lb_encode_raw(text,out,cap);
         val = (nf >= 4 && f[3]) ? f[3] : "";
         cmd = lb_cmd_id(f[2]);
         lb_hdr(out, type, 0u);
         n = LORA_BIN_HDR;
-        devLen = lb_put_dev(out + n, f[1], &out[1]);
+        devLen = lb_put_dev(out + n, cap - n, f[1], &out[1]);
         if (devLen < 0) return -1;
         n += (size_t)devLen;
         if (n + 4u > cap) return lb_encode_raw(text, out, cap);
         out[n++] = cmd;
         if (cmd == LORA_BIN_CMD_ASCII) {
             size_t cl = strlen(f[2]), vl = strlen(val);
-            if (cl > 20u || vl > 60u || n + 2u + cl + vl > cap) return lb_encode_raw(text, out, cap);
+            if (cl > 20u || vl > 60u || n + 4u + cl + vl > cap) return lb_encode_raw(text, out, cap);
             out[n++] = (uint8_t)cl;
             memcpy(out + n, f[2], cl); n += cl;
             out[n++] = (uint8_t)vl;
             memcpy(out + n, val, vl); n += vl;
         } else if (cmd == LORA_BIN_CMD_CENT) {
-            const char *comma = strchr(val, ',');
-            if (!comma || !lb_deg1e5(val, &lat) || !lb_deg1e5(comma + 1, &lng))
+            char *comma = nf >= 4 ? strchr(f[3], ',') : NULL;
+            if (!comma) return lb_encode_raw(text, out, cap);
+            *comma++ = 0;
+            if (!lb_deg1e5(val, &lat) || !lb_deg1e5(comma, &lng))
                 return lb_encode_raw(text, out, cap);
-            if (n + 8u > cap) return -1;
+            if (n + 10u > cap) return -1;
             lb_put32(out + n, (uint32_t)lat); n += 4u;
             lb_put32(out + n, (uint32_t)lng); n += 4u;
         } else if (cmd == LORA_BIN_CMD_CFG) {
@@ -488,10 +491,11 @@ static int lora_bin_encode(const char *text, uint8_t *out, size_t cap) {
             const char *c3 = c2 ? strchr(c2 + 1, ',') : NULL;
             uint32_t period, main;
             if (!c1 || !c2 || !c3 || (size_t)(c1 - val) >= sizeof(num) ||
-                (size_t)(c2 - c1 - 1) != 2u || (size_t)(c3 - c2 - 1) != 2u ||
-                !lb_u32(val, &period) || period > 255u || !lb_u32(c3 + 1, &main) || main > 255u)
+                (size_t)(c2 - c1 - 1) != 2u || (size_t)(c3 - c2 - 1) != 2u)
                 return lb_encode_raw(text, out, cap);
             memcpy(num, val, (size_t)(c1 - val)); num[c1 - val] = 0;
+            if (!lb_u32(num, &period) || period > 255u || !lb_u32(c3 + 1, &main) || main > 255u)
+                return lb_encode_raw(text, out, cap);
             memcpy(wf, c1 + 1, 2); wf[2] = 0;
             memcpy(gf, c2 + 1, 2); gf[2] = 0;
             if (n + 6u > cap) return -1;
@@ -515,57 +519,31 @@ static int lora_bin_encode(const char *text, uint8_t *out, size_t cap) {
     }
     if (type == LORA_BIN_T_RELAY_CMD) {
         /* 7|dev|cmd|value|minutes  (or 7|B|... batch): dev id + ASCII tail */
-        char tail[80];
-        size_t tl;
         if (nf < 4) return lb_encode_raw(text, out, cap);
-        tl = (size_t)snprintf(tail, sizeof(tail), "%s|%s%s%s",
-                              f[2], f[3], nf > 4 ? "|" : "", nf > 4 ? f[4] : "");
-        if (tl >= sizeof(tail)) return lb_encode_raw(text, out, cap);
+        const char *tail = text + (f[2] - scratch);
+        size_t tl = strlen(tail);
         lb_hdr(out, type, 0u);
         n = LORA_BIN_HDR;
-        devLen = lb_put_dev(out + n, f[1], &out[1]);
+        devLen = lb_put_dev(out + n, cap - n, f[1], &out[1]);
         if (devLen < 0) return lb_encode_raw(text, out, cap);
         n += (size_t)devLen;
-        if (n + tl > cap) return lb_encode_raw(text, out, cap);
+        if (n + tl + 2u > cap) return lb_encode_raw(text, out, cap);
         memcpy(out + n, tail, tl); n += tl;
         return lb_finish(out, n, cap);
     }
     if (type == LORA_BIN_T_FRAG) {
         /* 3|sid|rec|idx/cnt|payload */
         static const char codes[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        const char *p;
-        const char *slash;
-        const char *bar = text;
-        uint32_t idx, cnt;
-        size_t pl;
-        if (nf < 5 || strlen(f[1]) != 1u || strlen(f[2]) != 1u) return lb_encode_raw(text, out, cap);
-        p = strchr(codes, f[1][0]);
-        if (!p) return lb_encode_raw(text, out, cap);
-        uint8_t sid = (uint8_t)(p - codes);
-        p = strchr(codes, f[2][0]);
-        if (!p) return lb_encode_raw(text, out, cap);
-        uint8_t rec = (uint8_t)(p - codes);
-        slash = strchr(f[3], '/');
-        if (!slash) return lb_encode_raw(text, out, cap);
-        {
-            /* f[3] is "idx/cnt": lb_u32() rejects '/', so parse both sides. */
-            char idxText[8];
-            size_t il = (size_t)(slash - f[3]);
-            if (!il || il >= sizeof(idxText)) return lb_encode_raw(text, out, cap);
-            memcpy(idxText, f[3], il);
-            idxText[il] = 0;
-            if (!lb_u32(idxText, &idx) || !lb_u32(slash + 1, &cnt) ||
-                idx < 1u || idx > 8u || cnt < 1u || cnt > 8u)
-                return lb_encode_raw(text, out, cap);
-        }
-        /* lb_split() replaced '|' with NUL in scratch; find payload in text. */
-        for (int k = 0; k < 4; ++k) {
-            bar = strchr(bar, '|');
-            if (!bar) return lb_encode_raw(text, out, cap);
-            ++bar;
-        }
-        pl = strlen(bar);
-        if (pl > 28u) return lb_encode_raw(text, out, cap);
+        if (nf < 5 || strlen(f[1]) != 1u || strlen(f[2]) != 1u ||
+            strlen(f[3]) != 3u || f[3][1] != '/' ||
+            f[3][0] < '1' || f[3][0] > f[3][2] || f[3][2] > '8') return -1;
+        const char *a = strchr(codes, f[1][0]), *b = strchr(codes, f[2][0]);
+        if (!a || !b) return -1;
+        const uint8_t sid = (uint8_t)(a - codes), rec = (uint8_t)(b - codes);
+        const unsigned idx = f[3][0] - '0', cnt = f[3][2] - '0';
+        const char *bar = text + (f[4] - scratch); /* original payload, including all pipes */
+        size_t pl = strlen(bar);
+        if (!pl || pl > 28u) return -1;
         lb_hdr(out, type, 0u);
         if (LORA_BIN_HDR + 4u + pl + LORA_BIN_CRC > cap) return -1;
         n = LORA_BIN_HDR;
@@ -579,21 +557,11 @@ static int lora_bin_encode(const char *text, uint8_t *out, size_t cap) {
     return lb_encode_raw(text, out, cap);
 }
 
-/* Encode into a binary wire frame strictly capped at cap bytes.
- * Never emits a legacy text frame: if the semantic frame exceeds cap, emit
- * TYPE 0x0F with the ASCII payload truncated to fit (same tail-drop policy
- * as the old plain-text truncation). */
+/* Complete frame or failure. Never put a valid CRC on a truncated command. */
 static int lora_bin_encode_capped(const char *text, uint8_t *out, size_t cap) {
     int n = lora_bin_encode(text, out, cap);
-    size_t maxPayload, tl;
-    if (n > 0 && (size_t)n <= cap) return n;
-    if (!text || cap < LORA_BIN_HDR + LORA_BIN_CRC + 1u) return -1;
-    maxPayload = cap - LORA_BIN_HDR - LORA_BIN_CRC;
-    tl = strlen(text);
-    if (tl > maxPayload) tl = maxPayload;
-    lb_hdr(out, LORA_BIN_T_ASCII_RAW, 0u);
-    memcpy(out + LORA_BIN_HDR, text, tl);
-    return lb_finish(out, LORA_BIN_HDR + tl, cap);
+    if (n > 0 || !text || !out || !strncmp(text,"3|",2)) return n;
+    return lb_encode_raw(text,out,cap);
 }
 
 /* Decode one wire frame into its internal text representation.
@@ -601,7 +569,7 @@ static int lora_bin_encode_capped(const char *text, uint8_t *out, size_t cap) {
  * Returns text length (excluding NUL), or -1 on CRC/format error. */
 static int lora_bin_decode(const uint8_t *frame, size_t size,
                            char *text, size_t cap, int *isBinary) {
-    char dev[20];
+    char dev[32];
     uint8_t type, flags;
     size_t p, n = 0u;
     int devLen;
@@ -616,7 +584,7 @@ static int lora_bin_decode(const uint8_t *frame, size_t size,
         /* Legacy text frame: <text>[NUL]<crc_lo><crc_hi> */
         size_t tlen = size - 2u;
         if (tlen && frame[tlen - 1u] == 0u) --tlen;
-        if (tlen >= cap) return -1;
+        if (!tlen || tlen >= cap || memchr(frame,0,tlen)) return -1;
         memcpy(text, frame, tlen);
         text[tlen] = 0;
         if (isBinary) *isBinary = 0;
@@ -630,13 +598,13 @@ static int lora_bin_decode(const uint8_t *frame, size_t size,
 
     if (type == LORA_BIN_T_ASCII_RAW) {
         size_t tl = size - LORA_BIN_HDR - LORA_BIN_CRC;
-        if (tl >= cap) return -1;
+        if (tl >= cap || memchr(frame + LORA_BIN_HDR,0,tl)) return -1;
         memcpy(text, frame + LORA_BIN_HDR, tl);
         text[tl] = 0;
         return (int)tl;
     }
     if (type == LORA_BIN_T_GPS || type == LORA_BIN_T_UP_GPS) {
-        int32_t lat, lng;
+        int32_t lat = 0, lng = 0;
         char latStr[16], lngStr[16], sta[8];
         size_t rxbLen = 0u;
         const uint8_t *rxb = NULL;
@@ -650,12 +618,13 @@ static int lora_bin_decode(const uint8_t *frame, size_t size,
         }
         tmp = frame[p++];                 /* battery */
         uint32_t sec = frame[p++];
+        if ((flags & LORA_BIN_F_STA_OK) && (frame[p] >> 5) >= sizeof(lb_src_letters)-1u) return -1;
         lb_status_unpack(frame[p++], flags, sta);
         if (flags & LORA_BIN_F_NO_FIX) {
             if (p >= size - 2u) return -1;
             rxbLen = frame[p++];
             rxb = frame + p;
-            if (rxbLen == 0u || p + rxbLen + (flags & LORA_BIN_F_HAS_CNT ? 2u : 0u) > size - 2u) return -1;
+            if (rxbLen == 0u || rxbLen > 24u || p + rxbLen + (flags & LORA_BIN_F_HAS_CNT ? 2u : 0u) > size - 2u) return -1;
             p += rxbLen;
         }
         uint32_t cnt = 0u;
@@ -782,7 +751,7 @@ static int lora_bin_decode(const uint8_t *frame, size_t size,
         if (devLen < 0) return -1;
         p += (size_t)devLen;
         tl = (size - 2u) - p;
-        if (!tl || tl + 8u >= cap) return -1;
+        if (!tl || memchr(frame+p,0,tl)) return -1;
         n = (size_t)snprintf(text, cap, "7|%s|%.*s", dev, (int)tl, (const char *)(frame + p));
         return n < cap ? (int)n : -1;
     }
@@ -791,9 +760,9 @@ static int lora_bin_decode(const uint8_t *frame, size_t size,
         size_t pl;
         if (p + 4u > size - 2u) return -1;
         uint8_t sid = frame[p++], rec = frame[p++], idx = frame[p++], cnt = frame[p++];
-        if (sid >= 36u || rec >= 36u || idx < 1u || idx > 8u || cnt < 1u || cnt > 8u) return -1;
+        if (sid >= 36u || rec >= 36u || idx < 1u || idx > cnt || cnt < 1u || cnt > 8u) return -1;
         pl = (size - 2u) - p;
-        if (!pl || pl > 28u || pl + 20u >= cap) return -1;
+        if (!pl || pl > 28u || pl + 10u >= cap || memchr(frame + p, 0, pl)) return -1;
         n = (size_t)snprintf(text, cap, "3|%c|%c|%u/%u|%.*s",
                              codes[sid], codes[rec], (unsigned)idx, (unsigned)cnt,
                              (int)pl, (const char *)(frame + p));

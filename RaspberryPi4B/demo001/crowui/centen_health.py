@@ -292,7 +292,7 @@ class RadioGuard:
     def check(self, core, now):
         if now < self.due:
             return
-        if not core.lora_sw or core.radio_tx_active or core.one_by_one_active:
+        if not core.lora_sw or getattr(core,'window_asleep',False) or core.radio_tx_active or core.one_by_one_active:
             self.failures = 0
             return
         radio = core.radio

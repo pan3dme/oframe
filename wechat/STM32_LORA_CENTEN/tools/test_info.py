@@ -36,7 +36,7 @@ class Relay(ArmCPU):
         self.call('rf_set_recv_flag',2)
         self.call('OnSlave')
 
-tags='INFO ICCID IMSI state rssi cfg cent txrx err cache batch dtu'.split()
+tags='INFO ICCID IMSI state rssi cfg cent txrx err cache batch dtu filt'.split()
 g=Relay()
 g.cmd(0)
 g.run(0)
@@ -47,8 +47,8 @@ g.run(1)
 for _ in range(14):g.run()
 print(g.sent)
 assert [x.split('|')[2] for x in g.sent]==tags
-assert 'V1.14|' in g.sent[0] and 'noRX' in g.sent[4] and '|batch|off|0|' in g.sent[10]
-assert '|dtu|-1,' in g.sent[-1]
+assert 'V1.18|' in g.sent[0] and 'noRX' in g.sent[4] and '|batch|off|0|' in g.sent[10]
+assert '|dtu|-1,' in g.sent[-2]
 assert g.read('dtuQueueDropped')==0
 for i,tag in enumerate(tags,1):
     g.sent=[]
@@ -56,7 +56,7 @@ for i,tag in enumerate(tags,1):
     for _ in range(3):g.run()
     assert len(g.sent)==1 and g.sent[0].split('|')[2]==tag,(i,g.sent)
 g.sent=[]
-for val in ('01','bad','4x',-1,13,99):g.cmd(val)
+for val in ('01','bad','4x',-1,14,99):g.cmd(val)
 g.run()
 assert not g.sent
 g.inject()
@@ -81,11 +81,11 @@ g.run()
 assert '|batch|off|0|' in g.sent[-1]
 g=Relay()
 for _ in range(5):g.inject()
-assert g.read('dtuQueueCount',1)==5
+assert g.read('dtuQueueCount',1)==3
 g.cmd(0)
-assert g.read('dtuQueueDropped')==0
+assert g.read('dtuQueueDropped')==2
 for _ in range(22):g.run()
-assert len(g.sent)==17 and all(x.startswith('1|') for x in g.sent[:5])
+assert len(g.sent)==16 and all(x.startswith('1|') for x in g.sent[:3])
 g=Relay()
 g.now=0xfffff500
 g.write("dtuLastSendTick",g.now-3000)

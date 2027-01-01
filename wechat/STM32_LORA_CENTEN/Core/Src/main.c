@@ -27,6 +27,16 @@
 #include "radio.h"        // LoRa 射频参数配置 (DEFAULT_FREQ/DEFAULT_SF ??
 #include "crc.h"          // CRC16-CCITT (SW frame check)
 #include "lora_bin_codec.h"
+
+#if defined(CENTEN_CODEC_TEST)
+/* External ABI for the emulator: internal static functions may be specialized by the compiler. */
+__attribute__((used)) int test_encode(const char *s, uint8_t *b, unsigned cap) {
+  return lora_bin_encode_capped(s,b,cap);
+}
+__attribute__((used)) int test_decode(const uint8_t *b, unsigned n, char *s, unsigned cap) {
+  return lora_bin_decode(b,n,s,cap,NULL);
+}
+#endif
 #include "stdio.h"        // 标准输入输出库，用于 printf 调试输出
 #include "stdlib.h"       // 标准库函数，提供 atoi() 等工具函??
 #include "string.h"       // 字符串处理库，提??memcpy/strncmp/memset 等函??
@@ -86,7 +96,7 @@ typedef struct {
 
 #define RX_LEN 96             // LoRa 接收缓冲区最大长度（字节??
 #define LORA_SILENT_REPORT_MS 600000u  // LoRa 静默看门狗阈值（工作区间内连续 10 分钟无帧即上报）
-#define CENTEN_LORA_TX_MAX 36 /* max bytes sent in one LoRa frame (truncated) */
+#define CENTEN_LORA_TX_MAX 36 /* complete wire frame including CRC */
 #define CENTEN_MSG_RELAY_CMD 7 /* relay-to-relay command forward (legacy type 7 unused on air) */
 /* LoRa 接收后延时下发时间（ms）：指令??upgps ??1000，对时帧??1500 */
 #define LORA_CMD_DELAY_MS      800 // Individual and batch downlinks share the same delay.
@@ -473,15 +483,15 @@ static int radioEnterRx(void) {
 static int startLoraTx(const uint8_t *data, int len, int pendingSlot) {
   uint32_t txTime = 0;
   uint8_t frame[CENTEN_LORA_TX_MAX + 4u];
-  char text[CENTEN_LORA_TX_MAX + 4u];
+  char text[CENTEN_COMMAND_FRAME_SIZE];
   int wireLen;
   if (!loraSwOn || radioTxActive || len <= 0)
     return 0;
-  if (len > (int)sizeof(text) - 1) len = (int)sizeof(text) - 1;
+  if (len >= (int)sizeof(text)) return 0;
   memcpy(text, data, (size_t)len);
   text[len] = 0;
   wireLen = lora_bin_encode_capped(text, frame, CENTEN_LORA_TX_MAX);
-  if (wireLen <= 0) return 0;
+  if (wireLen <= 0) { printf("[TX] invalid or oversized frame\r\n"); return 0; }
   rf_set_transmit_flag(RADIO_FLAG_IDLE);
   if (rf_single_tx_data(frame, (uint8_t)wireLen, &txTime) != RF_OK ||
       centen_radio_spi_failed()) {
@@ -538,6 +548,7 @@ static void serviceRadio(void) {
   if (!loraSwOn) return;
   if (radioTxActive) {
     if (rf_get_transmit_flag() == RADIO_FLAG_TXDONE) {
+      centen_relay_tx_done(now);
       ++relayStats.txDone;
       radioTxFailStreak = 0;
       if (dtuCmdSending) {
@@ -552,6 +563,7 @@ static void serviceRadio(void) {
       }
     } else if (now - radioTxStart < 3000u) return;
     else {
+      centen_relay_cancel();
       radioTxTimeouts++;
       centen_recovery_failed(&rfRecovery, now);
       bootHealth.stable = 0;
@@ -573,6 +585,7 @@ static void serviceRadio(void) {
     if (centen_relay_active()) return;
     radioEnterRx();
   }
+  if (!isInLoraWindow()) return;
   if (radioPowerDirty) {
     if (rf_set_tx_power(localTxPower) != RF_OK || centen_radio_spi_failed()) return;
     radioPowerDirty = 0;
@@ -590,7 +603,10 @@ static void serviceRadio(void) {
       printf("[RAW] expired\r\n");
     } else {
       dtuCmdSending = 1;
-      startLoraTx((uint8_t *)dtuCmdBroadcast, (int)strlen(dtuCmdBroadcast), -1);
+      if (!startLoraTx((uint8_t *)dtuCmdBroadcast, (int)strlen(dtuCmdBroadcast), -1)) {
+        dtuCmdSending = 0;
+        dtuCmdBroadcast[0] = 0;
+      }
       return;
     }
   }
@@ -598,7 +614,10 @@ static void serviceRadio(void) {
     int replaying = centen_relay_active();
     len = centen_relay_next(txData, deviceName, now);
     if (len > 0 && len < (int)CENTEN_RELAY_FRAME_SIZE) {
-      startLoraTx((uint8_t *)txData, len, -1);
+      if (!startLoraTx((uint8_t *)txData, len, -1)) {
+        centen_relay_cancel();
+        if (loraSwOn && !radioRecoverPending) radioEnterRx();
+      }
     } else if (replaying && !centen_relay_active()) {
       radioEnterRx(); /* Last record filtered or oversized. */
     }
@@ -973,7 +992,13 @@ static uint8_t getWorkClockHour(void) {
  *           ??idx 越界??275，无对应窗口??
  * @retval 1=在区间内(可工??, 0=在区间外(应休??
  * ===================================================================== */
+static uint8_t boot_grace(uint32_t duration, uint8_t *finished) {
+  if (!*finished && HAL_GetTick() >= duration) *finished = 1;
+  return !*finished;
+}
+
 static uint8_t isInDtuWindow(void) {
+  static uint8_t finished;
   uint8_t ws = 0;
   uint8_t we = 0;
   uint8_t hour;
@@ -981,8 +1006,8 @@ static uint8_t isInDtuWindow(void) {
   int wt;
 
 #if DTU_WIN_GATE
-  if (HAL_GetTick() < DTU_BOOT_GRACE_MS)
-    return 1; /* 开机/复位后前 10 分钟强制视为在区间内：重启必能通信对时 */
+  if (boot_grace(DTU_BOOT_GRACE_MS, &finished))
+    return 1; /* 开机/复位后前 1 小时强制视为在区间内：重启必能通信对时 */
 #endif
   if (!dtuTimeValid)
     return 1; /* 未拿到网络对时：不做窗口判断，保持常开（窗口判断必须
@@ -1003,18 +1028,19 @@ static uint8_t isInDtuWindow(void) {
 
 /* =====================================================================
  * @brief  当前是否处于 LoRa 开启时间窗内（配置第 3 段控制）
- * @note   开机/复位后前 5 分钟强制视为在窗内（LoRa 必开，不受配置影响）；
+ * @note   开机/复位后前 1 小时强制视为在窗内（LoRa 必开，不受配置影响）；
  *         未对时/无第 3 段字段/idx 越界时保持常开
  * ===================================================================== */
 static uint8_t isInLoraWindow(void) {
+  static uint8_t finished;
   uint8_t ws = 0;
   uint8_t we = 0;
   uint8_t hour;
   uint8_t end;
   int wt;
 
-  if (HAL_GetTick() < LORA_BOOT_GRACE_MS)
-    return 1; /* 开机后前 5 分钟 LoRa 强制开启 */
+  if (boot_grace(LORA_BOOT_GRACE_MS, &finished))
+    return 1; /* 开机后前 1 小时 LoRa 强制开启 */
   if (!dtuTimeValid)
     return 1; /* 未拿到网络对时：不做窗口判断，保持常开（窗口判断必须
                * 以 nettime 为准，RTC 恢复时间有 LSI 漂移不参与判断） */
@@ -1186,7 +1212,7 @@ static void printConfigWindows(void) {
  * ===================================================================== */
 #define RTC_SLEEP_FEED_SEC  5u   /* STOP 期间喂狗唤醒周期（RTC 秒，预算 10 个） */
 #define RTC_WAKE_MARGIN_SEC 60u  /* 下窗唤醒提前量（秒），吸收 RTC 漂移 */
-#define RTC_VALID_MAGIC     0xA55Au /* BKP DR4：RTC 时间已同步标志（跨复位保持） */
+#define RTC_VALID_MAGIC     0xA55Au /* BKP DR6：RTC 时间已同步标志（跨复位保持） */
 #define RTC_RTOFF_TRIES     400000u /* RTOFF 超时上限：正常 ~2 RTCCLK(100μs)，
                                      * 超时说明 RTC 时钟丢失（写会被丢弃） */
 
@@ -1246,7 +1272,7 @@ static void rtc_hw_start(void) {
   NVIC_SetPriority(RTC_Alarm_IRQn, 2u);
   NVIC_EnableIRQ(RTC_Alarm_IRQn);
 
-  if (BKP->DR4 == RTC_VALID_MAGIC) {
+  if (BKP->DR6 == RTC_VALID_MAGIC) {
     rtcTimeValid = 1;
     dtuTimestamp = rtc_read_counter();         /* 跨复位恢复软件时钟（时间戳展示用） */
     dtuSyncTick = HAL_GetTick();
@@ -1274,7 +1300,7 @@ static uint8_t rtc_write_counter(uint32_t ts) {
 static void rtc_sync_from_unix(uint32_t ts) {
   if (!rtc_write_counter(ts))
     return;
-  BKP->DR4 = RTC_VALID_MAGIC;
+  BKP->DR6 = RTC_VALID_MAGIC;
   rtcTimeValid = 1;
 }
 
@@ -2050,6 +2076,13 @@ static uint8_t restoreRelCoord(const char *in, char *out, int outSize) {
 static void cachePendingCommand(const char *deviceId, const char *cmd,
                                 const char *val, uint32_t timeMin) {
   int freeSlot = -1;
+  char candidate[CENTEN_COMMAND_FRAME_SIZE];
+  uint8_t wire[CENTEN_LORA_TX_MAX];
+  if (centen_command_frame(candidate,sizeof(candidate),deviceId,cmd,val) <= 0 ||
+      lora_bin_encode_capped(candidate,wire,sizeof(wire)) <= 0) {
+    printf("[PND] invalid or oversized command\r\n");
+    return;
+  }
 
   /* 时效上限 120 分钟：云端传更大值按 120 处理??=无时效永久缓??*/
   if (timeMin > 120)
@@ -2358,7 +2391,7 @@ static void parseDtuCommand(char *buf) {
     size_t len = val ? strlen(val) : 0;
     if (!loraSwOn) {
       printf("[RAW] off\r\n");
-    } else if (!len || len > FWD_TEXT_MAX || len >= sizeof(dtuCmdBroadcast)) {
+    } else if (!len || len > CENTEN_LORA_TX_MAX - 4u || len >= sizeof(dtuCmdBroadcast)) {
       printf("[RAW] bad len %u\r\n", (unsigned)len);
     } else if (dtuCmdBroadcast[0]) {
       printf("[RAW] busy\r\n");
@@ -3110,9 +3143,9 @@ int main(void) {
 
 
     /* 对时上报触发（事件驱动）：拿到 nettime 后，首条 PING 到达（DTU 已
-     * 连上服务器的端到端证据）立即上报；30 秒兜底到期也照发。
+     * 连上服务器的端到端证据）立即上报；10 秒兜底到期也照发。
      * 统一入队 对时帧 + rst_dtu 告知（如有）+ 开机配置帧（如有） */
-    if (syncReportPending && dtuTimeValid &&
+    if (syncReportPending && dtuTimeValid && DTU_LINK_ON() && dtuQueueCount == 0 &&
         (dtuPingGot || centen_due(HAL_GetTick(), syncReportDue))) {
       syncReportPending = 0;
       batteryValue = GetBatteryPercent();  /* 上报对时前实测一次电量（PA0 分压 ADC） */
@@ -3140,7 +3173,7 @@ int main(void) {
         sendToDtu(porStr, dtuCsqRssi, 0);
         wdgPorBoot = 0;
       }
-      if (dtuRstByCsq) {
+      if (dtuRstByCsq && dtuQueueCount + (configBootSent ? 1u : 0u) < DTU_QUEUE_SIZE) {
         char rstStr[48];
         snprintf(rstStr, sizeof(rstStr), "8|%s|rst_dtu", (char *)deviceName);
         sendToDtu(rstStr, dtuCsqRssi, 0);
@@ -3154,6 +3187,12 @@ int main(void) {
       }
     }
 
+    if (!syncReportPending && dtuRstByCsq && dtuTimeValid && DTU_LINK_ON() && dtuQueueCount < DTU_QUEUE_SIZE) {
+      char line[48];
+      snprintf(line,sizeof(line),"8|%s|rst_dtu",(char *)deviceName);
+      sendToDtu(line,dtuCsqRssi,0);
+      dtuRstByCsq = 0;
+    }
     /* 过期缓存指令清理（每 30 秒扫一遍，time 时效到期不再下发??*/
     /* PING heartbeat is a platform end-to-end indicator only: losing PING
      * does not prove the local DTU is dead, so it never resets the module.
@@ -3196,7 +3235,7 @@ int main(void) {
        * 任何有效 LoRa 帧 → 经 DTU 上报识别帧 8|dev|DTUSILENT|静默秒数|，
        * 然后重新计时；再静默 10 分钟则再次上报。
        * 窗外或手动 lorasw|0 关射频期间不计时，恢复后从零重算 */
-      if (inLoraWin && loraSwOn) {
+      if (inLoraWin && loraSwOn && !radioTxActive && !centen_relay_active()) {
         if (loraLastRxTick == 0u) {
           loraLastRxTick = HAL_GetTick();          /* 开机首次检查先建立基准 */
         } else {
@@ -3251,7 +3290,7 @@ int main(void) {
       }
 
       /* LoRa 开关窗（第 3 段）：进出窗边沿自动开/关射频 */
-      if (inLoraWin != prevLoraWin) {
+      if (inLoraWin != prevLoraWin && !radioTxActive) {
         if (inLoraWin) {
           printf("[LORA窗] on\r\n");
           if (!loraSwOn)
@@ -3298,6 +3337,7 @@ int main(void) {
         } else {
           printf("[DTU窗] off：清队列 %u 条，DTU 断电\r\n",
                  (unsigned)dtuQueueCount);
+          syncReportPending = 0; /* next nettime will schedule a fresh report */
           dtuQueueCount = 0; dtuQueueHead = dtuQueueTail = 0;
           dtuQueryStage = dtuQueryPending = 0;
           dtuNetTimeFailCount = 0;

@@ -93,7 +93,7 @@ class Flash:
 
 # Cut after erase and EVERY halfword, including each half of the final commit.
 for active, inactive in ((A, B), (B, A)):
-    for cut in range(69):
+    for cut in range(77):
         c = cpu()
         c.cpu.mem_write(A, b'\xff' * 2048)
         c.cpu.mem_write(active, settings(10, '20,0M,0M', 'v3-107', 8))
@@ -107,14 +107,14 @@ for active, inactive in ((A, B), (B, A)):
         c.call('flash_save_all', stopped=True)
         check(flash.interrupted, f'cut {cut} was not reached')
         values = load(c)
-        expected = ('30,0M,0M', 'v3-108', 7) if cut == 68 else ('20,0M,0M', 'v3-107', 8)
+        expected = ('30,0M,0M', 'v3-108', 7) if cut == 76 else ('20,0M,0M', 'v3-107', 8)
         check(values == expected, f'mixed snapshot at page {active:x}, cut {cut}: {values}')
         check(c.call('centen_settings_valid', active), 'old snapshot erased')
-scenarios.append('138 halfword/erase power-loss cutpoints, both page directions')
+scenarios.append('154 halfword/erase power-loss cutpoints, both page directions')
 
 # The first V2 save must protect the previous V1 identity through every cut.
 for active, inactive in ((A, B), (B, A)):
-    for cut in range(69):
+    for cut in range(77):
         c = cpu()
         c.cpu.mem_write(A, b'\xff' * 2048)
         c.cpu.mem_write(active, legacy(10))
@@ -123,13 +123,13 @@ for active, inactive in ((A, B), (B, A)):
         c.write('localTxPower', 7, 1)
         f = Flash(c, cut=cut)
         c.call('flash_save_all', stopped=True)
-        expected = ('30,0M,0M', 'v3-108', 7) if cut == 68 else ('20,0M,0M', 'v3-107', 8)
+        expected = ('30,0M,0M', 'v3-108', 7) if cut == 76 else ('20,0M,0M', 'v3-107', 8)
         check(load(c) == expected, f'migration mixed identity at {active:x}/{cut}')
         check(c.call('centen_record_valid', active), 'V1 source erased during migration')
-scenarios.append('138 additional cutpoints during V1-to-V2 migration')
+scenarios.append('154 additional cutpoints during V1-to-V2 migration')
 
 # Program errors must preserve the previous active snapshot and report failure.
-for error in (1, 25, 50, 51, 52, 58, 59, 60, 66, 67, 68):
+for error in (1, 25, 50, 51, 52, 58, 59, 60, 66, 67, 68, 74, 75, 76):
     c = cpu()
     c.cpu.mem_write(A, b'\xff' * 2048)
     c.cpu.mem_write(A, settings(1, '20,0M,0M', 'v3-107', 8))
@@ -293,7 +293,7 @@ check(not c.reset and not c.read('radioRecoverPending', 1), 'manual RF off did n
 # Work-window closure also suspends escalation, without discarding its budget.
 c = cpu(); rf_hardware(c, 1)
 c.text('configStr', '30,00,00')
-c.now = 180000
+c.now = 3600001
 feed(c, 'config,nettime,ok,2026,11,26,12,0,0,0')
 for _ in range(20): c.call('scheduleRadioRecovery')
 c.call('serviceRadio')
@@ -324,20 +324,26 @@ for i in range(3):
     c.call('serviceUartRecovery', stopped=(i == 2))
 check(c.reset and c.read(BKP + 16) == 2, 'persistent UART failure did not escalate')
 
-# A network outage only backs off DTU resets. A non-responsive local modem
-# has a separate escalation and is not blocked by a long network cooldown.
+# Current firmware resets a non-responsive local modem with bounded backoff.
+# A network outage alone is never a reason for an MCU reboot.
 c = cpu()
-for i in range(6):
+for i in range(7):
     c.now = max(c.now, c.read('dtuNextAutoReset'))
-    check(c.call('dtuAutomaticReset', 0) == 1, 'network reset not attempted')
-    check(c.call('dtuAutomaticReset', 0) == 0, 'network reset ignored cooldown')
-check(not c.reset, 'network outage reset the MCU')
-check(c.read('dtuNextAutoReset') - c.now == 1800000, 'network backoff not capped')
-for i in range(4):
-    c.now = (c.now + 180001) & 0xffffffff
-    c.call('dtuAutomaticReset', 1, stopped=(i == 3))
-check(c.reset and c.read(BKP + 16) == 3, 'unresponsive DTU did not escalate')
-scenarios.append('real UART rebuild, persistent UART escalation, network-only backoff and unresponsive DTU escalation')
+    check(c.call('dtuAutomaticReset') == 1, 'local reset not attempted')
+    check(c.call('dtuAutomaticReset') == 0, 'local reset ignored cooldown')
+    check(c.read('dtuNextAutoReset') - c.now == min(180000 << i,3600000), 'DTU backoff')
+check(not c.reset, 'modem recovery reset the MCU')
+scenarios.append('UART rebuild, persistent UART escalation and DTU local-reset cooldown')
+
+# A retained RTC marker must survive both watchdog bookkeeping and a fault reset.
+c=cpu()
+c.call('rtc_sync_from_unix',1798761600)
+check(c.read(BKP+24,2)==0xa55a,'RTC marker not set')
+c.call('wdg_capture_boot')
+check(c.read(BKP+24,2)==0xa55a,'watchdog overwrote RTC marker')
+c.call('recoveryReboot',2,stopped=True)
+check(c.read(BKP+24,2)==0xa55a and c.read(BKP+16,2)==2,'RTC marker and cause overlap')
+scenarios.append('independent RTC and reset-cause registers')
 
 result = {'checks': checks, 'scenarios': scenarios, 'image': str(IMAGE),
           'limits': 'Mocked hardware and controlled ticks; no physical brownout, RF or board watchdog validation'}

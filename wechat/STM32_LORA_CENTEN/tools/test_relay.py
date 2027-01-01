@@ -4,6 +4,7 @@ from binascii import crc_hqx
 import struct
 import sys
 from arm_test_cpu import ArmCPU
+from relay_wire import decode_tx
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'build/test-image/CENTEN.axf'
@@ -16,12 +17,17 @@ def packet(text):
     return data + struct.pack('<H', crc_hqx(data, 0xffff))
 
 
+codec = ArmCPU(IMAGE)
+codec.init_runtime()
+
 class Gateway(ArmCPU):
     def __init__(self):
         super().__init__(IMAGE)
         self.init_runtime()
+        self.write('loraSwOn',0,1)  # Keil optimizes this initialized boolean as inverted storage
         self.text('deviceName', NAME)
         self.sent = []
+        self.write('sidSeeded',1,1)  # Deterministic ID for wrap tests
         self.rx = 0
         self.on('rf_single_tx_data', self.transmit)
         self.on('rf_enter_continous_rx', self.listen)
@@ -35,8 +41,9 @@ class Gateway(ArmCPU):
 
     def transmit(self):
         data = bytes(self.cpu.mem_read(self.arg(0), self.arg(1)))
-        text = data[:-3].decode('ascii')
-        assert data == packet(text) and len(data) <= 36
+        text = decode_tx(codec,data)
+        if text.startswith('3|'):
+            assert data[0] == 0xA3 and len(data) == 8+len(text.split('|',4)[4])
         self.sent.append(text)
         self.ret()
 
@@ -47,6 +54,7 @@ class Gateway(ArmCPU):
         p = self.address('RxDoneParams')
         self.cpu.mem_write(p, data)
         self.write(p + 283, len(data), 2)
+        self.cpu.mem_write(p+1311,struct.pack('<Bf',156,7.0))
         self.call('rf_set_recv_flag', 2)
         self.call('OnSlave')
 
@@ -81,13 +89,13 @@ def decode(frames, sid='1'):
         tag, batch, rec, part, payload = text.split('|', 4)
         i, n = map(int, part.split('/'))
         assert (tag, batch, rec) == ('3', sid, codes[len(result) % 36])
-        assert i == index and 1 <= i <= n <= 6
-        assert 0 < len(payload) <= 22 and (i == n or len(payload) == 22)
+        assert i == index and 1 <= i <= n <= 5
+        assert 0 < len(payload) <= 28 and (i == n or len(payload) == 28)
         body += payload
         index += 1
         if i == n:
             assert len(body) < 120
-            result.append(body)
+            result.append(body.replace(' rrssi=-100 rsnr=7',''))
             body, index = '', 1
     assert not body
     return result
@@ -101,15 +109,23 @@ g.service(5001)
 assert not g.sent
 g.now = 0xffffff00
 g.receive('find')
+first=(g.read('nameDue')-g.now)&0xffffffff
+assert 3000 <= first <= 6000
 g.service(1999)
-assert not g.sent
 g.receive('find')
-g.service(1999)
+g.service(first-2000)
 assert not g.sent
-g.service(3001)
+g.service(1)
 assert g.sent == ['name|' + NAME] and not g.read('dtuQueueCount', 1)
 g.done()
-assert g.rx == 2  # CRC drop and name TXDONE
+gap=(g.read('nameDue')-g.now)&0xffffffff
+assert 1000 <= gap <= 3000
+g.service(gap-1)
+assert len(g.sent)==1
+g.service(1)
+assert g.sent == ['name|' + NAME]*2
+g.done()
+assert g.rx == 3
 assert not g.drain()
 
 g = Gateway()
@@ -178,9 +194,9 @@ g.service(2999)
 assert len(g.sent) == 2
 g.service(1)  # timeout, no retransmission
 g.service()
-assert len(g.sent) == 3 and '3/3|' in g.sent[-1]
-g.done()
-assert g.rx == 1 and not g.drain()
+assert len(g.sent) == 2 and g.call('centen_relay_count')==1
+assert decode(g.drain(),'2')[0].startswith('8|dev|' + 'x'*32)
+assert not g.drain()
 
 g = Gateway()
 for batch, size in enumerate([9, 36], 1):
@@ -188,7 +204,7 @@ for batch, size in enumerate([9, 36], 1):
     rows = ['6|dev|%03d|%s' % (i, 'a' * size) for i in range(110)]
     for row in rows:
         g.receive(row)
-    kept = min(100, 3200 // (len(rows[0]) + 5))
+    kept = min(100, 3200 // (len(rows[0]) + len(' rrssi=-100 rsnr=7') + 5))
     assert decode(g.drain(), str(batch)) == [r + ' dev=' + NAME + ' t=' + str(boot_t) for r in reversed(rows[-kept:])]
 
 # ESP32 has 120 bytes including NUL. Never transmit an incomplete suffix.
@@ -200,6 +216,7 @@ row = '8|dev|' + 'x' * (119 - len(suffix) - 6)
 g.receive(row)
 g.receive(row + 'x')
 assert decode(g.drain()) == [row + suffix] and g.rx == 1
+assert g.call('centen_relay_count') == 1  # 120 bytes rejected, still buffered
 assert g.read('dtuQueueCount', 1) == 2
 
 # Filter in reverse insertion order, preserving original time, IDs and DTU data.
@@ -324,7 +341,13 @@ assert [r.split(' dev=')[0] for r in decode(g.drain(POLL+'|2'))]==[
 g=Gateway()
 for i in range(140):
     g.receive('2|v3-%d|%d|80|'%(i%10,i))
-assert g.call('centen_relay_count')==100
+used = kept = 0
+for i in reversed(range(140)):
+    span = 5+len('2|v3-%d|%d|80| rrssi=-100 rsnr=7' % (i%10,i))
+    if used+span>3200 or kept>=100: break
+    kept+=1
+    used+=span
+assert g.call('centen_relay_count') == kept, (kept,g.call('centen_relay_count'))
 assert [r.split(' dev=')[0] for r in decode(g.drain(POLL+'|2'))]==[
     '2|v3-%d|%d|80|'%(i%10,i) for i in range(139,119,-1)]
 assert not g.call('centen_relay_count')

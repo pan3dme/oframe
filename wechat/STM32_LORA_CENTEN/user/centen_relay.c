@@ -20,7 +20,14 @@ uint16_t centen_relay_count(void) { return count; }
 static uint32_t nameDue, nextTx;
 static uint32_t nameRng;
 static uint8_t namePending, nameLeft, remaining, importantOnly, sid, rec, offset, length;
-static uint8_t statusPending;
+static uint8_t statusPending, sentBytes, nameInFlight, sidSeeded;
+static void next_sid(uint32_t now) {
+    if (!sidSeeded) {
+        sid = (uint8_t)((HAL_GetUIDw0() ^ HAL_GetUIDw1() ^ HAL_GetUIDw2() ^ now) % 36u);
+        sidSeeded = 1;
+    }
+    sid = (uint8_t)((sid + 1u) % 36u);
+}
 static char record[RECORD_SIZE];
 static const char codes[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -126,7 +133,7 @@ void centen_relay_time_sync(uint32_t epochNow, uint32_t localNowSec)
 
 int centen_relay_active(void)
 {
-    return remaining || offset || statusPending;
+    return remaining || offset || statusPending || sentBytes;
 }
 
 static uint32_t next_rand(void)
@@ -141,8 +148,25 @@ static uint32_t next_rand(void)
 
 void centen_relay_cancel(void)
 {
-    /* Keep queued records across RF sleep/recovery, discard the in-flight one. */
+    /* Unconfirmed records remain in the ring across radio sleep and recovery. */
+    nameInFlight = sentBytes = 0;
     namePending = nameLeft = remaining = offset = statusPending = 0;
+}
+
+/* dev/t are mandatory; retain first-hop signal only if the entire suffix fits. */
+static uint8_t format_record(unsigned n, const char *name, uint32_t epoch) {
+    char mandatory[32];
+    int len = snprintf(mandatory,sizeof(mandatory)," dev=%s t=%lu",name,(unsigned long)epoch);
+    if (len < 0 || len >= (int)sizeof(mandatory)) return 0;
+    record[n] = 0;
+    if (n + (unsigned)len >= sizeof(record)) {
+        char *sig = strstr(record," rrssi=");
+        if (!sig) return 0;
+        n = (unsigned)(sig-record);
+        if (n + (unsigned)len >= sizeof(record)) return 0;
+    }
+    memcpy(record+n,mandatory,(unsigned)len+1u);
+    return (uint8_t)(n+(unsigned)len);
 }
 
 /* A read8 request peeks at the newest own type 8, without consuming the
@@ -151,7 +175,7 @@ int centen_relay_read_status(const char *name, uint32_t now)
 {
     unsigned pos = head, found = CACHE_BYTES, i, j;
     size_t len = strlen(name);
-    if (centen_relay_active()) return 0;
+    if (centen_relay_active() || nameInFlight) return 0;
     for (i = 0; i < count; ++i) {
         unsigned n = cache[pos] & 0x7Fu;
         if (n > len+3 && cache[(pos+5u)%CACHE_BYTES] == '8' &&
@@ -165,12 +189,10 @@ int centen_relay_read_status(const char *name, uint32_t now)
     if (found == CACHE_BYTES) return 0;
     unsigned n = cache[found] & 0x7Fu;
     for (i = 0; i < n; ++i) record[i] = cache[(found+5u+i)%CACHE_BYTES];
-    int extra = snprintf(record+n,sizeof(record)-n," dev=%s t=%lu",name,
-                         (unsigned long)cache_read_u32(found+1u));
-    if (extra < 0 || (size_t)extra >= sizeof(record)-n) return 0;
-    length = (uint8_t)(n+extra);
+    length = format_record(n,name,cache_read_u32(found+1u));
+    if (!length) return 0;
     namePending = nameLeft = rec = 0;
-    sid = (sid+1u)%36u;
+    next_sid(now);
     statusPending = 1;
     nextTx = now;
     return 1;
@@ -270,6 +292,7 @@ int centen_relay_control(const char *text, const char *name, uint32_t now)
 {
     size_t n = strlen(name);
     if (!strcmp(text, "find")) {
+        if (namePending || nameInFlight || centen_relay_active()) return 1;
         /* Mix the chip ID and tick so simultaneous listeners spread replies.
          * Reply twice: first at 3~6s, second 1~3s after the first. */
         nameRng = HAL_GetUIDw0() ^ HAL_GetUIDw1() ^ HAL_GetUIDw2() ^ now;
@@ -282,9 +305,9 @@ int centen_relay_control(const char *text, const char *name, uint32_t now)
     }
     if (n && !strncmp(text, name, n) &&
         (!strcmp(text + n, "|pull") || !strcmp(text + n, "|pull|125") || !strcmp(text + n, "|pull|2"))) {
-        if (!centen_relay_active()) {
+        if (!centen_relay_active() && !nameInFlight) {
             namePending = nameLeft = 0;
-            sid = (sid + 1u) % 36u;
+            next_sid(now);
             rec = 0;
             importantOnly = !strcmp(text + n, "|pull|125");
             pairMode = !strcmp(text + n, "|pull|2");
@@ -301,7 +324,7 @@ int centen_relay_control(const char *text, const char *name, uint32_t now)
 /* Locate the last record belonging to this pull. At most 100 length bytes
  * are visited, so the ring needs no reverse index or extra per-record storage.
  * Usually RX is off during replay. Keep any later arrivals for the next pull. */
-static unsigned pop_newest(uint32_t *epoch)
+static unsigned newest(uint32_t *epoch, int consume)
 {
     unsigned i, start = 0, pos, n, span;
     for (i = 1; i < remaining; ++i)
@@ -309,9 +332,12 @@ static unsigned pop_newest(uint32_t *epoch)
     pos = (head + start) % CACHE_BYTES;
     n = cache[pos] & 0x7Fu;
     span = 5u + n;
-    *epoch = cache_read_u32(pos + 1u);
-    for (i = 0; i < n; ++i)
-        record[i] = cache[(pos + 5u + i) % CACHE_BYTES];
+    if (!consume) {
+        *epoch = cache_read_u32(pos + 1u);
+        for (i = 0; i < n; ++i)
+            record[i] = cache[(pos + 5u + i) % CACHE_BYTES];
+        return n;
+    }
     for (i = start + span; i < used; ++i)
         cache[(head + i - span) % CACHE_BYTES] = cache[(head + i) % CACHE_BYTES];
     used -= span;
@@ -320,56 +346,67 @@ static unsigned pop_newest(uint32_t *epoch)
     return n;
 }
 
-/* Called only with the radio idle. Consume one attempt per fragment, including
- * timeouts. The radio owner serializes TX and restores RX after the last one. */
+/* Only TXDONE advances the cursor. A failed transaction is retried by the next pull. */
+void centen_relay_tx_done(uint32_t now) {
+    if (nameInFlight) {
+        nameInFlight = 0;
+        if (nameLeft && --nameLeft) {
+            nameDue = now + 1000u + next_rand() % 2001u;
+            namePending = 1;
+        }
+    }
+    if (!sentBytes) return;
+    offset += sentBytes;
+    sentBytes = 0;
+    if (offset == length) {
+        if (!statusPending && remaining) newest(NULL,1);
+        statusPending = offset = 0;
+        rec = (uint8_t)((rec+1u)%36u);
+    }
+}
+
 int centen_relay_next(char *out, const char *name, uint32_t now)
 {
     unsigned part, parts, bytes;
+    int header;
+    if (sentBytes || nameInFlight) return 0;
     if (!centen_relay_active()) {
-        if (!namePending || !centen_due(now, nameDue)) return 0;
+        if (!namePending || !centen_due(now,nameDue)) return 0;
         namePending = 0;
-        if (nameLeft > 1u) {
-            --nameLeft;
-            nameDue = now + 1000u + next_rand() % 2001u;
-            namePending = 1;
-        } else {
-            nameLeft = 0;
-        }
-        return snprintf(out, CENTEN_RELAY_FRAME_SIZE, "name|%s", name);
+        nameInFlight = 1;
+        return snprintf(out,CENTEN_RELAY_FRAME_SIZE,"name|%s",name);
     }
-    if (!centen_due(now, nextTx)) return 0;
+    if (!centen_due(now,nextTx)) return 0;
     while (!offset && !statusPending) {
         uint32_t epoch;
         unsigned n;
-        int suffix;
         if (!remaining) return 0;
-        n = pop_newest(&epoch);
-        if (pairMode && !pairKeep[pairIndex++]) continue;
-        if (importantOnly && (n < 2 || record[1] != '|' ||
-            (record[0] != '1' && record[0] != '2' && record[0] != '5'))) continue;
-        suffix = snprintf(record + n, sizeof(record) - n, " dev=%s t=%lu",
-                          name, (unsigned long)epoch);
-        if (suffix < 0 || (size_t)suffix >= sizeof(record) - n) {
-            printf("[ONE] skip oversized record\r\n");
+        n = newest(&epoch,0);
+        if ((pairMode && !pairKeep[pairIndex++]) ||
+            (importantOnly && (n < 2 || record[1] != '|' ||
+             (record[0]!='1' && record[0]!='2' && record[0]!='5')))) {
+            newest(NULL,1);
             continue;
         }
-        length = n + suffix;
-        break;
+        length = format_record(n,name,epoch);
+        if (length) break;
+        /* Exclude just this row from this pass; keep it for a later pull. */
+        --remaining;
+        printf("[ONE] oversized record retained\r\n");
     }
-    statusPending = 0;
     part = offset / CHUNK + 1u;
     parts = (length + CHUNK - 1u) / CHUNK;
     bytes = length - offset;
     if (bytes > CHUNK) bytes = CHUNK;
-    /* Fixed 10-byte header. Up to six parts, with decimal one-digit indices. */
-    snprintf(out, CENTEN_RELAY_FRAME_SIZE, "3|%c|%c|%u/%u|", codes[sid], codes[rec], part, parts);
-    memcpy(out + 10, record + offset, bytes);
-    out[10 + bytes] = 0;
-    offset += bytes;
-    if (offset == length) {
-        offset = 0;
-        rec = (rec + 1u) % 36u;
+    header = snprintf(out,CENTEN_RELAY_FRAME_SIZE,"3|%c|%c|%u/%u|",
+                      codes[sid],codes[rec],part,parts);
+    if (header != 10 || (unsigned)header + bytes >= CENTEN_RELAY_FRAME_SIZE) {
+        centen_relay_cancel();
+        return 0;
     }
+    memcpy(out+header,record+offset,bytes);
+    out[header+bytes] = 0;
+    sentBytes = (uint8_t)bytes;
     nextTx = now + GAP_MS;
-    return (int)(10u + bytes);
+    return header + (int)bytes;
 }

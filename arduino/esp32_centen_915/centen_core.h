@@ -78,7 +78,7 @@ void centen_on_lora_tx_done(void);
 void centen_on_lora_tx_timeout(void);
 
 /* Implemented by centen_radio.cpp. */
-void centenRadioSend(const uint8_t *data, uint16_t len);
+bool centenRadioSend(const uint8_t *data, uint16_t len);
 void centenRadioWake(void);
 void centenRadioSleep(void);
 void centenRadioSetPower(uint8_t power);
@@ -92,7 +92,10 @@ const char *centen_device_name(void);
 P10~100ؤ100	1 DTU � cache �nvE */
 uint16_t centen_cache_limit(void);
 uint16_t centen_cache_count(void);
-void centen_pair_begin(void);
+void centen_pair_begin(bool pairOnly);
+void centen_replay_confirm(void);
+void centen_replay_finish(void);
+void centen_clear_force(void);
 bool centen_pair_next(char *buf, size_t size, uint32_t *epoch,
                       int16_t *rssi, int16_t *snr);
 /* BLE 广播名（设备名+频段后缀），让小程序用它作 deviceId 发的命令也能被识别。 */

@@ -2,7 +2,7 @@
 from pathlib import Path
 import struct
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_WRITE
-from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC
+from unicorn.arm_const import UC_ARM_REG_XPSR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC
 
 REGS = [UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3]
 
@@ -36,7 +36,10 @@ class ArmCPU:
         self.watchdog_writes = []
         self.calls = []
         self.cpu.hook_add(UC_HOOK_CODE, self._code)
-        self.cpu.hook_add(UC_HOOK_MEM_WRITE, self._write)
+        # Only observe the two registers we actually emulate. Hooking ordinary
+        # stack stores disrupts ARM Thumb IT blocks in Unicorn 2.1 on Windows.
+        for reg in (0x40003000,0xe000ed0c):
+            self.cpu.hook_add(UC_HOOK_MEM_WRITE,self._write,begin=reg,end=reg+3)
         self.on('HAL_GetTick', lambda: self.ret(self.now))
         self.on('HAL_Delay', self._delay)
         self.on('fputc', self._print)
@@ -80,6 +83,8 @@ class ArmCPU:
         self.cpu.reg_write(UC_ARM_REG_PC, self.cpu.reg_read(UC_ARM_REG_LR))
 
     def call(self, name, *args, stopped=False):
+        # Each call is a fresh function entry, never inside the previous IT block.
+        self.cpu.reg_write(UC_ARM_REG_XPSR, 1 << 24)
         for reg, value in zip(REGS, args):
             self.cpu.reg_write(reg, value & 0xffffffff)
         for i, value in enumerate(args[4:]):

@@ -405,6 +405,12 @@ class CentenAliyunClient(threading.Thread):
     def run(self):
         backoff = 2.0
         while not self._stop.is_set():
+            # Only gate the relay MQTT session. Linux Wi-Fi, SSH and local BLE remain available.
+            if not self.core.cloud_allowed:
+                if self._connected:
+                    self._drop('')
+                self._stop.wait(0.5)
+                continue
             if not self._connected:
                 try:
                     self._connect()

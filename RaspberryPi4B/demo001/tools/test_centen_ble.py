@@ -211,6 +211,9 @@ class RelayTest(unittest.TestCase):
             self.assertIn('[ALLINFO] name|%s rssi=%d snr=%d' % (name,rssi,snr), self.sent)
         self.now += 7100
         c.service_getallinfo()
+        self.assertTrue(c.get_all_info_active)
+        self.now += 3000
+        c.service_getallinfo()
         for _ in range(10):
             self.tick()
             self.idle()
@@ -362,7 +365,10 @@ class RelayTest(unittest.TestCase):
         self.c.poll_radio()
         self.assertEqual(actions[-1],'rx_done')
         self.assertEqual(self.c.found_names,[dict(name='v3-111',rssi=-75,snr=7)])
-        self.now += 501
+        self.now += 3499
+        self.c.service_getallinfo()
+        self.assertTrue(self.c.get_all_info_active)
+        self.now += 1
         self.c.service_getallinfo()
         self.assertIn('{"cmd":"rlist","info":[["v3-111",-75,7]]}',self.c.ble_force_queue)
 

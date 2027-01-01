@@ -1,5 +1,7 @@
 """Offline protocol test. No radio hardware."""
 import json
+from types import SimpleNamespace
+from crowui.centen_core import decode_wire
 import unittest
 from crowui.centen_core import CentenCore, select_pull_pair, encode_wire
 
@@ -43,10 +45,12 @@ class PullTest(unittest.TestCase):
         c.on_lora_rx(encode_wire('v3-108|pull|2'),-88,4)
         c._cache_lora_rx('[LORA RX] 2|new|99|1 dev=v3-108 t=0')
         wire=[]
-        c.send_lora_now=wire.append
+        c.radio = SimpleNamespace(send_frame=lambda data:wire.append(decode_wire(data)[0]),wake=lambda:None)
         for i in range(80):
             c.now_ms=lambda:10000+i*300
             c.service_onebyone()
+            if c.radio_tx_active:
+                c.on_lora_tx_done()
             if not c.one_by_one_active:
                 break
         self.assertFalse(c.one_by_one_active)
@@ -69,6 +73,10 @@ class PullTest(unittest.TestCase):
                 req['filter']=filt
             self.assertTrue(self.c.process_command_frame(json.dumps(req),True))
             self.assertEqual(self.c.callname_send_text,'v3-107|pull'+suffix)
+            self.c.process_command_frame(json.dumps({'cmd':'scan'}),True)
+            self.assertIn('[SCAN] busy/off',self.c.ble_reply_queue)
+            self.assertEqual(self.c.callname_send_text,'v3-107|pull'+suffix)
+            self.c.callname_send_pending=0
         self.assertIsNone(self.c.parse_command('{"cmd":"pull","filter":"12"}',True))
         self.c.callname_send_pending=0
         self.assertTrue(self.c.process_command_frame('{"cmd":"raw","value":"v3-107|pull|2"}',True))

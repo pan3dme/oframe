@@ -17,7 +17,7 @@ $compiler = 'armcc.exe'
 if ($useAc6) {
     $compiler = 'armclang.exe'
     $compileArgs = @('--target=arm-arm-none-eabi','-mcpu=cortex-m3','-mthumb','-mfloat-abi=soft','-std=c99','-Oz','-g','-ffunction-sections','-fdata-sections','-fshort-enums','-fshort-wchar','-D__MICROLIB','-DUSE_HAL_DRIVER','-DSTM32F103xB','-Wno-invalid-source-encoding')
-    if ($TestImage) { $compileArgs += '-fno-inline-functions' }
+    if ($TestImage) { $compileArgs += @('-fno-inline-functions', '-DCENTEN_CODEC_TEST') }
 }
 foreach ($includeDir in $includeDirs) { $compileArgs += @('-I', $includeDir) }
 $objects = @()
@@ -47,7 +47,9 @@ LR_IROM1 0x08000000 0x0000F800 {
   RW_IRAM1 0x20000000 0x00005000 { .ANY (+RW +ZI) }
 }
 '@ | Set-Content -LiteralPath $scatterPath -Encoding ascii
-$output = & (Join-Path $CompilerBin 'armlink.exe') '--cpu' 'Cortex-M3' @objects '--library_type=microlib' '--strict' '--scatter' $scatterPath '--summary_stderr' '--info' 'summarysizes' '--map' '--xref' '--callgraph' '--symbols' '--list' (Join-Path $buildRoot 'CENTEN.map') '-o' (Join-Path $buildRoot 'CENTEN.axf') 2>&1
+$extraLink = @()
+if ($TestImage -and $useAc6) { $extraLink = @('--keep=main.o(.text.test_encode)', '--keep=main.o(.text.test_decode)') }
+$output = & (Join-Path $CompilerBin 'armlink.exe') @extraLink '--cpu' 'Cortex-M3' @objects '--library_type=microlib' '--strict' '--scatter' $scatterPath '--summary_stderr' '--info' 'summarysizes' '--map' '--xref' '--callgraph' '--symbols' '--list' (Join-Path $buildRoot 'CENTEN.map') '-o' (Join-Path $buildRoot 'CENTEN.axf') 2>&1
 $output | ForEach-Object { $log.Add([string]$_); Write-Output $_ }
 if ($LASTEXITCODE -ne 0) { throw 'Link failed' }
 & (Join-Path $CompilerBin 'fromelf.exe') '--i32combined' '--output' (Join-Path $buildRoot 'CENTEN.hex') (Join-Path $buildRoot 'CENTEN.axf')

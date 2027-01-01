@@ -1,0 +1,3 @@
+﻿Warning: A1950W: The legacy armasm assembler is deprecated. Consider using the armclang integrated assembler instead.
+0 Errors, 1 Warning
+Program Size: Code=40404 RO-data=4792 RW-data=192 ZI-data=5840  

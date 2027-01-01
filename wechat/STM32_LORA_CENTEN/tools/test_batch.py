@@ -5,6 +5,7 @@ import sys
 from binascii import crc_hqx
 from pathlib import Path
 from arm_test_cpu import ArmCPU
+from relay_wire import decode_tx
 
 IMAGE = Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).resolve().parents[1]/'build/test-image/CENTEN.axf'
 NAME = 'v3-108'
@@ -15,10 +16,14 @@ def packet(text):
     data=text.encode('ascii')+b'\0'
     return data+struct.pack('<H',crc_hqx(data,0xffff))
 
+codec = ArmCPU(IMAGE)
+codec.init_runtime()
+
 class Gateway(ArmCPU):
     def __init__(self):
         super().__init__(IMAGE)
         self.init_runtime()
+        self.write('loraSwOn',0,1)  # Keil optimizes this initialized boolean as inverted storage
         self.text('deviceName',NAME)
         self.sent=[]
         self.on('rf_single_tx_data',self.tx)
@@ -26,8 +31,7 @@ class Gateway(ArmCPU):
 
     def tx(self):
         data=bytes(self.cpu.mem_read(self.arg(0),self.arg(1)))
-        text=data[:-3].decode()
-        assert packet(text)==data and len(data)<=36
+        text=decode_tx(codec,data)
         self.sent.append(text)
         self.ret()
 

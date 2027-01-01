@@ -69,7 +69,7 @@ static bool gTimerWake = false;      /* booted from timer deep sleep */
 static CentenOledSleepFn gOledSleepSink = nullptr;
 void centen_set_oled_sleep_sink(CentenOledSleepFn fn) { gOledSleepSink = fn; }
 static uint32_t gSeq = 0;
-static uint32_t gBootMs = 0;
+
 
 /* WiFi STA 配网（仅 ESP32）：SSID/密码存 NVS，开机自动重连，状态经 [WIFI] 回包上报。 */
 static char gWifiSsid[64] = "";
@@ -100,7 +100,7 @@ static bool gCenterValid = false;
 
 static bool gTimeValid = false;   /* real timestamp from DTU/app */
 static uint32_t gNetTime = 0;
-static uint32_t gNetTick = 0;
+static int64_t gNetUs = 0;
 /* Legacy STM32/DTU time base: network time is returned as local wall-clock
  * (UTC+8) and converted as if UTC. Server formats relay tm as UTC and the app
  * parses that string as local, so NTP true-UTC must be shifted to match. */
@@ -195,6 +195,9 @@ static uint8_t gCallnameLeft = 0;
 static uint32_t gCallnameDue = 0;
 
 /* 蓝牙 getallinfo：发 callname(find) 后开 10s 窗口，收集其它中继回发的 name|<dev>。 */
+static constexpr uint32_t FIND_COLLECT_MS = 10000UL;
+static bool gFindTx, gNameTx, gFragmentTx;
+static uint32_t gCallnameQueuedAt;
 static uint8_t gGetAllInfoActive = 0;
 static uint32_t gGetAllInfoUntil = 0;
 static uint8_t gCallnameSendPending = 0;   /* 1=发callname 2=发gCallnameSendText，radio空闲时由service发 */
@@ -210,13 +213,13 @@ static uint8_t gFoundCount = 0;
 
 /* ===== onebyone 缓存转发：分片发送 + 接收重组（类型 3）=====
  * 发送帧: 3|<sid>|<rec>|<idx>/<cnt>|<payload>
- *   sid=批次(1字符) rec=记录号(1字符) idx/cnt=第几片/共几片 payload=本片数据(<=22字节)
+ *   sid=批次(1字符) rec=记录号(1字符) idx/cnt=第几片/共几片 payload=本片数据(1..28字节)
  * 接收端按 (sid,rec) 重组，集齐 cnt 片后输出一条完整记录；超时未集齐则丢弃跳过。
  * 底层已有 CRC16 逐帧校验，错帧直接丢弃，不进重组表。 */
 #define CACHE_REPLAY_TAG        '3'        /* 转发帧类型：1=定位 2=对时，3 未占用 */
 #define RELAY_CHUNK_MAX         28u        /* 每片 payload 上限（二进制帧 2+4+28+2=36 字节） */
 #define RELAY_SLOTS             8u         /* 并发重组槽（不同 rec） */
-#define RELAY_TIMEOUT_MS        3000UL     /* 单条记录重组超时 */
+#define RELAY_TIMEOUT_MS        6000UL     /* 单条记录重组超时 */
 #define RELAY_SEND_GAP_MS       250UL      /* 片间隔 */
 #define RELAY_TEXT_MAX          120u       /* 单条记录重组后最大长度 */
 
@@ -227,7 +230,7 @@ typedef struct {
     uint8_t  cnt;                          /* 总片数 */
     uint8_t  lens[8];                      /* 每片长度，0=未收到 */
     uint32_t stamp;                        /* 最后收到时间 */
-    char     text[RELAY_TEXT_MAX];         /* 重组缓冲 */
+    char     text[8u * RELAY_CHUNK_MAX];         /* 重组缓冲 */
 } RelayReasm;
 
 static CentenCachePop gCachePop = NULL;
@@ -249,6 +252,21 @@ static uint8_t gRelaySendRec = 0;          /* 当前记录号 */
 
 /* 接收端重组表 */
 static RelayReasm gRelayReasm[RELAY_SLOTS];
+static char gExpectedRelay[16];
+static uint32_t gExpectedTick;
+static bool replay_busy() {
+    return gExpectedRelay[0] && millis()-gExpectedTick < RELAY_TIMEOUT_MS;
+}
+static void expect_relay(const char *name) {
+    memset(gRelayReasm,0,sizeof(gRelayReasm));
+    snprintf(gExpectedRelay,sizeof(gExpectedRelay),"%s",name);
+    gExpectedTick = millis();
+}
+static void stop_replay() {
+    if (gOneByOneActive && !gStatusOnly) centen_replay_finish();
+    gOneByOneActive = gStatusOnly = gFragmentTx = false;
+    gRelaySendIdx = gRelaySendCnt = 0;
+}
 
 void centen_set_cache_sink(CentenCachePop pop, CentenCacheClear clear) {
     gCachePop = pop;
@@ -347,6 +365,9 @@ void centen_set_aliyun_sink(CentenAliyunSink sink) {
 void centen_set_ble_linked(bool linked) {
     gBleLinked = linked ? 1u : 0u;
     if (!linked) {
+        gGetAllInfoActive = gFoundCount = gCallnameSendPending = 0;
+        gFindTx = false;
+        expect_relay("");
         gBleQueryPause = 0;
     } else if (!gTimeValid) {
         /* BLE app is a local debug link: stop cyclic DTU queries when the
@@ -820,8 +841,8 @@ static bool config_windows_valid(const char *cfg) {
 }
 
 static bool in_window(int code) {
-    uint32_t grace = gTimerWake ? DTU_BOOT_GRACE_MS : BOOT_WORK_GRACE_MS;
-    if (millis() < grace || !gTimeValid) return true;
+    const uint32_t grace = gTimerWake ? DTU_BOOT_GRACE_MS : BOOT_WORK_GRACE_MS;
+    if (esp_timer_get_time() < (int64_t)grace * 1000LL || !gTimeValid) return true;
     if (code < 0) return true;
     uint8_t s = 0, e = 0;
     if (!index_window(code, &s, &e)) return true;
@@ -1402,7 +1423,7 @@ static void wifi_service(void) {
 
 uint32_t centen_now_sec(void) {
     if (!gTimeValid) return 0;
-    return gNetTime + (millis() - gNetTick) / 1000UL;
+    return gNetTime + (uint32_t)((esp_timer_get_time() - gNetUs)/1000000LL);
 }
 
 bool centen_time_valid(void) { return gTimeValid; }
@@ -1446,7 +1467,7 @@ void centen_set_ble_alias(const char *alias) {
 }
 uint32_t centen_freq_hz(void) { return gFreqHz; }
 uint8_t centen_tx_power(void) { return gPower; }
-bool centen_lora_enabled(void) { return gLoraSw != 0 && in_dtu_window(); }
+bool centen_lora_enabled(void) { return gLoraSw != 0 && in_lora_window(); }
 uint32_t centen_report_interval_ms(void) {
     int p = config_period(gConfig);
     return p > 0 ? (uint32_t)p * 60000UL : 0UL;
@@ -1455,7 +1476,8 @@ uint32_t centen_report_interval_ms(void) {
 static void apply_nettime(uint32_t ts) {
     uint32_t nowMs = millis();
     gNetTime = ts;
-    gNetTick = nowMs;
+    gNetUs = esp_timer_get_time();
+    if (!gTimeValid && gConfigBootSent) schedule_network_sync_report();
     gTimeValid = true;
     if (gCacheTimeSync) gCacheTimeSync(ts, nowMs);
     /* Do not overwrite the ESP32 system clock: SNTP owns it in true UTC and
@@ -1465,7 +1487,7 @@ static void apply_nettime(uint32_t ts) {
 /* ------------------------------- DTU out ------------------------------- */
 
 static void queue_dtu(const char *text) {
-    if (!CENTEN_DTU_ENABLE || !gDtu || !in_dtu_window()) return;
+    if (!CENTEN_DTU_ENABLE || !gDtu || !centen_cloud_window_open()) return;
     size_t len = strlen(text);
     if (!len || len >= CENTEN_DTU_MSG_MAX) return;
     /* Same semantics as STM32 enqueueDtuMsg(): full queue overwrites oldest. */
@@ -1515,7 +1537,7 @@ static void send_to_dtu(const char *lora, int rssi, int snr) {
 }
 
 static void service_dtu_queue(void) {
-    if (!CENTEN_DTU_ENABLE || !gDtu || gDtuQueueCount == 0) return;
+    if (!CENTEN_DTU_ENABLE || !gDtu || !centen_cloud_window_open() || gDtuQueueCount == 0) return;
     if (millis() - gDtuLastSend < DTU_SEND_GAP_MS) return;
     if (gQueryPending && millis() - gQueryTick < 800UL) return;
     gDtu->write(gDtuQueue[gDtuQueueHead]);
@@ -1622,6 +1644,11 @@ static bool cache_pending(const char *dev, const char *cmd, const char *val, uin
     if (strlen(dev) >= sizeof(gPending[0].dev) ||
         strlen(cmd) >= sizeof(gPending[0].cmd) ||
         strlen(val) >= sizeof(gPending[0].val)) return false;
+    char pendingFrame[104];
+    uint8_t encoded[CENTEN_LORA_TX_MAX];
+    int count = snprintf(pendingFrame,sizeof(pendingFrame),"9|%s|%s|%s",dev,cmd,val);
+    if (count<=0 || (size_t)count>=sizeof(pendingFrame) ||
+        lora_bin_encode_capped(pendingFrame,encoded,sizeof(encoded))<=0) return false;
     if (timeMin > 120u) timeMin = 120u;
     // Superseding a local command also invalidates an unsent BLE copy.
     for (RelayFwd &old : gRelayFwd)
@@ -1696,8 +1723,7 @@ static void accept_single(const char *dev, const char *cmd, const char *val,
             return;
         }
         char frame[FWD_TEXT_MAX + 1u];
-        if (strlen(dev) + strlen(cmd) + strlen(val) + 4u > FWD_TEXT_MAX ||
-            (forward && !fwd_single(frame,sizeof(frame),dev,cmd,val,minutes))) {
+        if (forward && !fwd_single(frame,sizeof(frame),dev,cmd,val,minutes)) {
             fwd_error("指令超过 LoRa 单帧上限，未缓存");
             return;
         }
@@ -1748,26 +1774,27 @@ static void schedule_reply(const char *dev, bool hasCommand, uint16_t batchGener
     gJobs[slot].used = true;
 }
 
-static void send_lora_now(const char *text, int pendingSlot = -1) {
+static bool send_lora_now(const char *text, int pendingSlot = -1) {
 #if CENTEN_RX_ONLY_TEST
     (void)text;
     (void)pendingSlot;
-    return;
+    return false;
 #endif
     uint8_t frame[CENTEN_LORA_TX_MAX + 4u];
     int wireLen = lora_bin_encode_capped(text, frame, CENTEN_LORA_TX_MAX);
-    if (wireLen <= 0) return;
-    if (!centen_lora_enabled()) return;
+    if (wireLen <= 0) { centen_debug_printf("[TX] invalid or oversized\r\n"); return false; }
+    if (gRadioTxActive || !centen_lora_enabled()) return false;
     gRadioTxPendingSlot = pendingSlot;
     gRadioTxGeneration = (pendingSlot >= 0) ? gPending[pendingSlot].gen : 0;
     centen_debug_printf("[TX] %s\r\n", text);
-    centenRadioSend(frame, (uint16_t)wireLen);
+    if (!centenRadioSend(frame,(uint16_t)wireLen)) { gRadioTxPendingSlot = -1; return false; }
     gRadioTxActive = 1;
     gRadioTxTick = millis();
+    return true;
 }
 
 static void service_replies(void) {
-    if (gRadioTxActive || !centen_lora_enabled()) return;
+    if (gRadioTxActive || gOneByOneActive || !centen_lora_enabled()) return;
     uint32_t now = millis();
     int selected = -1;
     for (int i = 0; i < CENTEN_REPLY_JOBS; ++i) {
@@ -1781,7 +1808,7 @@ static void service_replies(void) {
         j->used = false;
         return;
     }
-    char out[80];
+    char out[104];
     int batchLen;
     int slot = find_pending_slot(j->dev);
     if (slot >= 0) {
@@ -1807,31 +1834,36 @@ static void service_replies(void) {
     j->used = false;
 }
 
-/* 统一在 radio 空闲时发出 callname / name|<device>（系统自动补 NUL+CRC）。
- * getallinfo 触发的 callname 优先；其次才是收到 callname 后的延迟应答。 */
+// All scans open the receive interval at TXDONE, never at enqueue time.
 static void service_callname(void) {
-    if (gRadioTxActive) return;           /* 等上一条 LoRa 发送完成 */
+    if (gRadioTxActive || gOneByOneActive) return;
     if (gCallnameSendPending) {
-        uint8_t kind = gCallnameSendPending;
-        gCallnameSendPending = 0;
-        centenRadioWake();                /* 发送后回到接收 */
-        if (kind == 2) send_lora_now(gCallnameSendText); /* "<name>|pull[|125]" 点名帧 */
-        else send_lora_now("find");
+        if (!centen_lora_enabled() || millis()-gCallnameQueuedAt >= 30000UL) {
+            gCallnameSendPending = 0;
+            queue_ble_reply("[SCAN] expired");
+            return;
+        }
+        if (gProtectRx) return;
+        uint8_t kind=gCallnameSendPending;
+        gCallnameSendPending=0;
+        if (!send_lora_now(kind==2 ? gCallnameSendText : "find")) {
+            queue_ble_reply("[SCAN] tx failed");
+            return;
+        }
+        if (kind==1) gFindTx=true;
+        else {
+            char name[16];
+            size_t n=strcspn(gCallnameSendText,"|");
+            if (n<sizeof(name)) { memcpy(name,gCallnameSendText,n); name[n]=0; expect_relay(name); }
+        }
         return;
     }
-    if (!gCallnamePending) return;
-    if ((int32_t)(millis() - gCallnameDue) < 0) return;
-    gCallnamePending = 0;
+    if (!gCallnamePending || (int32_t)(millis()-gCallnameDue)<0) return;
+    gCallnamePending=0;
     char out[40];
-    snprintf(out, sizeof(out), "name|%s", gName);
-    send_lora_now(out);
-    if (gCallnameLeft > 1) {
-        --gCallnameLeft;
-        gCallnameDue = millis() + 1000UL + (esp_random() % 2001UL);
-        gCallnamePending = 1;
-    } else {
-        gCallnameLeft = 0;
-    }
+    snprintf(out,sizeof(out),"name|%s",gName);
+    gNameTx=send_lora_now(out);
+    if (!gNameTx) gCallnameLeft=0;
 }
 
 /* A type 7 can consume the first RX packet of a locator. Protect all
@@ -1846,7 +1878,7 @@ static void service_relay_fwd(void) {
         if (b.attempts==2) fwd_error("广播等待超时，未分发");
         b.attempts = 0;
     }
-    if (gRadioTxActive || !centen_lora_enabled() || gProtectRx) return;
+    if (gRadioTxActive || gOneByOneActive || !centen_lora_enabled() || gProtectRx) return;
     if (b.attempts && (int32_t)(now-b.due)>=0) {
         // Reserve a whole second. Never round an expiring task into a stop.
         uint32_t left = b.duration ? (b.duration-(now-b.start))/1000u : 0;
@@ -1904,74 +1936,55 @@ static int  relay_decode(char c)  { return (c >= '0' && c <= '9') ? (c - '0') :
  * 发送期间 gOneByOneActive=1 让 radio 的 OnTxDone 不自动恢复接收，
  * 最新记录先出，逐条消费，结束后恢复接收。 */
 static void service_onebyone(void) {
-    if (!gOneByOneActive) return;
-    if (gRadioTxActive) return;           /* 等当前这片发完 */
-    if ((int32_t)(millis() - gOneByOneDue) < 0) return;
-
-    /* idx==0 表示要取一条新记录并切片 */
-    if (gRelaySendIdx == 0) {
-        if (gStatusOnly) {
-            gStatusOnly = false;
-            gOneByOneActive = 0;
-            centenRadioWake();
-            return;
-        }
-        char body[96];
-        uint32_t epoch = 0;
-        int16_t sig_rssi = CENTEN_CACHE_NO_SIGNAL;
-        int16_t sig_snr = CENTEN_CACHE_NO_SIGNAL;
-        // Consume skipped records too. Only transmitted records get a fragment ID.
-        do {
-            if (gPullPair ? !centen_pair_next(body, sizeof(body), &epoch,
-                                              &sig_rssi, &sig_snr) :
-                (!gCachePop || !gCachePop(body, sizeof(body), &epoch,
-                                          &sig_rssi, &sig_snr))) {
-                gOneByOneActive = 0;
+    if (!gOneByOneActive || gRadioTxActive) return;
+    if (!centen_lora_enabled()) { stop_replay(); return; }
+    if ((int32_t)(millis()-gOneByOneDue)<0) return;
+    if (!gRelaySendIdx) {
+        char body[RELAY_TEXT_MAX];
+        uint32_t epoch=0;
+        int16_t rssi,snr;
+        for (;;) {
+            if (!gCachePop || !gCachePop(body,sizeof(body),&epoch,&rssi,&snr)) {
+                stop_replay();
                 centenRadioWake();
-                centen_debug_printf("[ONE] done, rx re-armed\r\n");
                 return;
             }
-        } while (gPullImportant && !(body[0] && body[1] == '|' &&
-                 (body[0] == '1' || body[0] == '2' || body[0] == '5')));
-        int len = snprintf(gRelaySendBuf, sizeof(gRelaySendBuf),
-                           "%s dev=%s t=%lu", body, gName, (unsigned long)epoch);
-        if (len < 0) len = 0;
-        if ((size_t)len >= sizeof(gRelaySendBuf)) len = (int)sizeof(gRelaySendBuf) - 1;
-        if (sig_rssi != CENTEN_CACHE_NO_SIGNAL) {
-            char suffix[32];
-            int sl = snprintf(suffix, sizeof(suffix), " rrssi=%d rsnr=%d",
-                              (int)sig_rssi,
-                              sig_snr == CENTEN_CACHE_NO_SIGNAL ? 0 : (int)sig_snr);
-            if (sl > 0 && (size_t)(len + sl) < sizeof(gRelaySendBuf)) {
-                memcpy(gRelaySendBuf + len, suffix, (size_t)sl + 1u);
-                len += sl;
+            if (gPullImportant && !(body[1]=='|' && strchr("125",body[0]))) {
+                centen_replay_confirm();
+                continue;
             }
+            int len=snprintf(gRelaySendBuf,sizeof(gRelaySendBuf),"%s dev=%s t=%lu",
+                             body,gName,(unsigned long)epoch);
+            if (len<=0 || (size_t)len>=sizeof(gRelaySendBuf)) {
+                centen_debug_printf("[ONE] oversized record retained\r\n");
+                continue;
+            }
+            if (rssi!=CENTEN_CACHE_NO_SIGNAL) {
+                char sig[32];
+                int n=snprintf(sig,sizeof(sig)," rrssi=%d rsnr=%d",(int)rssi,
+                               snr==CENTEN_CACHE_NO_SIGNAL ? 0 : (int)snr);
+                if (n>0 && (size_t)n<sizeof(sig) && (size_t)(len+n)<sizeof(gRelaySendBuf)) {
+                    memcpy(gRelaySendBuf+len,sig,n+1); len+=n;
+                }
+            }
+            gRelaySendLen=(uint8_t)len;
+            gRelaySendCnt=(len+RELAY_CHUNK_MAX-1)/RELAY_CHUNK_MAX;
+            gRelaySendIdx=1;
+            break;
         }
-        gRelaySendLen = (uint8_t)len;
-        gRelaySendCnt = (uint8_t)((len + (int)RELAY_CHUNK_MAX - 1) / (int)RELAY_CHUNK_MAX);
-        if (gRelaySendCnt == 0) gRelaySendCnt = 1;
-        if (gRelaySendCnt > 8) gRelaySendCnt = 8;   /* 受 lens[8] 限制 */
-        gRelaySendIdx = 1;
     }
-
-    /* 发当前片 */
-    uint8_t idx = gRelaySendIdx;
-    size_t off = (size_t)(idx - 1) * RELAY_CHUNK_MAX;
-    size_t rem = gRelaySendLen - off;
-    size_t plen = rem > RELAY_CHUNK_MAX ? RELAY_CHUNK_MAX : rem;
-    char out[48];
-    snprintf(out, sizeof(out), "%c|%c|%c|%u/%u|%.*s",
-             CACHE_REPLAY_TAG, (char)relay_code(gRelaySid), (char)relay_code(gRelaySendRec),
-             idx, gRelaySendCnt, (int)plen, gRelaySendBuf + off);
-    send_lora_now(out);
-
-    if (idx >= gRelaySendCnt) {
-        gRelaySendIdx = 0;                 /* 本记录发完，下轮取新记录 */
-        gRelaySendRec = (uint8_t)((gRelaySendRec + 1u) % 36u);
-    } else {
-        gRelaySendIdx = (uint8_t)(idx + 1u);
-    }
-    gOneByOneDue = millis() + RELAY_SEND_GAP_MS;
+    const size_t off=(gRelaySendIdx-1u)*RELAY_CHUNK_MAX;
+    size_t n=gRelaySendLen-off;
+    if (n>RELAY_CHUNK_MAX) n=RELAY_CHUNK_MAX;
+    char out[40];
+    int header=snprintf(out,sizeof(out),"3|%c|%c|%u/%u|",relay_code(gRelaySid),
+                        relay_code(gRelaySendRec),gRelaySendIdx,gRelaySendCnt);
+    if (header!=10 || !n || header+n>=sizeof(out)) { stop_replay(); centenRadioWake(); return; }
+    memcpy(out+header,gRelaySendBuf+off,n);
+    out[header+n]=0;
+    if (!send_lora_now(out)) { stop_replay(); centenRadioWake(); return; }
+    gFragmentTx=true;
+    gOneByOneDue=millis()+RELAY_SEND_GAP_MS;
 }
 
 /* 回放帧可选携带 rrssi/rsnr（发端收到原始帧时的首跳信号强度）。 */
@@ -1996,27 +2009,18 @@ static void relay_strip_field(char *text, const char *key) {
     memmove(p, end, strlen(end) + 1u);
 }
 
-/* 接收端重组：把属于同一 (sid,rec) 的分片收齐后输出一条完整记录给蓝牙。
- * 超时未集齐的丢弃，避免被干扰打断的半条记录一直占位。 */
+static void service_relay_reasm(void);
 static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
-    /* 期望 frame = "3|S|R|i/n|payload"，payload 内可含 '|' */
-    if (strlen(frame) < 11u || frame[0] != CACHE_REPLAY_TAG || frame[1] != '|') return;
-    uint8_t sid = (uint8_t)frame[2];
-    uint8_t rec = (uint8_t)frame[4];
-    const char *bar = strchr(frame + 6, '|');       /* idx/cnt 与 payload 之间 */
-    if (!bar || frame[3] != '|' || frame[5] != '|') return;
-    const char *slash = (const char *)memchr(frame + 6, '/', (size_t)(bar - (frame + 6)));
-    if (!slash) return;
-    int idx = relay_decode(frame[6]);
-    int cnt = relay_decode((char)(slash[1] ? slash[1] : '0'));
-    if (idx < 1 || idx > 8 || cnt < 1 || cnt > 8 || idx > cnt) return;
-    const char *payload = bar + 1;
-    size_t plen = strlen(payload);
-    /* 分片长度按实际值接受（旧固件 22 / 新固件 28 混跑时也能重组），
-     * 槽内仍按 RELAY_CHUNK_MAX 定长存放，收齐后按实际长度拼接。 */
-    if (!plen || plen > RELAY_CHUNK_MAX ||
-        (size_t)(idx-1) * RELAY_CHUNK_MAX + plen >= RELAY_TEXT_MAX ||
-        (size_t)(cnt-1) * RELAY_CHUNK_MAX >= RELAY_TEXT_MAX) return;
+    if (strlen(frame)<11u || frame[0]!='3' || frame[1]!='|' ||
+        relay_decode(frame[2])<0 || frame[3]!='|' || relay_decode(frame[4])<0 ||
+        frame[5]!='|' || frame[6]<'1' || frame[6]>frame[8] || frame[7]!='/' ||
+        frame[8]>'8' || frame[9]!='|') return;
+    uint8_t sid=frame[2], rec=frame[4], idx=frame[6]-'0', cnt=frame[8]-'0';
+    const char *payload=frame+10;
+    size_t plen=strlen(payload);
+    if (!plen || plen>RELAY_CHUNK_MAX) return;
+    service_relay_reasm();
+    if (gExpectedRelay[0]) gExpectedTick=millis();
 
     /* 找 (sid,rec) 槽，没有则占用一个空闲槽 */
     RelayReasm *slot = NULL;
@@ -2044,9 +2048,13 @@ static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
         slot->rec = rec;
         slot->cnt = (uint8_t)cnt;
     }
-    if (slot->cnt != (uint8_t)cnt) return;          /* 同 (sid,rec) 总片数冲突，丢弃该片 */
-    if (slot->lens[idx - 1] != 0) return;           /* 重复片，忽略 */
     size_t off = (size_t)(idx - 1) * RELAY_CHUNK_MAX;
+    uint8_t prev=slot->lens[idx-1];
+    if (slot->cnt!=cnt || (prev && (prev!=plen || memcmp(slot->text+off,payload,plen)))) {
+        memset(slot,0,sizeof(*slot));
+        return;
+    }
+    if (prev) return; /* identical duplicate never extends the deadline */
     memcpy(slot->text + off, payload, plen);
     slot->lens[idx - 1] = (uint8_t)plen;
     slot->stamp = millis();
@@ -2057,7 +2065,7 @@ static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
         if (slot->lens[i] == 0) return;
         total += slot->lens[i];
     }
-    if (total >= sizeof(slot->text)) return;
+    if (total >= RELAY_TEXT_MAX) { memset(slot,0,sizeof(*slot)); return; }
     /* 按各片实际长度压紧拼接（兼容 22/28 不同分片长度） */
     size_t w = 0;
     for (uint8_t i = 0; i < slot->cnt; ++i) {
@@ -2066,6 +2074,14 @@ static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
         w += slot->lens[i];
     }
     slot->text[total] = 0;
+    if (gExpectedRelay[0]) {
+        const char *dev=strstr(slot->text," dev=");
+        const size_t n=strlen(gExpectedRelay);
+        if (!dev || strncmp(dev+5,gExpectedRelay,n) || (dev[5+n] && dev[5+n]!=' ')) {
+            memset(slot,0,sizeof(*slot));
+            return;
+        }
+    }
     int out_rssi = (int)rssi;
     int out_snr = (int)snr;
     relay_field_int(slot->text, " rrssi=", &out_rssi);
@@ -2079,6 +2095,7 @@ static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
 /* 重组超时扫描：定期清理未完成且超时的记录。 */
 static void service_relay_reasm(void) {
     uint32_t now = millis();
+    if (gExpectedRelay[0] && now-gExpectedTick>=RELAY_TIMEOUT_MS) expect_relay("");
     for (uint8_t i = 0; i < RELAY_SLOTS; ++i) {
         RelayReasm *r = &gRelayReasm[i];
         if (r->active && (int32_t)(now - r->stamp) >= (int32_t)RELAY_TIMEOUT_MS) {
@@ -2097,29 +2114,25 @@ static void service_getallinfo(void) {
     if ((int32_t)(millis() - gGetAllInfoUntil) >= 0) {
         gGetAllInfoActive = 0;
         centen_debug_printf("[ALLINFO] window closed, found=%u\r\n", (unsigned)gFoundCount);
-        if (gFoundCount >= 1u) {
-            /* 紧凑 JSON：info = [[name,rssi,snr],...]，单行控制在 150 字节内，
-             * 保证 BLE notify 一帧发完（默认 MTU 23，无分片拼接）。
-             * ble_serial_sink 识别 relaylist 后强推，绕过 syncing 门控。 */
-            char list[152];
-            size_t pos = 0;
-            list[pos++] = '[';
-            uint8_t used = 0;
-            for (uint8_t i = 0; i < gFoundCount; ++i) {
-                /* 预留: 一项最多约 32 字节 + 收尾 "]} */
-                if (pos + 34 >= sizeof(list)) break;
-                if (used) list[pos++] = ',';
-                pos += (size_t)snprintf(list + pos, sizeof(list) - pos,
-                                        "[\"%s\",%d,%d]", gFoundNames[i],
-                                        (int)gFoundRssi[i], (int)gFoundSnr[i]);
-                ++used;
+        // Emit complete JSON pages; the existing BLE consumer merges the incremental name events.
+        const char *prefix="{\"cmd\":\"rlist\",\"info\":[";
+        char line[152], row[44];
+        size_t pos=strlen(prefix);
+        strcpy(line,prefix);
+        for (uint8_t i=0;i<gFoundCount;++i) {
+            int n=snprintf(row,sizeof(row),"[\"%s\",%d,%d]",gFoundNames[i],(int)gFoundRssi[i],(int)gFoundSnr[i]);
+            if (n<0 || (size_t)n>=sizeof(row)) continue;
+            if (pos+1u+n+3u>sizeof(line)) {
+                strcpy(line+pos,"]}");
+                centen_debug_printf("%s\r\n",line);
+                strcpy(line,prefix); pos=strlen(prefix);
             }
-            list[pos++] = ']';
-            list[pos] = 0;
-            centen_debug_printf("{\"cmd\":\"rlist\",\"info\":%s}\r\n", list);
-            centen_debug_printf("[ALLINFO] 发现 %u 个中继，已发列表(含信号)等待小程序选择\r\n",
-                                (unsigned)gFoundCount);
+            if (pos>strlen(prefix)) line[pos++]=',';
+            memcpy(line+pos,row,n); pos+=n;
         }
+        strcpy(line+pos,"]}");
+        centen_debug_printf("%s\r\n",line);
+
     }
 }
 
@@ -2270,7 +2283,8 @@ static void manage_received(char *frame) {
     if (!valid_management(frame, &m) || (!m.all && strcmp(m.target, gName))) return;
     centen_debug_printf("[RM RX] %s %s %s\r\n", m.target, m.op, m.value);
     if (!strcmp(m.op,"read8")) {
-        if (gOneByOneActive || !centen_peek_status(gRelaySendBuf, sizeof(gRelaySendBuf))) return;
+        if (gOneByOneActive || gGetAllInfoActive || replay_busy() || !centen_peek_status(gRelaySendBuf, sizeof(gRelaySendBuf))) return;
+        gCallnamePending=gCallnameLeft=0;
         gOneByOneActive = 1;
         gOneByOneDue = millis();
         gRelaySid = (gRelaySid + 1u) % 36u;
@@ -2303,11 +2317,11 @@ static void manage_from_ble(const char *json, const CentenCommand *cmd) {
         queue_ble_reply("[RM] invalid"); return;
     }
     int n = snprintf(check, sizeof(check), "R|%s|%s|%s", target, op, cmd->value);
-    if (n <= 0 || n >= (int)sizeof(check) || !valid_management(check, &m)) {
+    if (n <= 0 || n > (int)CENTEN_LORA_TX_MAX-4 || n >= (int)sizeof(check) || !valid_management(check, &m)) {
         queue_ble_reply("[RM] invalid"); return;
     }
     if (!centen_lora_enabled()) { queue_ble_reply("[RM] off"); return; }
-    if (manageTx[0] || gOneByOneActive || gCallnameSendPending || gGetAllInfoActive) {
+    if (manageTx[0] || dtuCmdTx[0] || gOneByOneActive || gCallnameSendPending || gGetAllInfoActive || gFindTx || replay_busy()) {
         queue_ble_reply("[RM] busy"); return;
     }
     snprintf(manageTx, sizeof(manageTx), "R|%s|%s|%s", target, op, cmd->value);
@@ -2332,8 +2346,13 @@ static void service_management(void) {
         return;
     }
     if (gRadioTxActive || gOneByOneActive || (gProtectRx && now - gUplinkMs < 4000u)) return;
-    manageSending = true;
-    send_lora_now(manageTx);
+    manageSending = send_lora_now(manageTx);
+    if (!manageSending) { manageTx[0]=0; queue_ble_reply("[RM] tx failed"); return; }
+    if (strstr(manageTx,"|read8|")) {
+        char nm[16];
+        size_t n=strcspn(manageTx+2,"|");
+        if (n<sizeof(nm)) { memcpy(nm,manageTx+2,n); nm[n]=0; expect_relay(nm); }
+    }
 }
 
 /* raw: 把小程序写好的明文原样单帧广播到 LoRa，本机不执行、接收端解析以后再定。
@@ -2345,24 +2364,19 @@ static void schedule_raw_broadcast(const char *text) {
         return;
     }
     size_t len = text ? strlen(text) : 0;
-    if (!len || len > FWD_TEXT_MAX || len >= sizeof(dtuCmdTx)) {
+    if (!len || len > CENTEN_LORA_TX_MAX-4u || len >= sizeof(dtuCmdTx)) {
         centen_debug_printf("[RAW] bad len %u\r\n", (unsigned)len);
         queue_ble_reply("[RAW] invalid");
         return;
     }
-    if (manageTx[0] || dtuCmdTx[0] || gOneByOneActive || gCallnameSendPending || gGetAllInfoActive) {
+    if (manageTx[0] || dtuCmdTx[0] || gOneByOneActive || gCallnameSendPending || gGetAllInfoActive || gFindTx || replay_busy()) {
         queue_ble_reply("[RAW] busy");
         return;
     }
     strcpy(dtuCmdTx, text);
     dtuCmdDue = millis();
-    if (!strcmp(text, "find")) {
-        /* 明文广播扫描帧：发出 find 后开 7s 窗口，收集其它中继的 name| 应答，
-         * 窗口关闭由 service_getallinfo 经 BLE 回传 rlist。 */
-        gGetAllInfoActive = 1;
-        gGetAllInfoUntil = millis() + 10000UL;
-        gFoundCount = 0;
-        centen_debug_printf("[RAW] scan window 10s\r\n");
+    if (!strcmp(text,"find")) {
+        gFoundCount=0;
     }
     centen_debug_printf("[RAW] queued %s\r\n", dtuCmdTx);
     queue_ble_reply("[RAW] queued");
@@ -2377,8 +2391,14 @@ static void service_raw_broadcast(void) {
         return;
     }
     if (gRadioTxActive || gOneByOneActive || (gProtectRx && now - gUplinkMs < 4000u)) return;
-    dtuCmdSending = true;
-    send_lora_now(dtuCmdTx);
+    dtuCmdSending = send_lora_now(dtuCmdTx);
+    if (!dtuCmdSending) { dtuCmdTx[0]=0; queue_ble_reply("[RAW] tx failed"); return; }
+    if (!strcmp(dtuCmdTx,"find")) gFindTx=true;
+    else if (strstr(dtuCmdTx,"|pull")) {
+        char nm[16];
+        size_t n=strcspn(dtuCmdTx,"|");
+        if (n<sizeof(nm)) { memcpy(nm,dtuCmdTx,n); nm[n]=0; expect_relay(nm); }
+    }
 }
 
 /* 空口明文帧统一分派入口：以后扩展协议只在此处按帧格式追加分支。
@@ -2390,6 +2410,7 @@ static void service_raw_broadcast(void) {
 static void handle_raw_rx_frame(const char *frame, int16_t rssi, int8_t snr) {
     centen_debug_printf("[RAW RX] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
     if (!strcmp(frame, "find")) {
+        if (gOneByOneActive || gNameTx || gCallnamePending) return;
         gCallnamePending = 1;
         gCallnameLeft = 2;
         gCallnameDue = millis() + 3000UL + (esp_random() % 3001UL);
@@ -2399,6 +2420,7 @@ static void handle_raw_rx_frame(const char *frame, int16_t rssi, int8_t snr) {
     }
     if (gGetAllInfoActive && !strncmp(frame, "name|", 5)) {
         const char *nm = frame + 5;
+        if (!device_name_valid(nm) || (int32_t)(millis()-gGetAllInfoUntil)>=0) return;
         int16_t slot = -1;
         for (uint8_t i = 0; i < gFoundCount; ++i) {
             if (strcmp(gFoundNames[i], nm) == 0) { slot = (int16_t)i; break; }
@@ -2415,7 +2437,7 @@ static void handle_raw_rx_frame(const char *frame, int16_t rssi, int8_t snr) {
             gFoundRssi[slot] = (int16_t)rssi;
             gFoundSnr[slot] = (int8_t)snr;
         }
-        centen_debug_printf("[ALLINFO] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
+        if (slot >= 0) centen_debug_printf("[ALLINFO] name|%s rssi=%d snr=%d\r\n", nm, (int)gFoundRssi[slot],(int)gFoundSnr[slot]);
         return;
     }
     /* "<本机名>|pull[|125]"：点名回放本中继缓存（明文广播点名帧）。
@@ -2424,10 +2446,11 @@ static void handle_raw_rx_frame(const char *frame, int16_t rssi, int8_t snr) {
     if (pullBar && (size_t)(pullBar - frame) == strlen(gName) &&
         !strncmp(frame, gName, (size_t)(pullBar - frame)) &&
         (!strcmp(pullBar, "|pull") || !strcmp(pullBar, "|pull|125") || !strcmp(pullBar, "|pull|2"))) {
-        if (!gOneByOneActive) {
+        if (!gOneByOneActive && !gGetAllInfoActive && !replay_busy()) {
+            gCallnamePending=gCallnameLeft=0;
             gPullImportant = !strcmp(pullBar, "|pull|125");
             gPullPair = !strcmp(pullBar, "|pull|2");
-            if (gPullPair) centen_pair_begin();
+            centen_pair_begin(gPullPair);
             gOneByOneActive = 1;
             gOneByOneDue = millis();
             gRelaySid = (uint8_t)((gRelaySid + 1u) % 36u);
@@ -2440,7 +2463,7 @@ static void handle_raw_rx_frame(const char *frame, int16_t rssi, int8_t snr) {
 }
 
 void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr) {
-    if (!size || size >= CENTEN_LORA_RX_MAX) return;
+    if (!centen_lora_enabled() || !size || size >= CENTEN_LORA_RX_MAX) return;
     /* Binary HEX wire frame (0xA5) with CRC16; legacy text frames accepted
      * for mixed-firmware grayscale. Decode back to internal text frame so
      * cache / DTU / batch / ONEBYONE reassembly logic is unchanged. */
@@ -2556,6 +2579,29 @@ void centen_on_lora_rx(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr
 }
 
 void centen_on_lora_tx_done(void) {
+    if (!gRadioTxActive) return;
+    if (gFindTx) {
+        gFindTx=false;
+        gGetAllInfoActive=1;
+        gGetAllInfoUntil=millis()+FIND_COLLECT_MS;
+    }
+    if (gNameTx) {
+        gNameTx=false;
+        if (gCallnameLeft && --gCallnameLeft) {
+            gCallnameDue=millis()+1000UL+esp_random()%2001UL;
+            gCallnamePending=1;
+        }
+    }
+    if (gFragmentTx) {
+        gFragmentTx=false;
+        if (gRelaySendIdx < gRelaySendCnt) ++gRelaySendIdx;
+        else if (gStatusOnly) stop_replay();
+        else {
+            centen_replay_confirm();
+            gRelaySendIdx=0;
+            gRelaySendRec=(gRelaySendRec+1u)%36u;
+        }
+    }
     if (manageSending) {
         manageSending = false;
         manageLocal = !strncmp(manageTx,"R|*|",4);
@@ -2578,6 +2624,9 @@ void centen_on_lora_tx_done(void) {
     gRadioTxActive = 0;
 }
 void centen_on_lora_tx_timeout(void) {
+    if (gFindTx) queue_ble_reply("[SCAN] timeout");
+    gFindTx=gNameTx=false;
+    if (gFragmentTx) stop_replay();
     if (manageSending) {
         manageSending = false;
         manageTx[0] = 0;
@@ -2734,10 +2783,10 @@ static void report_boot_reason(void) {
 
 static void service_sync_report(void) {
     if (!gSyncReportPending || !gTimeValid) return;
-    if (!centen_cloud_window_open()) return;
+    if (!centen_cloud_window_open()) { gSyncReportPending=0; return; }
     /* STM32 waits for DTU PING (cloud link proof) or 10s fallback. Here the
      * connected Aliyun MQTT session is the equivalent proof. */
-    if (!gPingGot && !gCloudReady && millis() < gSyncReportDue) return;
+    if (!gPingGot && !gCloudReady && (int32_t)(millis() - gSyncReportDue)<0) return;
     gSyncReportPending = 0;
     send_time_sync_to_dtu();
     report_boot_reason();
@@ -2838,6 +2887,8 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble, bool forward
             if (on && !in_lora_window()) {
                 centen_debug_printf("[CMD] rfsw no\r\n");
             } else {
+                if (!on && gRadioTxActive) { centenRadioSleep(); centen_on_lora_tx_timeout(); }
+                if (!on && gOneByOneActive) stop_replay();
                 gLoraSw = (uint8_t)on;
                 if (on) centenRadioWake(); else centenRadioSleep();
                 centen_debug_printf("[CMD] rf %s\r\n", on ? "on" : "off");
@@ -2867,6 +2918,7 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble, bool forward
     } else if (strcmp(c, "cache") == 0) {
         uint32_t lim = 0;
         if (parse_uint(v, CENTEN_CACHE_LIMIT_MIN, CENTEN_CACHE_LIMIT_MAX, &lim)) {
+            if (gOneByOneActive) { queue_ble_reply("[ONE] busy"); return; }
             gCacheLimit = (uint16_t)lim;
             if (gCacheClear) gCacheClear();
             centen_save_settings();
@@ -2898,14 +2950,13 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble, bool forward
         if (relay_query_start(&relayInfo, v, millis())) service_relay_info();
         else centen_debug_printf("[INFO] expected 0..12\r\n");
     } else if (strcmp(c, "scan") == 0) {
-        /* 发 callname 点名，开 7s 窗口收集其它中继回发的 name|<dev>。
-         * 回包延迟 2~5s，窗口 7s 留出 LoRa 空中时间+抖动余量，确保收齐。
-         * 实际发送在 service_callname() 里等 radio 空闲后进行。 */
-        gGetAllInfoActive = 1;
-        gGetAllInfoUntil = millis() + 10000UL;
-        gCallnameSendPending = 1;
-        gFoundCount = 0;   /* 清空上一轮发现的中继名 */
-        centen_debug_printf("[CMD] scan -> find, rx window 10s\r\n");
+        if (!centen_lora_enabled() || manageTx[0] || dtuCmdTx[0] || gOneByOneActive ||
+            gCallnameSendPending || gGetAllInfoActive || gFindTx || replay_busy()) {
+            queue_ble_reply("[SCAN] busy/off"); return;
+        }
+        gCallnameQueuedAt=millis();
+        gCallnameSendPending=1;
+        gFoundCount=0;
     } else if (strcmp(c, "pull") == 0) {
         /* 小程序在多个中继名中选择后下发：value=选中的中继名。
          * 校验该名字确实在最近一次发现列表里，再借用 callname 槽发点名帧。 */
@@ -2923,6 +2974,11 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble, bool forward
                 centen_debug_printf("[CMD] pull name too long\r\n");
                 return;
             }
+            if (!centen_lora_enabled() || manageTx[0] || dtuCmdTx[0] || gOneByOneActive ||
+                gCallnameSendPending || gGetAllInfoActive || gFindTx || replay_busy()) {
+                queue_ble_reply("[ONE] busy/off"); return;
+            }
+            gCallnameQueuedAt=millis();
             strcpy(gCallnameSendText, v);
             strcat(gCallnameSendText, suffix);
             gCallnameSendPending = 2;
@@ -3083,7 +3139,7 @@ static void process_dtu_frame(char *buf) {
             apply_nettime(ts);
             gBleQueryPause = 0;
             gQueryPending = 0;
-            gQueryStage = 2;
+            gQueryStage = 0;
             gQueryTick = millis();
             gQueryAnswered = 1;
             gNetTimeFailCount = 0;
@@ -3142,7 +3198,7 @@ static uint32_t next_dtu_window_start(void) {
     if (!index_window(config_code(gConfig, 1), &s, &e)) return centen_now_sec() + 60UL;
     uint32_t now = centen_now_sec();
     uint32_t hour = (now % 86400UL) / 3600UL;
-    uint32_t today0 = now - hour * 3600UL;
+    uint32_t today0 = now - now % 86400UL;
     if (hour < s) return today0 + (uint32_t)s * 3600UL;
     return today0 + 86400UL + (uint32_t)s * 3600UL;
 }
@@ -3169,16 +3225,16 @@ static void service_windows(void) {
         gPulseActive = 0;
         centen_debug_printf("[PULSE] end\r\n");
     }
-    if (lora != gPrevLoraWin) {
-        gPrevLoraWin = lora;
-        if (lora && gLoraSw && !gRadioWindowAsleep) centenRadioWake();
-    }
+    gPrevLoraWin = lora;
     gPrevDtuWin = dtu;
     /* WiFi/Aliyun and LoRa are gated by the work window. Outside it the radio
      * sleeps; an enabled pulse window only brings WiFi/Aliyun back for its
      * short receive slot (LoRa stays off, matching STM32 DTU pulse). */
-    if (!dtu) {
-        if (!gRadioWindowAsleep && !gRadioTxActive && !gOneByOneActive) {
+    if (!lora || !gLoraSw) {
+        gCallnamePending = gCallnameLeft = gGetAllInfoActive = 0;
+        if (gExpectedRelay[0]) expect_relay("");
+        if (!gRadioTxActive && gOneByOneActive) stop_replay();
+        if (!gRadioWindowAsleep && !gRadioTxActive) {
             centenRadioSleep();
             gRadioWindowAsleep = true;
         }
@@ -3189,7 +3245,7 @@ static void service_windows(void) {
     /* LoRa silent watchdog (STM32 parity): radio on but no valid uplink for
      * 10 min -> report 8|dev|DTUSILENT|Ns| and re-arm RX so a wedged
      * receiver recovers without a reboot. */
-    if (lora && gLoraSw) {
+    if (lora && gLoraSw && !gRadioTxActive && !gOneByOneActive) {
         if (gLastLoraRxTick == 0u) {
             gLastLoraRxTick = now;
         } else if (now - gLastLoraRxTick >= LORA_SILENT_REPORT_MS) {
@@ -3208,8 +3264,8 @@ static void service_windows(void) {
     if (!gRadioTxActive) gLastHealthy = now;
 
 #if CENTEN_ENABLE_DEEP_SLEEP
-    if (now - gBootMs > BOOT_GRACE_MS && gTimeValid && !lora && !dtu && !gPulseActive &&
-        !gSyncReportPending && gDtuQueueCount == 0 && !gRadioTxActive && !gQueryStage) {
+    if (esp_timer_get_time() > (int64_t)BOOT_GRACE_MS*1000LL && gTimeValid && !lora && !dtu && !gPulseActive &&
+        !gSyncReportPending && !gOneByOneActive && !gRadioTxActive && !gQueryStage) {
         if (gOledSleepSink) gOledSleepSink();
         centenRadioSleep();
         gRadioWindowAsleep = true;
@@ -3232,7 +3288,7 @@ static void service_windows(void) {
 
 void centen_init(HardwareSerial *dtu) {
     gDtu = dtu;
-    gBootMs = millis();
+    gRelaySid = (uint8_t)(esp_random()%36u);
     gTimerWake = (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER);
     load_settings();
     wifi_load_settings();
@@ -3249,7 +3305,7 @@ void centen_init(HardwareSerial *dtu) {
 
 void centen_loop(void) {
     esp_task_wdt_reset();
-    if (gDtu) {
+    if (gDtu && centen_cloud_window_open()) {
         while (gDtu->available()) {
             centen_feed_dtu((uint8_t)gDtu->read());
             yield();
@@ -3283,5 +3339,5 @@ void centen_loop(void) {
     service_relay_reasm();
     service_windows();
     wifi_service();
-    if (gRadioTxActive && millis() - gRadioTxTick > 3000UL) centen_on_lora_tx_timeout();
+    if (gRadioTxActive && millis() - gRadioTxTick > 3000UL) { centen_on_lora_tx_timeout(); centenRadioWake(); }
 }

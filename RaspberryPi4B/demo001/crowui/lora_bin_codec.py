@@ -143,7 +143,7 @@ def _dev_id(s):
     if len(s) < 4 or s[0] not in B62 or s[1] not in B62 or s[2] != '-':
         return None
     num = _u32(s[3:])
-    if num is None or num > 999:
+    if num is None or num > 999 or (s[3] == '0' and len(s) > 4):
         return None
     farm = B62.index(s[0]) * 62 + B62.index(s[1])
     return (farm * 1000 + num) & 0x3FFFFF
@@ -159,20 +159,24 @@ def _put_dev(s, flags):
     if v is not None:
         return bytes((v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0x3F)), flags
     n = len(s.encode('utf-8'))
-    if n > 30:
+    if not n or n > 30:
         return None, flags
     return bytes((n,)) + s.encode('utf-8'), flags | F_ID_ASCII
 
 
 def _get_dev(buf, flags):
     if flags & F_ID_ASCII:
-        if not buf or buf[0] == 0 or len(buf) < 1 + buf[0]:
+        if not buf or not 1 <= buf[0] <= 30 or len(buf) < 1 + buf[0]:
             return None, 0
         n = buf[0]
+        if b'\0' in buf[1:1+n] or b'|' in buf[1:1+n]:
+            return None, 0
         return buf[1:1 + n].decode('utf-8', errors='replace'), 1 + n
     if len(buf) < DEV_BYTES:
         return None, 0
     v = buf[0] | (buf[1] << 8) | ((buf[2] & 0x3F) << 16)
+    if v >= 62 * 62 * 1000:
+        return None, 0
     return _dev_name(v), DEV_BYTES
 
 
@@ -205,17 +209,17 @@ def _finish(out, cap):
 
 def _encode_raw(text, cap):
     n = len(text.encode('utf-8'))
-    if n > TEXT_MAX or HDR + n + CRC_BYTES > cap:
+    if n < 2 or n > TEXT_MAX or HDR + n + CRC_BYTES > cap:
         return None
     return _finish(_hdr(T_ASCII_RAW, 0) + text.encode('utf-8'), cap)
 
 
 def encode(text, cap):
     """把内部文本帧编码为二进制空口帧；无法语义编码时返回 None。"""
-    if not text or not cap or cap < 12 or len(text.encode('utf-8')) > TEXT_MAX:
+    if not text or '\x00' in text or not cap or cap < 12 or len(text.encode('utf-8','surrogateescape')) > TEXT_MAX:
         return None
     f = _split(text, 12)
-    typ = ord(f[0][0]) - 48 if len(f) >= 2 and f[0] in '123456789' else T_ASCII_RAW
+    typ = ord(f[0][0]) - 48 if len(f) >= 2 and len(f[0]) == 1 and f[0] in '123456789' else T_ASCII_RAW
     flags = 0
 
     if typ in (T_GPS, T_UP_GPS):
@@ -300,7 +304,7 @@ def encode(text, cap):
         return _finish(_hdr(typ, flags) + body, cap)
 
     if typ == T_SYNC_TIME:
-        if len(f) < 4:
+        if len(f) != 4 or f[3]:
             return _encode_raw(text, cap)
         ts = _u32(f[1])
         if ts is None:
@@ -311,8 +315,8 @@ def encode(text, cap):
         return _finish(_hdr(typ, flags) + _put32(ts) + d, cap)
 
     if typ == T_CMD:
-        if len(f) < 3:
-            return _encode_raw(text, cap)
+        if len(f) < 3 or not f[2] or len(f) > 5 or (len(f)==5 and f[4]):
+            return None
         val = f[3] if len(f) >= 4 else ''
         cmd = CMD_NAMES.index(f[2]) if f[2] in CMD_NAMES else 0
         d, flags = _put_dev(f[1], flags)
@@ -356,7 +360,7 @@ def encode(text, cap):
     if typ == T_RELAY_CMD:
         if len(f) < 4:
             return _encode_raw(text, cap)
-        tail = '|'.join(f[2:5] if len(f) > 4 else f[2:4]).encode('utf-8')
+        tail = '|'.join(f[2:]).encode('utf-8')
         d, flags = _put_dev(f[1], flags)
         if d is None:
             return _encode_raw(text, cap)
@@ -364,16 +368,14 @@ def encode(text, cap):
 
     if typ == T_FRAG:
         if len(f) < 5 or len(f[1]) != 1 or len(f[2]) != 1 or f[1][0] not in CODES or f[2][0] not in CODES:
-            return _encode_raw(text, cap)
-        slash = f[3].find('/')
-        if slash < 0:
-            return _encode_raw(text, cap)
-        idx, cnt = _u32(f[3][:slash]), _u32(f[3][slash + 1:])
-        if idx is None or cnt is None or idx < 1 or idx > 8 or cnt < 1 or cnt > 8:
-            return _encode_raw(text, cap)
-        payload = '|'.join(f[4:]).encode('utf-8')
-        if len(payload) > 28:
-            return _encode_raw(text, cap)
+            return None
+        part = f[3]
+        if len(part) != 3 or part[1] != '/' or not ('1' <= part[0] <= part[2] <= '8'):
+            return None
+        idx, cnt = int(part[0]), int(part[2])
+        payload = '|'.join(f[4:]).encode('utf-8','surrogateescape')
+        if not 1 <= len(payload) <= 28:
+            return None
         body = bytes((CODES.index(f[1][0]), CODES.index(f[2][0]), idx, cnt)) + payload
         return _finish(_hdr(typ, 0) + body, cap)
 
@@ -381,16 +383,11 @@ def encode(text, cap):
 
 
 def encode_capped(text, cap):
-    """严格不超过 cap：语义帧放不下则用 TYPE 0x0F 截断文本，永不回退旧明文。"""
-    out = encode(text, cap)
-    if out is not None:
-        return out
-    if not text or cap < HDR + CRC_BYTES + 1:
-        return None
-    max_payload = cap - HDR - CRC_BYTES
-    raw = text.encode('utf-8')[:max_payload]
-    return _finish(_hdr(T_ASCII_RAW, 0) + raw, cap)
-
+    # 不给残缺的命令或分片生成有效 CRC。
+    wire = encode(text, cap)
+    if wire is not None or not text or not cap or text.startswith('3|') or '\0' in text:
+        return wire
+    return _encode_raw(text,cap)
 
 def decode(frame):
     """解码一帧空口数据，返回 (text, is_binary) 或 (None, error)。"""
@@ -419,6 +416,8 @@ def decode(frame):
     body = frame[p:end]
 
     if typ == T_ASCII_RAW:
+        if b'\0' in body:
+            return None, 'payload'
         return body.decode('utf-8', errors='replace'), True
 
     if typ in (T_GPS, T_UP_GPS):
@@ -443,7 +442,7 @@ def decode(frame):
                 return None, 'len'
             rl = body[0]
             body = body[1:]
-            if rl == 0 or len(body) < rl:
+            if not 1 <= rl <= 24 or len(body) < rl:
                 return None, 'payload'
             rxb = body[:rl].decode('utf-8', errors='replace')
             body = body[rl:]
@@ -459,6 +458,8 @@ def decode(frame):
             lat_s, lng_s = str(_s32(lat)), str(_s32(lng))
         else:
             lat_s, lng_s = _fmt_deg1e5(_s32(lat)), _fmt_deg1e5(_s32(lng))
+        if flags & F_STA_OK and (st >> 5) >= len(SRC_LETTERS):
+            return None, 'payload'
         sta = _status_unpack(st, flags)
         if nofix:
             tail = ('|' + GPS_VERTAG + '|%d|' % cnt) if cnt is not None else ('|' + GPS_VERTAG + '|')
@@ -554,13 +555,13 @@ def decode(frame):
         if len(body) < 5:
             return None, 'len'
         sid, rec, idx, cnt = body[:4]
-        if sid >= 36 or rec >= 36 or idx < 1 or idx > 8 or cnt < 1 or cnt > 8:
+        if sid >= 36 or rec >= 36 or idx < 1 or idx > cnt or cnt < 1 or cnt > 8:
             return None, 'payload'
         payload = body[4:]
-        if not payload or len(payload) > 28:
+        if not payload or len(payload) > 28 or b'\0' in payload:
             return None, 'payload'
         return '3|%c|%c|%d/%d|%s' % (CODES[sid], CODES[rec], idx, cnt,
-                                     payload.decode('utf-8', errors='replace')), True
+                                     payload.decode('utf-8', errors='surrogateescape')), True
 
     return None, 'payload'
 

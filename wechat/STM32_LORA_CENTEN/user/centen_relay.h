@@ -19,5 +19,6 @@ int centen_relay_next(char *out, const char *name, uint32_t now);
 int centen_relay_read_status(const char *name, uint32_t now);
 int centen_relay_active(void);
 void centen_relay_cancel(void);
+void centen_relay_tx_done(uint32_t now);
 
 #endif

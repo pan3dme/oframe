@@ -37,6 +37,8 @@ CENTEN_LORA_TX_MAX = 36
 CENTEN_LORA_RX_MAX = 96
 CENTEN_FRAME_SIZE = 512
 FWD_TEXT_MAX = 33
+FIND_COLLECT_MS = 10000
+RAW_MAX = CENTEN_LORA_TX_MAX - 4
 FWD_REPEAT_LIMIT = 15000
 FWD_SEEN_MS = 20000
 CENTEN_PENDING_MAX = 16
@@ -103,7 +105,7 @@ def crc16_ccitt(data):
 def encode_wire(text, cap=CENTEN_LORA_TX_MAX):
     """空口二进制帧（0xA0|TYPE + FLAGS + 载荷 + CRC16），与 ESP32 send_lora_now 一致。
 
-    语义帧超过 cap 时发 TYPE 0x0F ASCII_RAW 截断帧，永不回退旧明文。
+    无法完整编码时拒发，不能给截断内容重新计算 CRC。
     """
     return bin_codec.encode_capped(text, cap) or b''
 
@@ -116,7 +118,7 @@ def _checked_body(payload):
     text, is_bin = bin_codec.decode(payload)
     if text is None:
         return None, is_bin
-    return text.encode('utf-8'), None
+    return text.encode('utf-8', errors='surrogateescape'), None
 
 
 def decode_wire(payload):
@@ -241,9 +243,11 @@ def config_valid(cfg):
     if not isinstance(cfg, str) or not cfg:
         return False
     parts = cfg.split(',')
-    if len(parts) != 3:
+    if len(parts) not in (3, 4):
         return False
-    p, w1, w2 = parts
+    if len(parts) == 4 and (len(parts[3]) > 3 or parse_uint(parts[3], 0, 60) is None):
+        return False
+    p, w1, w2 = parts[:3]
     if not p or len(p) >= 8 or len(w1) != 2 or len(w2) != 2:
         return False
     c1 = two_char_index(w1)
@@ -659,8 +663,18 @@ class CentenCore:
         self.ble_alias = ''
         self.ble_alias_wire = ''
         self.lora_sw = True
-        self.ground_boot_ms = u32(int(time.monotonic() * 1000))
+        self.ground_boot_ms = int(time.monotonic() * 1000)
         self.boot_ms = self.ground_boot_ms
+        self._grace_done = False
+        self.window_asleep = False
+        self.cloud_allowed = True
+        self._name_tx = self._find_tx = False
+        self._fragment_tx = False
+        self._expected = ''
+        self._expected_tick = 0
+        self.callname_queued = 0
+        self._pull_remaining = 0
+        self._oversized = []
         self.seq = 0
         self.send_count = 0
         self.config_boot_sent = True
@@ -743,7 +757,7 @@ class CentenCore:
         self.switch_cache = None
         self.one_by_one_active = False
         self.one_by_one_due = 0
-        self.relay_sid = 0
+        self.relay_sid = random.randrange(36)
         self.relay_send_buf = ''
         self.relay_send_len = 0
         self.relay_send_idx = 0
@@ -858,6 +872,9 @@ class CentenCore:
         self.cloud_rx_queue.append(text)
 
     def service_cloud_rx(self):
+        if not self.cloud_window_open():
+            self.cloud_rx_queue.clear()
+            return
         while self.cloud_rx_queue:
             raw = self.cloud_rx_queue.popleft()
             if not isinstance(raw, str):
@@ -1004,15 +1021,20 @@ class CentenCore:
 
     # ---------- 基础工具 ----------
     def now_ms(self):
-        return u32(int(time.monotonic() * 1000))
+        return int(time.monotonic() * 1000)
 
     def max_tx_power(self):
         return 23 if self.freq_hz < 565000000 else 22
 
+    @staticmethod
+    def elapsed(now, then):
+        delta = now - then
+        return delta if delta >= 0 else u32(delta)
+
     def now_sec(self):
         if not self.time_valid:
             return 0
-        return u32(self.net_time + (self.now_ms() - self.net_tick) // 1000)
+        return u32(self.net_time + self.elapsed(self.now_ms(), self.net_tick) // 1000)
 
     def apply_nettime(self, ts):
         self.net_time = u32(ts)
@@ -1087,14 +1109,18 @@ class CentenCore:
             return
         self._finish_notify(cancel=True)
         if not linked:
-            self.relay_reasm = [None] * RELAY_SLOTS
+            self._expect('')
+            self._find_tx = False
+            self.callname_send_pending = 0
+            if not self.raw_tx_sending:
+                self.raw_tx = ''
         self.ble_linked = bool(linked)
         self.ble_push_enabled = False
         self.ble_replay_active = False
         self.ble_queue.clear()
         self.ble_reply_queue.clear()
         self.ble_force_queue.clear()
-        if not linked and self._ble_scan:
+        if not linked:
             # 搜索结果只属于发起搜索的小程序，不在新会话里弹出上一轮列表。
             self._ble_scan = False
             self.get_all_info_active = False
@@ -1154,12 +1180,14 @@ class CentenCore:
                  'epoch': epoch, 'millis': now_ms, 'timePending': not valid}
         if len(self.rx_cache) >= self.cache_limit:
             self.rx_cache.popleft()
+            if self.one_by_one_active and self.pull_pair is None:
+                self._pull_remaining = max(0,self._pull_remaining-1)
         self.rx_cache.append(entry)
         self.cache_revision += 1
 
     def cache_snapshot(self):
         # 内存中逐条回传按新到旧排列，保存/恢复则始终按旧到新排列。
-        rows = list(reversed(self.pull_pair or ()))
+        rows = list(reversed(self.pull_pair or ())) + list(reversed(self._oversized))
         if self._pull_entry is not None:
             rows.append(self._pull_entry)
         if self.pull_pair is None:
@@ -1174,6 +1202,7 @@ class CentenCore:
             self.rx_cache.clear()
             self.rx_cache.extend(rows)
             self.pull_pair = self._pull_entry = None
+            self._oversized.clear()
             self._pull_last_tx = self.status_only = self.one_by_one_active = False
             self.relay_send_idx = 0
             self.cache_revision += 1
@@ -1228,7 +1257,9 @@ class CentenCore:
     # ---------- 配置 / 窗口 ----------
     def in_window(self, code):
         now = self.now_ms()
-        if now - self.boot_ms < DTU_BOOT_GRACE_MS or not self.time_valid:
+        if not self._grace_done and self.elapsed(now, self.boot_ms) >= DTU_BOOT_GRACE_MS:
+            self._grace_done = True
+        if not self._grace_done or not self.time_valid:
             return True
         if code < 0:
             return True
@@ -1246,6 +1277,16 @@ class CentenCore:
 
     def in_lora_window(self):
         return self.in_window(config_code(self.config, 2))
+
+    def radio_enabled(self):
+        return self.lora_sw and self.in_lora_window()
+
+    def cloud_window_open(self):
+        if self.in_dtu_window():
+            return True
+        fields = self.config.split(',')
+        pulse = int(fields[3]) if len(fields) == 4 else 0
+        return self.now_sec() % 3600 < pulse * 60
 
     def _save(self, key, value):
         try:
@@ -1292,6 +1333,7 @@ class CentenCore:
 
     def start(self):
         self.boot_ms = self.now_ms()
+        self._grace_done = False
         self.sync_relay_center()
         self.sync_from_system_clock()
         self._debug('[BOOT] %s %s cfg=%s p=%u f=%luMHz',
@@ -1310,7 +1352,7 @@ class CentenCore:
     # ---------- 射频发送 ----------
     def _radio_hw_wake(self):
         """只唤醒射频硬件（重新武装 RX），不改变 gLoraSw 逻辑开关。"""
-        if self.radio:
+        if self.radio and self.radio_enabled():
             try:
                 self.radio.wake()
             except Exception as exc:
@@ -1324,6 +1366,8 @@ class CentenCore:
     def radio_sleep(self):
         self._abort_pull()
         self.lora_sw = False
+        if self.radio_tx_active:
+            self.on_lora_tx_timeout()
         if self.radio:
             try:
                 self.radio.sleep()
@@ -1338,7 +1382,7 @@ class CentenCore:
             if self.radio.poll_tx_done():
                 self.on_lora_tx_done()
             return
-        if self.one_by_one_active:
+        if self.one_by_one_active or not self.radio_enabled():
             return
         pkt = self.radio.poll_once()
         if pkt:
@@ -1346,31 +1390,53 @@ class CentenCore:
 
     def send_lora_now(self, text, pending_slot=-1):
         payload = encode_wire(text)
-        if not payload or not self.lora_sw or not self.radio:
-            return
+        if not payload or not self.radio_enabled() or not self.radio or self.radio_tx_active:
+            if not payload:
+                self._debug('[TX] invalid or oversized')
+            return False
         self.radio_tx_pending_slot = pending_slot
         self.radio_tx_generation = self.pending[pending_slot]['gen'] if pending_slot >= 0 else 0
         if re.fullmatch(r'[A-Za-z0-9_-]+[|]pull(?:[|](?:125|2))?|R[|][A-Za-z0-9_-]+[|]read8[|]1', text):
             self._relay_diag_count = 0
-        self._debug('[TX] %s', text)
+        self._debug('[TX] %s', text.encode('utf-8','surrogateescape').decode('utf-8','replace'))
         try:
-            self.radio.send_frame(payload)
+            if self.radio.send_frame(payload) is False:
+                return False
             self.radio_tx_active = True
             self.radio_tx_tick = self.now_ms()
+            return True
         except Exception as exc:
             self._debug('[RF] tx failed: %s', exc)
             self.on_lora_tx_timeout()
+            return False
 
     def on_lora_tx_done(self):
+        if not self.radio_tx_active:
+            return
+        if self._fragment_tx:
+            self._fragment_tx = False
+            if self.relay_send_idx == self.relay_send_cnt:
+                self.relay_send_idx = 0
+                self.relay_send_rec = (self.relay_send_rec + 1) % 36
+            else:
+                self.relay_send_idx += 1
+        if self._name_tx:
+            self._name_tx = False
+            self.callname_left -= 1
+            if self.callname_left > 0:
+                self.callname_due = u32(self.now_ms() + 1000 + random.randrange(2001))
+                self.callname_pending = True
+        if self._find_tx:
+            self._find_tx = False
+            self.get_all_info_active = True
+            self.get_all_info_until = u32(self.now_ms() + FIND_COLLECT_MS)
         if self._pull_last_tx:
             self._pull_last_tx = False
             self._pull_entry = None
             self.cache_revision += 1
         # 发完 find 等普通帧必须立即切回接收。逐片回传由 service_onebyone 收尾。
-        if self.lora_sw and not self.one_by_one_active:
+        if self.radio_enabled() and not self.one_by_one_active:
             self._radio_hw_wake()
-        if self.raw_tx == 'find' and self.raw_tx_sending and self.get_all_info_active:
-            self.get_all_info_until = u32(self.now_ms() + 7000)
         if self.manage_sending:
             self.manage_sending = False
             self.manage_local = self.manage_tx.startswith('R|*|')
@@ -1393,6 +1459,9 @@ class CentenCore:
         self.radio_tx_active = False
 
     def on_lora_tx_timeout(self):
+        if self._find_tx:
+            self._queue_ble_reply('[SCAN] timeout')
+        self._name_tx = self._find_tx = self._fragment_tx = False
         self._abort_pull()
         if self.manage_sending:
             self.manage_sending = False
@@ -1408,7 +1477,7 @@ class CentenCore:
         self.radio_tx_generation = 0
         self.radio_tx_active = False
         self._debug('[RF] tx timeout')
-        if self.lora_sw and self.radio:
+        if self.radio_enabled() and self.radio:
             self.radio.reinit()
 
     # ---------- 上行（替代 DTU） ----------
@@ -1416,7 +1485,7 @@ class CentenCore:
         text = lora if lora.endswith('|') else lora + '|'
         epoch = self.now_sec()
         try:
-            if self.uplink:
+            if self.uplink and self.cloud_window_open():
                 self.uplink(text, rssi, snr, epoch)
             else:
                 self._debug('[DTU Q TX] %s', text)
@@ -1479,6 +1548,8 @@ class CentenCore:
     def cache_pending(self, dev, cmd, val, time_min):
         if (not frame_field_valid(dev, True) or not frame_field_valid(cmd, True)
                 or not frame_field_valid(val, False)):
+            return False
+        if not encode_wire('9|%s|%s|%s' % (dev,cmd,val)):
             return False
         if len(dev) >= 32 or len(cmd) >= 32 or len(val) >= 32:
             return False
@@ -1578,7 +1649,7 @@ class CentenCore:
                            'due': u32(self.now_ms() + delay), 'used': True}
 
     def service_replies(self):
-        if self.radio_tx_active or not self.lora_sw:
+        if self.radio_tx_active or self.one_by_one_active or not self.radio_enabled():
             return
         now = self.now_ms()
         selected = -1
@@ -1611,57 +1682,74 @@ class CentenCore:
         self.jobs[selected] = None
 
     def _sync_warn(self, now, dev):
-        if now - self.last_sync_warn > 5000:
+        if self.elapsed(now, self.last_sync_warn) > 5000:
             self.last_sync_warn = now
             self._debug('[SYN] relay time invalid, skip 4|ts|%s', dev)
 
     # ---------- callname / 明文广播 / 管理帧 ----------
+    def _expect(self, name):
+        self._expected = name
+        self._expected_tick = self.now_ms()
+        self.relay_reasm = [None] * RELAY_SLOTS
+
+    def _pull_busy(self):
+        return bool(self._expected and u32(self.now_ms() - self._expected_tick) < RELAY_TIMEOUT_MS)
+
+    def _control_busy(self):
+        return (self.manage_tx or self.raw_tx or self.one_by_one_active or
+                self.callname_send_pending or self.get_all_info_active or self._find_tx or self._pull_busy())
+
     def service_callname(self):
-        if self.radio_tx_active:
+        if self.radio_tx_active or self.one_by_one_active:
             return
         if self.callname_send_pending:
+            if not self.radio_enabled() or self.elapsed(self.now_ms(), self.callname_queued) >= 30000:
+                self.callname_send_pending = 0
+                self._queue_ble_reply('[SCAN] expired')
+                return
+            if self.protect_rx:
+                return
             kind = self.callname_send_pending
             self.callname_send_pending = 0
-            self._radio_hw_wake()
-            self.send_lora_now(self.callname_send_text if kind == 2 else 'find')
+            text = self.callname_send_text if kind == 2 else 'find'
+            if not self.send_lora_now(text):
+                self._queue_ble_reply('[SCAN] tx failed')
+            elif kind == 1:
+                self._find_tx = True
+            else:
+                self._expect(text.split('|')[0])
             return
-        if not self.callname_pending or not due(self.now_ms(), self.callname_due):
-            return
-        self.callname_pending = False
-        self.send_lora_now('name|%s' % self.name)
-        if self.callname_left > 1:
-            self.callname_left -= 1
-            self.callname_due = u32(self.now_ms() + 1000 + random.randrange(2001))
-            self.callname_pending = True
-        else:
-            self.callname_left = 0
+        if self.callname_pending and due(self.now_ms(), self.callname_due):
+            self.callname_pending = False
+            self._name_tx = self.send_lora_now('name|%s' % self.name)
 
     def service_getallinfo(self):
-        if not self.get_all_info_active:
+        if not self.get_all_info_active or not due(self.now_ms(), self.get_all_info_until):
             return
-        if due(self.now_ms(), self.get_all_info_until):
-            self.get_all_info_active = False
-            self._debug('[ALLINFO] window closed, found=%u', len(self.found_names))
-            if self.found_names:
+        self.get_all_info_active = False
+        self._debug('[ALLINFO] window closed, found=%u', len(self.found_names))
+        def packet(rows):
+            return json.dumps({'cmd':'rlist','info':rows}, separators=(',', ':'))
+        rows = []
+        for item in self.found_names:
+            row = [item['name'], item['rssi'], item['snr']]
+            if len(packet(rows + [row])) > 150:
+                self._log(packet(rows))
                 rows = []
-                for item in self.found_names:
-                    if len(json.dumps(rows + [[item['name'], item['rssi'], item['snr']]])) > 150:
-                        break
-                    rows.append([item['name'], item['rssi'], item['snr']])
-                self._log('{"cmd":"rlist","info":%s}' % json.dumps(rows, separators=(',', ':')))
-                self._debug('[ALLINFO] 发现 %u 个中继，列表已生成', len(self.found_names))
+            rows.append(row)
+        self._log(packet(rows))
+
 
     def schedule_raw_broadcast(self, text, from_ble=False):
-        if not self.lora_sw:
+        if not self.radio_enabled():
             self._debug('[RAW] off')
             self._queue_ble_reply('[RAW] off')
             return
-        if not text or len(text) > FWD_TEXT_MAX:
+        if not text or len(text.encode()) > RAW_MAX:
             self._debug('[RAW] bad len %u', len(text or ''))
             self._queue_ble_reply('[RAW] invalid')
             return
-        if (self.manage_tx or self.raw_tx or self.one_by_one_active
-                or self.callname_send_pending or self.get_all_info_active):
+        if self._control_busy():
             self._queue_ble_reply('[RAW] busy')
             return
         self.raw_tx = text
@@ -1669,8 +1757,6 @@ class CentenCore:
         if text == 'find':
             self._clear_scan_notifications()
             self._ble_scan = from_ble
-            self.get_all_info_active = True
-            self.get_all_info_until = u32(self.now_ms() + 10000)
             self.found_names = []
             self._debug('[RAW] scan window 10s')
         self._debug('[RAW] queued %s', self.raw_tx)
@@ -1680,14 +1766,20 @@ class CentenCore:
         if not self.raw_tx or self.raw_tx_sending:
             return
         now = self.now_ms()
-        if not self.lora_sw or now - self.raw_tx_due >= 30000:
+        if not self.radio_enabled() or self.elapsed(now, self.raw_tx_due) >= 30000:
             self.raw_tx = ''
             self._debug('[RAW] expired')
             return
-        if self.radio_tx_active or self.one_by_one_active or (self.protect_rx and now - self.uplink_ms < 4000):
+        if self.radio_tx_active or self.one_by_one_active or (self.protect_rx and self.elapsed(now, self.uplink_ms) < 4000):
             return
-        self.raw_tx_sending = True
-        self.send_lora_now(self.raw_tx)
+        self.raw_tx_sending = self.send_lora_now(self.raw_tx)
+        if not self.raw_tx_sending:
+            self.raw_tx = ''
+            self._queue_ble_reply('[RAW] tx failed')
+        elif self.raw_tx == 'find':
+            self._find_tx = True
+        elif '|pull' in self.raw_tx:
+            self._expect(self.raw_tx.split('|')[0])
 
     def valid_management(self, line):
         m = rm_parse(line, self.max_tx_power())
@@ -1703,18 +1795,19 @@ class CentenCore:
             return
         self._debug('[RM RX] %s %s %s', m['target'], m['op'], m['value'])
         if m['op'] == 'read8':
-            if self.one_by_one_active:
+            if self._control_busy():
                 return
             status = self.cache_peek_status()
-            if not status:
+            if not status or len(status.encode()) >= RELAY_TEXT_MAX:
                 return
+            self.callname_pending = False
             self.one_by_one_active = True
             self.one_by_one_due = self.now_ms()
             self.relay_sid = (self.relay_sid + 1) % 36
             self.relay_send_rec = 0
             self.relay_send_idx = 1
             self.relay_send_buf = status
-            self.relay_send_len = len(status)
+            self.relay_send_len = len(status.encode())
             self.relay_send_cnt = max(1, (self.relay_send_len + RELAY_CHUNK_MAX - 1) // RELAY_CHUNK_MAX)
             self.status_only = True
             return
@@ -1735,14 +1828,13 @@ class CentenCore:
             self._queue_ble_reply('[RM] invalid')
             return
         check = 'R|%s|%s|%s' % (target, op, cmd['value'])
-        if not self.valid_management(check):
+        if len(check.encode()) > RAW_MAX or not self.valid_management(check):
             self._queue_ble_reply('[RM] invalid')
             return
-        if not self.lora_sw:
+        if not self.radio_enabled():
             self._queue_ble_reply('[RM] off')
             return
-        if (self.manage_tx or self.one_by_one_active or self.callname_send_pending
-                or self.get_all_info_active):
+        if self._control_busy():
             self._queue_ble_reply('[RM] busy')
             return
         self.manage_tx = check
@@ -1759,19 +1851,25 @@ class CentenCore:
             self.manage_received(copy)
             return
         now = self.now_ms()
-        if not self.lora_sw or now - self.manage_due >= 30000:
+        if not self.radio_enabled() or self.elapsed(now, self.manage_due) >= 30000:
             self.manage_tx = ''
             self._queue_ble_reply('[RM] expired')
             return
-        if self.radio_tx_active or self.one_by_one_active or (self.protect_rx and now - self.uplink_ms < 4000):
+        if self.radio_tx_active or self.one_by_one_active or (self.protect_rx and self.elapsed(now, self.uplink_ms) < 4000):
             return
-        self.manage_sending = True
-        self.send_lora_now(self.manage_tx)
+        self.manage_sending = self.send_lora_now(self.manage_tx)
+        if not self.manage_sending:
+            self.manage_tx = ''
+            self._queue_ble_reply('[RM] tx failed')
+        elif '|read8|' in self.manage_tx:
+            self._expect(self.manage_tx.split('|')[1])
 
     def handle_raw_rx_frame(self, frame, rssi, snr):
         """空口明文帧统一分派入口（对标 ESP32 handle_raw_rx_frame）。"""
         self._debug('[RAW RX] %s rssi=%d snr=%d', frame, int(rssi), int(snr))
         if frame == 'find':
+            if self.callname_pending or self._name_tx or self.one_by_one_active:
+                return
             self.callname_pending = True
             self.callname_left = 2
             self.callname_due = u32(self.now_ms() + 3000 + random.randrange(3001))
@@ -1779,6 +1877,8 @@ class CentenCore:
             return
         if self.get_all_info_active and frame.startswith('name|'):
             nm = frame[5:]
+            if not device_name_valid(nm) or due(self.now_ms(),self.get_all_info_until):
+                return
             slot = -1
             for i, item in enumerate(self.found_names):
                 if item['name'] == nm:
@@ -1793,12 +1893,16 @@ class CentenCore:
                 # 同一中继双发：保留最强那次信号，不被较弱回包覆盖。
                 self.found_names[slot]['rssi'] = int(rssi)
                 self.found_names[slot]['snr'] = int(snr)
-            self._debug('[ALLINFO] %s rssi=%d snr=%d', frame, int(rssi), int(snr))
+            if slot >= 0:
+                best = self.found_names[slot]
+                self._debug('[ALLINFO] %s rssi=%d snr=%d', frame, best['rssi'], best['snr'])
             return
         bar = frame.find('|')
         if (bar == len(self.name) and frame[:bar] == self.name
                 and frame[bar:] in ('|pull', '|pull|125', '|pull|2')):
-            if not self.one_by_one_active:
+            if not self._control_busy():
+                self.callname_pending = False
+                self._pull_remaining = len(self.rx_cache)
                 self.pull_important = (frame[bar:] == '|pull|125')
                 self.pull_pair = None
                 self._finish_notify(cancel=True)
@@ -1820,7 +1924,10 @@ class CentenCore:
 
     # ---------- onebyone 发送 / 重组 ----------
     def service_onebyone(self):
-        if not self.one_by_one_active or self.radio_tx_active or not self.lora_sw:
+        if not self.one_by_one_active or self.radio_tx_active:
+            return
+        if not self.radio_enabled():
+            self._abort_pull()
             return
         if not due(self.now_ms(), self.one_by_one_due):
             return
@@ -1832,13 +1939,22 @@ class CentenCore:
                 return
             while True:
                 queue = self.pull_pair if self.pull_pair is not None else self.rx_cache
-                if not queue:
+                if not queue or (self.pull_pair is None and self._pull_remaining <= 0):
                     self.pull_pair = None
+                    for saved in self._oversized:
+                        if len(self.rx_cache) < self.cache_limit:
+                            self.rx_cache.appendleft(saved)
+                    self._oversized.clear()
                     self.one_by_one_active = False
                     self._radio_hw_wake()
                     self._debug('[ONE] done, rx re-armed')
                     return
-                entry = queue.popleft() if self.pull_pair is not None else queue.pop()
+                if self.pull_pair is not None:
+                    entry = queue.popleft()
+                else:
+                    self._pull_remaining = min(self._pull_remaining, len(queue)) - 1
+                    entry = queue[self._pull_remaining]
+                    del queue[self._pull_remaining]
                 self.cache_revision += 1
                 body, epoch = self._cache_frame(entry)
                 if not self.pull_important or (
@@ -1854,24 +1970,25 @@ class CentenCore:
                 if len((self.relay_send_buf + suffix).encode('utf-8')) < RELAY_TEXT_MAX:
                     self.relay_send_buf += suffix
             self.relay_send_len = len(self.relay_send_buf.encode('utf-8'))
-            self.relay_send_cnt = max(1, min(8, (self.relay_send_len + RELAY_CHUNK_MAX - 1) // RELAY_CHUNK_MAX))
+            if self.relay_send_len >= RELAY_TEXT_MAX:
+                self._relay_diag('[ONE] oversized record retained')
+                self._oversized.append(self._pull_entry)
+                self._pull_entry = None
+                return
+            self.relay_send_cnt = (self.relay_send_len + RELAY_CHUNK_MAX - 1) // RELAY_CHUNK_MAX
             self.relay_send_idx = 1
         idx = self.relay_send_idx
         off = (idx - 1) * RELAY_CHUNK_MAX
         chunk = self.relay_send_buf.encode('utf-8')[off:off + RELAY_CHUNK_MAX]
-        out = '%s|%s|%s|%d/%d|%s' % (
-            CACHE_REPLAY_TAG, RELAY_CODES[self.relay_sid],
-            RELAY_CODES[self.relay_send_rec], idx, self.relay_send_cnt,
-            chunk.decode('utf-8', errors='ignore'))
-        self._pull_last_tx = idx >= self.relay_send_cnt and self._pull_entry is not None
-        self.send_lora_now(out)
-        if not self.one_by_one_active:
+        header = '3|%s|%s|%d/%d|' % (RELAY_CODES[self.relay_sid],
+                                     RELAY_CODES[self.relay_send_rec], idx, self.relay_send_cnt)
+        out = header + chunk.decode('utf-8', errors='surrogateescape')
+        self._pull_last_tx = idx == self.relay_send_cnt and self._pull_entry is not None
+        if not self.send_lora_now(out):
+            self._abort_pull()
+            self._radio_hw_wake()
             return
-        if idx >= self.relay_send_cnt:
-            self.relay_send_idx = 0
-            self.relay_send_rec = (self.relay_send_rec + 1) % 36
-        else:
-            self.relay_send_idx = idx + 1
+        self._fragment_tx = True
         self.one_by_one_due = u32(self.now_ms() + RELAY_SEND_GAP_MS)
 
     def _relay_diag(self, line):
@@ -1891,13 +2008,14 @@ class CentenCore:
         idx, cnt = int(m[3]), int(m[4])
         chunk = frame[m.end():]
         n = len(chunk)
-        if (idx > cnt or not 0 < n <= RELAY_CHUNK_MAX
-                or (cnt - 1) * RELAY_CHUNK_MAX >= RELAY_TEXT_MAX):
+        if idx > cnt or not 0 < n <= RELAY_CHUNK_MAX or b'\x00' in chunk:
             self._relay_diag('[RELAY RX] invalid length sid=%s rec=%s part=%d/%d n=%d'
                              % (sid, rec, idx, cnt, n))
             return
         now = self.now_ms()
         self.service_relay_reasm()
+        if self._expected:
+            self._expected_tick = now
         slots = self.relay_reasm
         pos = next((i for i,r in enumerate(slots) if r and r['sid']==sid and r['rec']==rec), None)
         if pos is None:
@@ -1929,6 +2047,11 @@ class CentenCore:
             return
         slots[pos] = None
         text = _decode_text(b''.join(chunks))
+        if self._expected:
+            via = re.search(r' dev=([^ ]+)',text)
+            if not via or via[1] != self._expected:
+                self._relay_diag('[RELAY DROP] unexpected sender')
+                return
         orig_rssi = self._cache_signal(text, 'rrssi')
         orig_snr = self._cache_signal(text, 'rsnr')
         if orig_rssi is not None:
@@ -1941,6 +2064,8 @@ class CentenCore:
 
     def service_relay_reasm(self):
         now = self.now_ms()
+        if self._expected and not self._pull_busy():
+            self._expect('')
         for i, r in enumerate(self.relay_reasm):
             if r and u32(now - r['stamp']) >= RELAY_TIMEOUT_MS:
                 missing = ','.join(str(j+1) for j,b in enumerate(r['chunks']) if b is None)
@@ -1990,6 +2115,8 @@ class CentenCore:
 
     # ---------- LoRa 接收（对标 centen_on_lora_rx） ----------
     def on_lora_rx(self, payload, rssi, snr):
+        if not self.radio_enabled():
+            return {'accepted':False, 'reason':'window'}
         body, err = _checked_body(payload)
         if err:
             self.stats['rejected'] += 1
@@ -2123,7 +2250,7 @@ class CentenCore:
         if not ident_valid(dev) and not (with_scope and self.ble_alias_match(dev)):
             return None
         if cmd == 'raw' and (dev == self.name or (with_scope and self.ble_alias_match(dev))):
-            if not val or len(val) > FWD_TEXT_MAX or not all(32 <= ord(c) <= 126 for c in val):
+            if not val or len(val.encode()) > RAW_MAX or not all(32 <= ord(c) <= 126 for c in val):
                 return None
         elif not frame_field_valid(val, False):
             return None
@@ -2305,14 +2432,20 @@ class CentenCore:
             else:
                 self.service_relay_info()
         elif c == 'scan':
+            if self._control_busy() or not self.radio_enabled():
+                self._queue_ble_reply('[SCAN] busy/off')
+                return False
+            self.callname_queued = self.now_ms()
             self._clear_scan_notifications()
             self._ble_scan = from_ble
-            self.get_all_info_active = True
-            self.get_all_info_until = u32(self.now_ms() + 10000)
             self.callname_send_pending = 1
             self.found_names = []
             self._debug('[CMD] scan -> find, rx window 10s')
         elif c == 'pull':
+            if self._control_busy() or not self.radio_enabled():
+                self._queue_ble_reply('[ONE] busy/off')
+                return False
+            self.callname_queued = self.now_ms()
             found = any(x['name'] == v for x in self.found_names)
             if not found:
                 self._debug('[CMD] pull bad name: %s', v)
@@ -2391,8 +2524,8 @@ class CentenCore:
                 'iccid': self.iccid, 'imsi': self.imsi, 'cfg': self.config,
                 'center': self.center, 'freqHz': self.freq_hz, 'power': self.tx_power,
                 'count': self.send_count, 'now': now,
-                'uptimeSec': (now - self.boot_ms) // 1000,
-                'rfOn': 1 if self.lora_sw else 0, 'synced': 1 if self.time_valid else 0,
+                'uptimeSec': (self.elapsed(now, self.boot_ms)) // 1000,
+                'rfOn': 1 if self.radio_enabled() else 0, 'synced': 1 if self.time_valid else 0,
                 'csq': self.csq, 'queued': 0, 'cached': len(self.cache_snapshot()),
                 'limit': self.cache_limit,
                 'pending': sum(1 for i in range(CENTEN_PENDING_MAX) if self.pending_valid(i)),
@@ -2404,10 +2537,10 @@ class CentenCore:
         if not q.get('item'):
             return
         now = self.now_ms()
-        if now - q['start'] >= INFO_DEADLINE_MS:
+        if self.elapsed(now, q['start']) >= INFO_DEADLINE_MS:
             q['item'] = 0
             return
-        if q['sent'] and now - q['last'] < INFO_GAP_MS:
+        if q['sent'] and self.elapsed(now, q['last']) < INFO_GAP_MS:
             return
         self.report_relay_item(q['item'], False)
         item = q['item']
@@ -2440,7 +2573,7 @@ class CentenCore:
         self.boot_report_pending = False
 
     def service_sync_report(self):
-        if not self.sync_report_pending or not self.time_valid:
+        if not self.sync_report_pending or not self.time_valid or not self.cloud_window_open():
             return
         if not self.cloud_ready and not due(self.now_ms(), self.sync_report_due):
             return
@@ -2452,7 +2585,8 @@ class CentenCore:
             self.send_config()
 
     def service_periodic_report(self):
-        if not self.time_valid:
+        if not self.time_valid or not self.in_dtu_window():
+            self.periodic_report_armed = False
             return
         now = self.now_ms()
         if not self.periodic_report_armed:
@@ -2462,7 +2596,7 @@ class CentenCore:
         interval = (config_period(self.config) or 0) * 60000
         if interval < 60000 or interval > 3600000:
             return
-        if now - self.periodic_report_tick < interval:
+        if self.elapsed(now, self.periodic_report_tick) < interval:
             return
         self.send_time_sync_to_dtu()
         self.periodic_report_tick = now
@@ -2470,7 +2604,7 @@ class CentenCore:
 
     def service_pending_cleanup(self):
         now = self.now_ms()
-        if now - self.pending_clean_tick < 30000:
+        if self.elapsed(now, self.pending_clean_tick) < 30000:
             return
         batch_active(self.batch, now)
         latest = self.fwd_seen.get((self.fwd_seen['next'] - 1) % 8)
@@ -2482,7 +2616,7 @@ class CentenCore:
 
     def service_relay_fwd(self):
         now = self.now_ms()
-        if self.protect_rx and now - self.uplink_ms >= 4000:
+        if self.protect_rx and self.elapsed(now, self.uplink_ms) >= 4000:
             self.protect_rx = False
         b = self.batch_fwd
         elapsed = u32(now - b['start'])
@@ -2492,7 +2626,7 @@ class CentenCore:
             if b['attempts'] == 2:
                 self.fwd_error('广播等待超时，未分发')
             b['attempts'] = 0
-        if self.radio_tx_active or not self.lora_sw or self.protect_rx:
+        if self.radio_tx_active or self.one_by_one_active or not self.radio_enabled() or self.protect_rx:
             return
         if b['attempts'] and due(now, b['due']):
             left = (b['duration'] - elapsed) // 1000 if b['duration'] else 0
@@ -2536,25 +2670,38 @@ class CentenCore:
 
     def service_windows(self):
         now = self.now_ms()
-        if now - self.last_sec_check < 1000:
+        if self.elapsed(now, self.last_sec_check) < 1000:
             return
         self.last_sec_check = now
         lora = self.in_lora_window()
         dtu = self.in_dtu_window()
-        if lora != self.prev_lora_win:
-            self.prev_lora_win = lora
-            if lora and self.lora_sw and not self.radio_tx_active and not self.one_by_one_active:
-                self._radio_hw_wake()
+        self.prev_lora_win = lora
         self.prev_dtu_win = dtu
+        self.cloud_allowed = self.cloud_window_open()
+        if not self.cloud_allowed:
+            self.cloud_rx_queue.clear()
+        if not lora and not self.radio_tx_active:
+            self._abort_pull()
+            self.callname_pending = False
+            self.get_all_info_active = False
+            self._expect('')
+            if not self.window_asleep:
+                if self.radio and self.lora_sw:
+                    self.radio.sleep()
+                self.window_asleep = True
+        elif lora and self.window_asleep:
+            self.window_asleep = False
+            if self.lora_sw:
+                self._radio_hw_wake()
         if lora and self.lora_sw:
             if not self.last_lora_rx_tick:
                 self.last_lora_rx_tick = now
-            elif (u32(now - self.last_lora_rx_tick) >= LORA_SILENT_REPORT_MS
+            elif (u32(self.elapsed(now, self.last_lora_rx_tick)) >= LORA_SILENT_REPORT_MS
                   and not self.radio_tx_active and not self.one_by_one_active):
                 self.send_to_dtu('8|%s|DTUSILENT|%lus|' % (
-                    self.name, (now - self.last_lora_rx_tick) // 1000), 0, 0)
+                    self.name, (self.elapsed(now, self.last_lora_rx_tick)) // 1000), 0, 0)
                 self._debug('[DTU SILENT] %lus no lora frame, re-arm rx',
-                            (now - self.last_lora_rx_tick) // 1000)
+                            (self.elapsed(now, self.last_lora_rx_tick)) // 1000)
                 self._radio_hw_wake()
                 self.last_lora_rx_tick = now
         else:
@@ -2638,7 +2785,7 @@ class CentenCore:
                     self.radio.set_power(self.tx_power)
                 except Exception as exc:
                     self._debug('[RF] set_power: %s', exc)
-            if self.lora_sw and not self.one_by_one_active:
+            if self.radio_enabled() and not self.one_by_one_active:
                 self.radio_wake()
         self.service_sync_report()
         self.service_periodic_report()

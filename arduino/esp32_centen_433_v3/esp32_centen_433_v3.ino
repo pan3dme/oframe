@@ -79,6 +79,8 @@ static uint8_t gBlePushEnabled = 0;
 static char gForceQueue[FORCE_Q_MAX][160];
 static uint8_t gForceHead = 0, gForceTail = 0;
 
+void centen_clear_force(void) { gForceTail = gForceHead; }
+
 static void force_queue_text(const char *text) {
     uint8_t next = (uint8_t)((gForceHead + 1u) % FORCE_Q_MAX);
     if (next == gForceTail) return;              /* 队列满，丢弃最旧压力下的新行 */
@@ -204,30 +206,56 @@ static void pair_select(unsigned total, uint8_t *keep) {
     }
 }
 
-void centen_pair_begin(void) {
+// Snapshot all three pull modes. 1=pending, 0=filtered, 2=confirmed, 3=oversized.
+// No destructive pop while a frame is in flight. New arrivals remain after compaction.
+static int replayRow = -1;
+void centen_pair_begin(bool pairOnly) {
     pairNext = gRxCacheNext;
     pairTotal = pairLeft = pairRetained = gRxCacheCount;
-    pair_select(pairTotal, pairKeep);
+    replayRow = -1;
+    if (pairOnly) pair_select(pairTotal, pairKeep);
+    else memset(pairKeep,1,sizeof(pairKeep));
 }
-
+void centen_replay_confirm(void) {
+    if (replayRow >= 0 && (unsigned)replayRow < pairRetained) pairKeep[replayRow] = 2;
+    replayRow = -1;
+}
+void centen_replay_finish(void) {
+    const uint16_t limit = centen_cache_limit();
+    const unsigned first = (gRxCacheNext + limit - gRxCacheCount) % limit;
+    unsigned kept = 0;
+    for (unsigned j=0; j<gRxCacheCount; ++j) {
+        if (j < pairRetained) {
+            unsigned flag = pairKeep[pairRetained-1u-j];
+            if (flag == 2 || (!pairLeft && replayRow < 0 && !flag)) continue;
+        }
+        if (kept != j) gRxCache[(first+kept)%limit] = gRxCache[(first+j)%limit];
+        ++kept;
+    }
+    gRxCacheCount = kept;
+    gRxCacheNext = (first+kept)%limit;
+    pairTotal = pairRetained = pairLeft = 0;
+    replayRow = -1;
+}
 bool centen_pair_next(char *buf, size_t size, uint32_t *epoch,
                       int16_t *rssi, int16_t *snr) {
     while (pairLeft) {
         unsigned i = pairTotal - pairLeft--;
-        if (i >= pairRetained || !pairKeep[i]) continue;
+        if (i >= pairRetained || pairKeep[i]!=1) continue;
         const char *body = pair_read(i);
-        size_t n = strcspn(body, " \r\n");
-        if (n >= size) continue;
-        memcpy(buf, body, n);
-        buf[n] = 0;
+        size_t n = strlen(body);
+        for (const char *field : {" dev=", " t=", " rssi=", "\r", "\n"}) {
+            const char *tail = strstr(body,field);
+            if (tail && (size_t)(tail-body)<n) n=(size_t)(tail-body);
+        }
+        if (!n || n >= size) { pairKeep[i]=3; continue; }
+        memcpy(buf,body,n);
+        buf[n]=0;
         *epoch = gRxCache[pair_slot(i)].epoch;
-        cache_line_signal(gRxCache[pair_slot(i)].text, rssi, snr);
+        cache_line_signal(gRxCache[pair_slot(i)].text,rssi,snr);
+        replayRow = (int)i;
         return true;
     }
-    /* New arrivals (including local status frames) are outside this batch. */
-    if (pairRetained <= gRxCacheCount) gRxCacheCount -= pairRetained;
-    pairRetained = 0;
-    pairTotal = 0;
     return false;
 }
 
@@ -273,28 +301,7 @@ static void cache_time_sync(uint32_t epochNow, uint32_t nowMs) {
  * 并通过 epoch 带出该帧接收时刻。 */
 static bool cache_pop_frame(char *buf, size_t size, uint32_t *epoch,
                             int16_t *rssi, int16_t *snr) {
-    if (rssi) *rssi = CENTEN_CACHE_NO_SIGNAL;
-    if (snr) *snr = CENTEN_CACHE_NO_SIGNAL;
-    if (gRxCacheCount == 0) return false;
-    uint16_t limit = centen_cache_limit();
-    uint16_t slot = (uint16_t)((gRxCacheNext + limit - 1u) % limit);
-    gRxCacheNext = slot;
-    const char *s = gRxCache[slot].text;
-    cache_line_signal(s, rssi, snr);
-    const char *p = s;
-    if (strncmp(p, "[LORA RX] ", 10) == 0) p += 10;   /* 跳过前缀(含空格) */
-    size_t n = strlen(p);
-    /* dev= 紧跟帧本体，用最早的尾标记截断；兼容无 dev/t 的旧格式 */
-    const char *tail = strstr(p, " dev=");
-    if (!tail) tail = strstr(p, " t=");
-    if (!tail) tail = strstr(p, " rssi=");
-    if (tail) n = (size_t)(tail - p);
-    if (n >= size) n = size - 1;
-    memcpy(buf, p, n);
-    buf[n] = 0;
-    if (epoch) *epoch = gRxCache[slot].epoch;
-    gRxCacheCount--;              /* 已取出待发，OLED 的 C 数同步减少 */
-    return true;
+    return centen_pair_next(buf,size,epoch,rssi,snr);
 }
 
 // Store management snapshots even with the local BLE stream enabled.
@@ -321,6 +328,7 @@ bool centen_peek_status(char *out, size_t size) {
 }
 
 static void cache_clear_all(void) {
+    replayRow = -1;
     pairLeft = pairTotal = pairRetained = 0;
     gRxCacheCount = 0;
     gRxCacheNext = 0;
@@ -392,6 +400,7 @@ class CentenBleCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer *server) {
         centen_clear_ble_notify();
         centen_clear_ble_reply_notify();
+        centen_clear_force();
         centen_set_ble_linked(true);
         gBleConnected = true;
         gBlePushEnabled = 0;   /* ????????????????syncing:true */
@@ -399,6 +408,7 @@ class CentenBleCallbacks : public BLEServerCallbacks {
         centen_debug_printf("[BLE] connected\r\n");
     }
     void onDisconnect(BLEServer *server) {
+        centen_clear_force();
         centen_set_ble_linked(false);
         gBleConnected = false;
         gBlePushEnabled = 0;
