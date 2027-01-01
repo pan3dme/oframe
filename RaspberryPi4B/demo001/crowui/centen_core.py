@@ -1892,9 +1892,7 @@ class CentenCore:
         chunk = frame[m.end():]
         n = len(chunk)
         if (idx > cnt or not 0 < n <= RELAY_CHUNK_MAX
-                or (idx < cnt and n != RELAY_CHUNK_MAX)
-                or (cnt - 1) * RELAY_CHUNK_MAX >= RELAY_TEXT_MAX - 1
-                or (idx - 1) * RELAY_CHUNK_MAX + n >= RELAY_TEXT_MAX):
+                or (cnt - 1) * RELAY_CHUNK_MAX >= RELAY_TEXT_MAX):
             self._relay_diag('[RELAY RX] invalid length sid=%s rec=%s part=%d/%d n=%d'
                              % (sid, rec, idx, cnt, n))
             return
@@ -1924,6 +1922,10 @@ class CentenCore:
             self._relay_diag('[RELAY RX] sid=%s rec=%s part=%d/%d n=%d' % (sid,rec,idx,cnt,n))
             self._relay_diag_count += 1
         if None in chunks:
+            return
+        total = sum(len(c) for c in chunks)
+        if total >= RELAY_TEXT_MAX:
+            slots[pos] = None
             return
         slots[pos] = None
         text = _decode_text(b''.join(chunks))

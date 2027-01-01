@@ -2010,9 +2010,11 @@ static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
     if (idx < 1 || idx > 8 || cnt < 1 || cnt > 8 || idx > cnt) return;
     const char *payload = bar + 1;
     size_t plen = strlen(payload);
-    if (!plen || plen > RELAY_CHUNK_MAX || (idx < cnt && plen != RELAY_CHUNK_MAX) ||
-        (size_t)(cnt-1) * RELAY_CHUNK_MAX >= RELAY_TEXT_MAX-1u ||
-        (size_t)(idx-1) * RELAY_CHUNK_MAX + plen >= RELAY_TEXT_MAX) return;
+    /* 分片长度按实际值接受（旧固件 22 / 新固件 28 混跑时也能重组），
+     * 槽内仍按 RELAY_CHUNK_MAX 定长存放，收齐后按实际长度拼接。 */
+    if (!plen || plen > RELAY_CHUNK_MAX ||
+        (size_t)(idx-1) * RELAY_CHUNK_MAX + plen >= RELAY_TEXT_MAX ||
+        (size_t)(cnt-1) * RELAY_CHUNK_MAX >= RELAY_TEXT_MAX) return;
 
     /* 找 (sid,rec) 槽，没有则占用一个空闲槽 */
     RelayReasm *slot = NULL;
@@ -2031,7 +2033,7 @@ static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
             for (uint8_t i = 1; i < RELAY_SLOTS; ++i)
                 if ((int32_t)(gRelayReasm[i].stamp - gRelayReasm[oldest].stamp) < 0) oldest = i;
             centen_debug_printf("[RELAY DROP] slot-full evict rec=%c\r\n",
-                                (char)relay_code(gRelayReasm[oldest].rec));
+                                (char)gRelayReasm[oldest].rec);
             slot = &gRelayReasm[oldest];
         }
         memset(slot, 0, sizeof(*slot));
@@ -2040,6 +2042,7 @@ static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
         slot->rec = rec;
         slot->cnt = (uint8_t)cnt;
     }
+    if (slot->cnt != (uint8_t)cnt) return;          /* 同 (sid,rec) 总片数冲突，丢弃该片 */
     if (slot->lens[idx - 1] != 0) return;           /* 重复片，忽略 */
     size_t off = (size_t)(idx - 1) * RELAY_CHUNK_MAX;
     memcpy(slot->text + off, payload, plen);
@@ -2047,10 +2050,19 @@ static void relay_reasm_feed(const char *frame, int16_t rssi, int8_t snr) {
     slot->stamp = millis();
 
     /* 检查是否集齐所有 cnt 片 */
-    for (uint8_t i = 0; i < slot->cnt; ++i)
+    size_t total = 0;
+    for (uint8_t i = 0; i < slot->cnt; ++i) {
         if (slot->lens[i] == 0) return;
-    size_t total = (size_t)(slot->cnt - 1) * RELAY_CHUNK_MAX + slot->lens[slot->cnt - 1];
+        total += slot->lens[i];
+    }
     if (total >= sizeof(slot->text)) return;
+    /* 按各片实际长度压紧拼接（兼容 22/28 不同分片长度） */
+    size_t w = 0;
+    for (uint8_t i = 0; i < slot->cnt; ++i) {
+        size_t src = (size_t)i * RELAY_CHUNK_MAX;
+        if (w != src) memmove(slot->text + w, slot->text + src, slot->lens[i]);
+        w += slot->lens[i];
+    }
     slot->text[total] = 0;
     int out_rssi = (int)rssi;
     int out_snr = (int)snr;
@@ -2069,7 +2081,7 @@ static void service_relay_reasm(void) {
         RelayReasm *r = &gRelayReasm[i];
         if (r->active && (int32_t)(now - r->stamp) >= (int32_t)RELAY_TIMEOUT_MS) {
             /* 中间漏片、超时未集齐：丢弃整条，继续后续记录，不卡节奏。 */
-            centen_debug_printf("[RELAY DROP] rec=%c timeout\r\n", (char)relay_code(r->rec));
+            centen_debug_printf("[RELAY DROP] rec=%c timeout\r\n", (char)r->rec);
             memset(r, 0, sizeof(*r));
         }
     }
