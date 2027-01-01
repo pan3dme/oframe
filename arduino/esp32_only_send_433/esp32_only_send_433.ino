@@ -48,8 +48,8 @@ extern "C" {
 #include "lora_bin_codec.h"
 
 /* ============================== 版本/常量 ============================== */
-#define DEMO_VER            "V2.31-ESP"
-#define APP_VERSION         40u
+#define DEMO_VER            "V2.32-ESP"
+#define APP_VERSION         41u
 
 #define TX_LEN              128
 #define LORA_TX_MAX         56     /* 空口硬上限(含NUL+CRC2)：数组按此固定分配，运行时不可超过 */

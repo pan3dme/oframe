@@ -2,7 +2,7 @@
 #include "centen_info.h"
 #include "centen_manage.h"
 #include <esp_timer.h>
-#define RELAY_VERSION "V1.15"
+#define RELAY_VERSION "V1.16"
 /* 1004 */
 #include "centen_forward.h"
 #include "lora_bin_codec.h"

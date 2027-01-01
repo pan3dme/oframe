@@ -4,7 +4,7 @@
 Pi 无 4G DTU，DTU 上报改为 uplink_cb（云端 insertlog_cloud）；
 LoRa 空口帧、明文广播、缓存回放/重组、R| 管理、对时、坐标还原、指令集、
 上行白名单前缀 filt（8|name|filt|...）、蓝牙别名（含旧版低 8 位编码兼容）
-与 BLE 通知队列语义与 ESP32 CENTEN V1.15 一致；
+与 BLE 通知队列语义与 ESP32 CENTEN V1.16 一致；
 待发指令 16 槽、单条命令 32 字节、补报信息项 1..13 与 ESP32 对齐。
 
 本模块不依赖 Qt / GPIO / 蓝牙库，便于离线单元测试。
@@ -22,7 +22,7 @@ from . import centen_wifi
 from . import lora_bin_codec as bin_codec
 import time
 
-RELAY_VERSION = 'V1.15'
+RELAY_VERSION = 'V1.16'
 
 MSG_TYPE_GPS = 1
 MSG_TYPE_TIME = 2
