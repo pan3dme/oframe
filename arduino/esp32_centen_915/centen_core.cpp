@@ -187,12 +187,13 @@ struct ReplyJob {
 static CentenBatch gBatch;
 static ReplyJob gJobs[CENTEN_REPLY_JOBS];
 
-/* 收到整帧 "callname" 后，延迟 5~10s 回发 "name|<device>"。
+/* 收到整帧 "find" 后发两次 "name|<device>"：首次 3~6s，第二次再隔 1~3s。
  * 每次收到都重新随机计时（以最后一次为准）。 */
 static uint8_t gCallnamePending = 0;
+static uint8_t gCallnameLeft = 0;
 static uint32_t gCallnameDue = 0;
 
-/* 蓝牙 getallinfo：发 callname 后开 10s 窗口，收集其它中继回发的 name|<dev>。 */
+/* 蓝牙 getallinfo：发 callname(find) 后开 10s 窗口，收集其它中继回发的 name|<dev>。 */
 static uint8_t gGetAllInfoActive = 0;
 static uint32_t gGetAllInfoUntil = 0;
 static uint8_t gCallnameSendPending = 0;   /* 1=发callname 2=发gCallnameSendText，radio空闲时由service发 */
@@ -212,7 +213,7 @@ static uint8_t gFoundCount = 0;
  * 接收端按 (sid,rec) 重组，集齐 cnt 片后输出一条完整记录；超时未集齐则丢弃跳过。
  * 底层已有 CRC16 逐帧校验，错帧直接丢弃，不进重组表。 */
 #define CACHE_REPLAY_TAG        '3'        /* 转发帧类型：1=定位 2=对时，3 未占用 */
-#define RELAY_CHUNK_MAX         22u        /* 每片 payload 上限（含头 <= 33 字节） */
+#define RELAY_CHUNK_MAX         28u        /* 每片 payload 上限（二进制帧 2+4+28+2=36 字节） */
 #define RELAY_SLOTS             8u         /* 并发重组槽（不同 rec） */
 #define RELAY_TIMEOUT_MS        3000UL     /* 单条记录重组超时 */
 #define RELAY_SEND_GAP_MS       250UL      /* 片间隔 */
@@ -1822,6 +1823,13 @@ static void service_callname(void) {
     char out[40];
     snprintf(out, sizeof(out), "name|%s", gName);
     send_lora_now(out);
+    if (gCallnameLeft > 1) {
+        --gCallnameLeft;
+        gCallnameDue = millis() + 1000UL + (esp_random() % 2001UL);
+        gCallnamePending = 1;
+    } else {
+        gCallnameLeft = 0;
+    }
 }
 
 /* A type 7 can consume the first RX packet of a locator. Protect all
@@ -2338,9 +2346,9 @@ static void schedule_raw_broadcast(const char *text) {
         /* 明文广播扫描帧：发出 find 后开 7s 窗口，收集其它中继的 name| 应答，
          * 窗口关闭由 service_getallinfo 经 BLE 回传 rlist。 */
         gGetAllInfoActive = 1;
-        gGetAllInfoUntil = millis() + 7000UL;
+        gGetAllInfoUntil = millis() + 10000UL;
         gFoundCount = 0;
-        centen_debug_printf("[RAW] scan window 7s\r\n");
+        centen_debug_printf("[RAW] scan window 10s\r\n");
     }
     centen_debug_printf("[RAW] queued %s\r\n", dtuCmdTx);
     queue_ble_reply("[RAW] queued");
@@ -2362,15 +2370,16 @@ static void service_raw_broadcast(void) {
 /* 空口明文帧统一分派入口：以后扩展协议只在此处按帧格式追加分支。
  * 非 "<1..9>|..." / "R|" / "3|" 的明文帧都进这里，本机不执行、不缓存、不转发。
  * 当前识别：
- *   "find"        -> 随机 2~5s 后回 "name|<本机名>"
+ *   "find"        -> 3~6s 后回 "name|<本机名>"，再隔 1~3s 重发一次
  *   "name|<dev>"  -> gGetAllInfoActive 窗口内去重收集，窗口关闭回传 rlist
  * 其余明文仅 [RAW RX] 留痕。 */
 static void handle_raw_rx_frame(const char *frame, int16_t rssi, int8_t snr) {
     centen_debug_printf("[RAW RX] %s rssi=%d snr=%d\r\n", frame, (int)rssi, (int)snr);
     if (!strcmp(frame, "find")) {
         gCallnamePending = 1;
-        gCallnameDue = millis() + 2000UL + (esp_random() % 3001UL);
-        centen_debug_printf("[RXDBG] find -> reply in %lus\r\n",
+        gCallnameLeft = 2;
+        gCallnameDue = millis() + 3000UL + (esp_random() % 3001UL);
+        centen_debug_printf("[RXDBG] find -> reply x2 in %lus\r\n",
                             (unsigned long)((gCallnameDue - millis()) / 1000UL));
         return;
     }
@@ -2384,9 +2393,11 @@ static void handle_raw_rx_frame(const char *frame, int16_t rssi, int8_t snr) {
             slot = (int16_t)gFoundCount;
             strncpy(gFoundNames[gFoundCount], nm, sizeof(gFoundNames[0]) - 1);
             gFoundNames[gFoundCount][sizeof(gFoundNames[0]) - 1] = 0;
+            gFoundRssi[slot] = (int16_t)rssi;
+            gFoundSnr[slot] = (int8_t)snr;
             ++gFoundCount;
-        }
-        if (slot >= 0) {
+        } else if (slot >= 0 && (int16_t)rssi > gFoundRssi[slot]) {
+            /* 同一中继双发：保留最强那次信号，不被较弱回包覆盖。 */
             gFoundRssi[slot] = (int16_t)rssi;
             gFoundSnr[slot] = (int8_t)snr;
         }
@@ -2877,10 +2888,10 @@ static void execute_command_impl(CentenCommand *cmd, bool from_ble, bool forward
          * 回包延迟 2~5s，窗口 7s 留出 LoRa 空中时间+抖动余量，确保收齐。
          * 实际发送在 service_callname() 里等 radio 空闲后进行。 */
         gGetAllInfoActive = 1;
-        gGetAllInfoUntil = millis() + 7000UL;
+        gGetAllInfoUntil = millis() + 10000UL;
         gCallnameSendPending = 1;
         gFoundCount = 0;   /* 清空上一轮发现的中继名 */
-        centen_debug_printf("[CMD] scan -> find, rx window 7s\r\n");
+        centen_debug_printf("[CMD] scan -> find, rx window 10s\r\n");
     } else if (strcmp(c, "pull") == 0) {
         /* 小程序在多个中继名中选择后下发：value=选中的中继名。
          * 校验该名字确实在最近一次发现列表里，再借用 callname 槽发点名帧。 */

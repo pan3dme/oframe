@@ -19,6 +19,7 @@ import re
 import threading
 
 from . import centen_wifi
+from . import lora_bin_codec as bin_codec
 import time
 
 RELAY_VERSION = 'V1.15'
@@ -49,7 +50,7 @@ LORA_SILENT_REPORT_MS = 600000
 CENTEN_LOCAL_TIME_OFFSET_SEC = 8 * 3600
 
 CACHE_REPLAY_TAG = '3'
-RELAY_CHUNK_MAX = 22
+RELAY_CHUNK_MAX = 28
 RELAY_SLOTS = 8
 RELAY_TIMEOUT_MS = 6000  # 仅按相邻新片的间隔超时，重复片不续期
 RELAY_SEND_GAP_MS = 250
@@ -99,28 +100,23 @@ def crc16_ccitt(data):
     return crc & 0xFFFF
 
 
-def encode_wire(text):
-    """<text bytes><NUL><crc_lo><crc_hi>，与 ESP32 send_lora_now 一致。"""
-    body = text.encode('utf-8') + b'\x00'
-    crc = crc16_ccitt(body)
-    return body + bytes((crc & 0xFF, (crc >> 8) & 0xFF))
+def encode_wire(text, cap=CENTEN_LORA_TX_MAX):
+    """空口二进制帧（0xA0|TYPE + FLAGS + 载荷 + CRC16），与 ESP32 send_lora_now 一致。
+
+    语义帧超过 cap 时发 TYPE 0x0F ASCII_RAW 截断帧，永不回退旧明文。
+    """
+    return bin_codec.encode_capped(text, cap) or b''
 
 
 def _checked_body(payload):
-    """按 ESP32 centen_on_lora_rx 校验；返回 (bytes, error)。"""
+    """按 ESP32 centen_on_lora_rx / lora_bin_decode 校验；返回 (内部文本 bytes, error)。"""
     payload = bytes(payload or b'')
     if len(payload) < 4 or len(payload) >= CENTEN_LORA_RX_MAX:
         return None, 'len'
-    want = crc16_ccitt(payload[:-2])
-    got = payload[-2] | (payload[-1] << 8)
-    if want != got:
-        return None, 'crc'
-    body = payload[:-2]
-    if body.endswith(b'\x00'):
-        body = body[:-1]
-    if not body or b'\x00' in body:
-        return None, 'payload'
-    return body, None
+    text, is_bin = bin_codec.decode(payload)
+    if text is None:
+        return None, is_bin
+    return text.encode('utf-8'), None
 
 
 def decode_wire(payload):
@@ -721,6 +717,7 @@ class CentenCore:
 
         # 明文广播 / callname / getallinfo / 管理帧
         self.callname_pending = False
+        self.callname_left = 0
         self.callname_due = 0
         self.get_all_info_active = False
         self.get_all_info_until = 0
@@ -1348,16 +1345,14 @@ class CentenCore:
             self.on_lora_rx(pkt.get('payload', b''), pkt.get('rssi', 0), pkt.get('snr', 0))
 
     def send_lora_now(self, text, pending_slot=-1):
-        n = min(len(text.encode('utf-8')), CENTEN_LORA_TX_MAX - 3)
-        frame_text = text.encode('utf-8')[:n].decode('utf-8', errors='ignore')
-        payload = encode_wire(frame_text)
-        if not self.lora_sw or not self.radio:
+        payload = encode_wire(text)
+        if not payload or not self.lora_sw or not self.radio:
             return
         self.radio_tx_pending_slot = pending_slot
         self.radio_tx_generation = self.pending[pending_slot]['gen'] if pending_slot >= 0 else 0
-        if re.fullmatch(r'[A-Za-z0-9_-]+[|]pull(?:[|](?:125|2))?|R[|][A-Za-z0-9_-]+[|]read8[|]1', frame_text):
+        if re.fullmatch(r'[A-Za-z0-9_-]+[|]pull(?:[|](?:125|2))?|R[|][A-Za-z0-9_-]+[|]read8[|]1', text):
             self._relay_diag_count = 0
-        self._debug('[TX] %s', frame_text)
+        self._debug('[TX] %s', text)
         try:
             self.radio.send_frame(payload)
             self.radio_tx_active = True
@@ -1634,6 +1629,12 @@ class CentenCore:
             return
         self.callname_pending = False
         self.send_lora_now('name|%s' % self.name)
+        if self.callname_left > 1:
+            self.callname_left -= 1
+            self.callname_due = u32(self.now_ms() + 1000 + random.randrange(2001))
+            self.callname_pending = True
+        else:
+            self.callname_left = 0
 
     def service_getallinfo(self):
         if not self.get_all_info_active:
@@ -1669,9 +1670,9 @@ class CentenCore:
             self._clear_scan_notifications()
             self._ble_scan = from_ble
             self.get_all_info_active = True
-            self.get_all_info_until = u32(self.now_ms() + 7000)
+            self.get_all_info_until = u32(self.now_ms() + 10000)
             self.found_names = []
-            self._debug('[RAW] scan window 7s')
+            self._debug('[RAW] scan window 10s')
         self._debug('[RAW] queued %s', self.raw_tx)
         self._queue_ble_reply('[RAW] queued')
 
@@ -1772,8 +1773,9 @@ class CentenCore:
         self._debug('[RAW RX] %s rssi=%d snr=%d', frame, int(rssi), int(snr))
         if frame == 'find':
             self.callname_pending = True
-            self.callname_due = u32(self.now_ms() + 2000 + random.randrange(3001))
-            self._debug('[RXDBG] find -> reply in %lus', (self.callname_due - self.now_ms()) // 1000)
+            self.callname_left = 2
+            self.callname_due = u32(self.now_ms() + 3000 + random.randrange(3001))
+            self._debug('[RXDBG] find -> reply x2 in %lus', (self.callname_due - self.now_ms()) // 1000)
             return
         if self.get_all_info_active and frame.startswith('name|'):
             nm = frame[5:]
@@ -1782,10 +1784,13 @@ class CentenCore:
                 if item['name'] == nm:
                     slot = i
                     break
+            new = False
             if slot < 0 and len(self.found_names) < FOUND_NAME_MAX:
                 self.found_names.append({'name': nm, 'rssi': int(rssi), 'snr': int(snr)})
                 slot = len(self.found_names) - 1
-            if slot >= 0:
+                new = True
+            if slot >= 0 and (new or int(rssi) > self.found_names[slot]['rssi']):
+                # 同一中继双发：保留最强那次信号，不被较弱回包覆盖。
                 self.found_names[slot]['rssi'] = int(rssi)
                 self.found_names[slot]['snr'] = int(snr)
             self._debug('[ALLINFO] %s rssi=%d snr=%d', frame, int(rssi), int(snr))
@@ -2301,10 +2306,10 @@ class CentenCore:
             self._clear_scan_notifications()
             self._ble_scan = from_ble
             self.get_all_info_active = True
-            self.get_all_info_until = u32(self.now_ms() + 7000)
+            self.get_all_info_until = u32(self.now_ms() + 10000)
             self.callname_send_pending = 1
             self.found_names = []
-            self._debug('[CMD] scan -> find, rx window 7s')
+            self._debug('[CMD] scan -> find, rx window 10s')
         elif c == 'pull':
             found = any(x['name'] == v for x in self.found_names)
             if not found:

@@ -556,7 +556,7 @@ static int lora_bin_encode(const char *text, uint8_t *out, size_t cap) {
             ++bar;
         }
         pl = strlen(bar);
-        if (pl > 24u) return lb_encode_raw(text, out, cap);
+        if (pl > 28u) return lb_encode_raw(text, out, cap);
         lb_hdr(out, type, 0u);
         if (LORA_BIN_HDR + 4u + pl + LORA_BIN_CRC > cap) return -1;
         n = LORA_BIN_HDR;
@@ -784,7 +784,7 @@ static int lora_bin_decode(const uint8_t *frame, size_t size,
         uint8_t sid = frame[p++], rec = frame[p++], idx = frame[p++], cnt = frame[p++];
         if (sid >= 36u || rec >= 36u || idx < 1u || idx > 8u || cnt < 1u || cnt > 8u) return -1;
         pl = (size - 2u) - p;
-        if (!pl || pl > 24u || pl + 20u >= cap) return -1;
+        if (!pl || pl > 28u || pl + 20u >= cap) return -1;
         n = (size_t)snprintf(text, cap, "3|%c|%c|%u/%u|%.*s",
                              codes[sid], codes[rec], (unsigned)idx, (unsigned)cnt,
                              (int)pl, (const char *)(frame + p));

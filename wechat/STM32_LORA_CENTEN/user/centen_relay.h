@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* Main-loop only. Wire text excludes NUL and the two software CRC bytes. */
-#define CENTEN_RELAY_FRAME_SIZE 33u
+#define CENTEN_RELAY_FRAME_SIZE 40u
 
 #define CENTEN_RELAY_NO_SIGNAL (-32768)
 void centen_relay_cache(const char *text, uint32_t epoch, uint8_t timePending,

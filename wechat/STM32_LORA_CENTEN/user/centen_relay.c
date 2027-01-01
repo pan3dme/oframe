@@ -9,7 +9,7 @@
  * then the same text as the DTU report. */
 #define CACHE_BYTES 3200u
 static uint16_t cacheLimit = 100u;
-#define CHUNK 22u
+#define CHUNK 28u
 #define GAP_MS 250u
 #define RECORD_SIZE 120u  /* ESP32 RelayReasm.text, including its terminator */
 
@@ -18,7 +18,8 @@ static uint16_t head, used;
 static uint8_t count;
 uint16_t centen_relay_count(void) { return count; }
 static uint32_t nameDue, nextTx;
-static uint8_t namePending, remaining, importantOnly, sid, rec, offset, length;
+static uint32_t nameRng;
+static uint8_t namePending, nameLeft, remaining, importantOnly, sid, rec, offset, length;
 static uint8_t statusPending;
 static char record[RECORD_SIZE];
 static const char codes[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -128,10 +129,20 @@ int centen_relay_active(void)
     return remaining || offset || statusPending;
 }
 
+static uint32_t next_rand(void)
+{
+    uint32_t x = nameRng ? nameRng : 0x9E3779B9u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    nameRng = x;
+    return x;
+}
+
 void centen_relay_cancel(void)
 {
     /* Keep queued records across RF sleep/recovery, discard the in-flight one. */
-    namePending = remaining = offset = statusPending = 0;
+    namePending = nameLeft = remaining = offset = statusPending = 0;
 }
 
 /* A read8 request peeks at the newest own type 8, without consuming the
@@ -158,7 +169,7 @@ int centen_relay_read_status(const char *name, uint32_t now)
                          (unsigned long)cache_read_u32(found+1u));
     if (extra < 0 || (size_t)extra >= sizeof(record)-n) return 0;
     length = (uint8_t)(n+extra);
-    namePending = rec = 0;
+    namePending = nameLeft = rec = 0;
     sid = (sid+1u)%36u;
     statusPending = 1;
     nextTx = now;
@@ -259,20 +270,20 @@ int centen_relay_control(const char *text, const char *name, uint32_t now)
 {
     size_t n = strlen(name);
     if (!strcmp(text, "find")) {
-        /* Mix the chip ID and tick so simultaneous listeners spread replies. */
-        uint32_t x = HAL_GetUIDw0() ^ HAL_GetUIDw1() ^ HAL_GetUIDw2() ^ now;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        nameDue = now + 2000u + x % 3001u;
+        /* Mix the chip ID and tick so simultaneous listeners spread replies.
+         * Reply twice: first at 3~6s, second 1~3s after the first. */
+        nameRng = HAL_GetUIDw0() ^ HAL_GetUIDw1() ^ HAL_GetUIDw2() ^ now;
+        if (!nameRng) nameRng = 0x6D2B79F5u;
+        nameDue = now + 3000u + next_rand() % 3001u;
+        nameLeft = 2u;
         namePending = 1;
-        printf("[CALL] reply in %lums\r\n", (unsigned long)(nameDue - now));
+        printf("[CALL] reply x2 in %lums\r\n", (unsigned long)(nameDue - now));
         return 1;
     }
     if (n && !strncmp(text, name, n) &&
         (!strcmp(text + n, "|pull") || !strcmp(text + n, "|pull|125") || !strcmp(text + n, "|pull|2"))) {
         if (!centen_relay_active()) {
-            namePending = 0;
+            namePending = nameLeft = 0;
             sid = (sid + 1u) % 36u;
             rec = 0;
             importantOnly = !strcmp(text + n, "|pull|125");
@@ -317,6 +328,13 @@ int centen_relay_next(char *out, const char *name, uint32_t now)
     if (!centen_relay_active()) {
         if (!namePending || !centen_due(now, nameDue)) return 0;
         namePending = 0;
+        if (nameLeft > 1u) {
+            --nameLeft;
+            nameDue = now + 1000u + next_rand() % 2001u;
+            namePending = 1;
+        } else {
+            nameLeft = 0;
+        }
         return snprintf(out, CENTEN_RELAY_FRAME_SIZE, "name|%s", name);
     }
     if (!centen_due(now, nextTx)) return 0;

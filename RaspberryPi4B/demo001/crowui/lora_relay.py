@@ -11,6 +11,8 @@ import json
 import math
 import time
 
+from . import lora_bin_codec as bin_codec
+
 
 MSG_TYPE_GPS = 1
 MSG_TYPE_TIME = 2
@@ -27,11 +29,11 @@ UPLOAD_TYPES = (MSG_TYPE_GPS, MSG_TYPE_TIME, MSG_TYPE_UP_GPS,
 
 RX_LEN = 96
 CENTEN_LORA_TX_MAX = 36
-CENTEN_RELAY_FRAME_SIZE = 33
+CENTEN_RELAY_FRAME_SIZE = 40
 CENTEN_COMMAND_FRAME_SIZE = 100
 RELAY_CACHE_BYTES = 3200
 RELAY_CACHE_LIMIT = 100
-RELAY_CHUNK = 22
+RELAY_CHUNK = 28
 RELAY_GAP_MS = 250
 RELAY_RECORD_SIZE = 120
 LORA_CMD_DELAY_MS = 800
@@ -106,31 +108,21 @@ def crc16_ccitt(data):
     return crc & 0xFFFF
 
 
-def encode_wire(text):
-    """<text bytes><NUL><crc_lo><crc_hi>"""
-    body = text.encode('utf-8') + b'\x00'
-    crc = crc16_ccitt(body)
-    return body + bytes((crc & 0xFF, (crc >> 8) & 0xFF))
+def encode_wire(text, cap=CENTEN_LORA_TX_MAX):
+    """空口二进制帧（0xA0|TYPE + FLAGS + 载荷 + CRC16），与 ESP32/CENTEN 一致。"""
+    return bin_codec.encode_capped(text, cap) or b''
 
 
 def decode_wire(payload):
-    """严格按 CENTEN OnSlave 校验；返回 (text, error)。error: None/len/crc/payload"""
+    """按 CENTEN OnSlave / lora_bin_decode 校验；返回 (text, error)。error: None/len/crc/payload"""
     payload = bytes(payload or b'')
     if len(payload) < 4:
         return None, 'len'
-    crc_want = crc16_ccitt(payload[:-2])
-    crc_got = payload[-2] | (payload[-1] << 8)
-    if crc_want != crc_got:
-        return None, 'crc'
-    body = payload[:-2]
-    if body.endswith(b'\x00'):
-        body = body[:-1]
-    if not body or len(body) > RX_LEN or b'\x00' in body:
+    text, is_bin = bin_codec.decode(payload)
+    if text is None:
+        return None, is_bin
+    if len(text.encode('utf-8')) > RX_LEN:
         return None, 'payload'
-    try:
-        text = body.decode('utf-8')
-    except UnicodeDecodeError:
-        text = body.decode('gbk', errors='replace')
     return text, None
 
 

@@ -109,7 +109,7 @@ class CentenRadio:
             self.radio.set_tx_power(self.tx_power)
 
     def send_frame(self, payload):
-        """发送 <text><NUL><crc_lo><crc_hi> 原始空口帧。"""
+        """发送 0xA0|TYPE 二进制空口帧（含 CRC16，兼容旧明文帧）。"""
         if not self._opened:
             self.open()
         self.radio.clear_all_irq()

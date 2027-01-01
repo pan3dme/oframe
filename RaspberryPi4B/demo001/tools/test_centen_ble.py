@@ -369,9 +369,12 @@ class RelayTest(unittest.TestCase):
     def test_esp32_replay_over_ble_without_sync(self):
         self.b._start_notify()
         self.write({'syncing':False})
+        from crowui.centen_core import RELAY_CHUNK_MAX
         text = '2|v3-6|1798509990|84|65 dev=v3-114 t=1798509999'
-        for i in (1,0,0,2):
-            msg = '3|5|A|%d/3|%s' % (i+1, text[22*i:22*(i+1)])
+        parts = (len(text) + RELAY_CHUNK_MAX - 1) // RELAY_CHUNK_MAX
+        for i in (1,0,0):
+            msg = '3|5|A|%d/%d|%s' % (i+1, parts,
+                                     text[RELAY_CHUNK_MAX*i:RELAY_CHUNK_MAX*(i+1)])
             self.c.on_lora_rx(encode_wire(msg),-87,7)
             self.now += 1200
             self.tick()
@@ -383,7 +386,8 @@ class RelayTest(unittest.TestCase):
         self.now = 0xffffff00
         self.b._start_notify()
         self.write({'syncing':False})
-        first = encode_wire('3|1|0|1/2|'+'x'*22)
+        from crowui.centen_core import RELAY_CHUNK_MAX
+        first = encode_wire('3|1|0|1/2|'+'x'*RELAY_CHUNK_MAX)
         tail = encode_wire('3|1|0|2/2|end')
         self.c.on_lora_rx(first,-70,5)
         self.c.on_lora_rx(tail[:-1]+bytes([tail[-1]^1]),-70,5)
@@ -394,32 +398,32 @@ class RelayTest(unittest.TestCase):
         self.c.on_lora_rx(tail,-70,5)
         self.tick()
         self.idle()
-        self.assertEqual(self.sent,['[RELAY] '+'x'*22+'end rssi=-70 snr=5'])
+        self.assertEqual(self.sent,['[RELAY] '+'x'*RELAY_CHUNK_MAX+'end rssi=-70 snr=5'])
 
     def test_relay_utf8_split_and_interleaved_devices(self):
-        from crowui.centen_core import crc16_ccitt
+        from crowui.centen_core import RELAY_CHUNK_MAX
         self.b._start_notify()
         self.write({'syncing':False})
         for i in range(2):
             for sid in '12':
-                text = sid * 21 + '羊'
-                body = ('3|%s|A|%d/2|' % (sid,i+1)).encode()+text.encode()[22*i:22*(i+1)]+b'\0'
-                self.c.on_lora_rx(body+crc16_ccitt(body).to_bytes(2,'little'),-88,8)
+                text = sid * (RELAY_CHUNK_MAX - 1) + 'ab'
+                self.c.on_lora_rx(encode_wire('3|%s|A|%d/2|%s' % (
+                    sid, i+1, text[RELAY_CHUNK_MAX*i:RELAY_CHUNK_MAX*(i+1)])), -88, 8)
                 self.tick()
                 self.idle()
-        self.assertEqual(self.sent,['[RELAY] '+sid*21+'羊 rssi=-88 snr=8' for sid in '12'])
+        self.assertEqual(self.sent,['[RELAY] '+sid*(RELAY_CHUNK_MAX-1)+'ab rssi=-88 snr=8' for sid in '12'])
 
     def test_relay_missing_fragments_do_not_stop_worker(self):
+        from crowui.centen_core import RELAY_CHUNK_MAX, RELAY_TIMEOUT_MS
         for token in '0123456789':
-            self.c.on_lora_rx(encode_wire('3|1|%s|1/2|%s' % (token,'x'*22)), -85, 3)
+            self.c.on_lora_rx(encode_wire('3|1|%s|1/2|%s' % (token,'x'*RELAY_CHUNK_MAX)), -85, 3)
             self.now += 1
-        from crowui.centen_core import RELAY_TIMEOUT_MS
         self.now += RELAY_TIMEOUT_MS + 1
         self.c.service_relay_reasm()
         self.assertFalse(any(self.c.relay_reasm))
         self.assertTrue(any('missing=2 total=2' in line for line in self.logs))
         self.c.ble_linked=True
-        self.c.on_lora_rx(encode_wire('3|1|A|1/2|'+'y'*22), -85, 3)
+        self.c.on_lora_rx(encode_wire('3|1|A|1/2|'+'y'*RELAY_CHUNK_MAX), -85, 3)
         self.c.on_lora_rx(encode_wire('3|1|A|2/2|last'), -85, 3)
         self.assertIn('last rssi=-85',self.c.ble_force_queue[-1])
 

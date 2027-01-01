@@ -866,11 +866,16 @@ def crc16_ccitt(data):
 
 
 def decode_payload(payload):
-    """解析发送端空口帧：帧文本 + '\\0' + CRC16(lo) + CRC16(hi)。
+    """解析空口帧：新二进制帧（0xA0..0xAF）或旧明文帧 + NUL + CRC16(lo/hi)。
 
-    返回 (text, hex, crc_ok)；帧内没有 NUL+CRC 结构时 crc_ok 为 None。
+    返回 (text, hex, crc_ok)；CRC 错误时 crc_ok 为 False。
     """
     data = bytes(payload)
+    if len(data) >= 6 and (data[0] & 0xF0) == 0xA0:
+        from . import lora_bin_codec as bin_codec
+        text, err = bin_codec.decode(data)
+        crc_ok = (err is None)
+        return text or ('[BIN:%s]' % err), data.hex(' '), crc_ok
     idx = data.find(b'\x00')
     crc_ok = None
     if idx >= 0 and len(data) >= idx + 3:
