@@ -546,9 +546,18 @@ static int lora_bin_encode(const char *text, uint8_t *out, size_t cap) {
         if (!p) return lb_encode_raw(text, out, cap);
         uint8_t rec = (uint8_t)(p - codes);
         slash = strchr(f[3], '/');
-        if (!slash || !lb_u32(f[3], &idx) || !lb_u32(slash + 1, &cnt) ||
-            idx < 1u || idx > 8u || cnt < 1u || cnt > 8u)
-            return lb_encode_raw(text, out, cap);
+        if (!slash) return lb_encode_raw(text, out, cap);
+        {
+            /* f[3] is "idx/cnt": lb_u32() rejects '/', so parse both sides. */
+            char idxText[8];
+            size_t il = (size_t)(slash - f[3]);
+            if (!il || il >= sizeof(idxText)) return lb_encode_raw(text, out, cap);
+            memcpy(idxText, f[3], il);
+            idxText[il] = 0;
+            if (!lb_u32(idxText, &idx) || !lb_u32(slash + 1, &cnt) ||
+                idx < 1u || idx > 8u || cnt < 1u || cnt > 8u)
+                return lb_encode_raw(text, out, cap);
+        }
         /* lb_split() replaced '|' with NUL in scratch; find payload in text. */
         for (int k = 0; k < 4; ++k) {
             bar = strchr(bar, '|');
