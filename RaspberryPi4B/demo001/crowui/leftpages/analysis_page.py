@@ -33,6 +33,7 @@ SKILLS = [
     ('timesync', '🕐', '对时校验', '最近20条对时/时隙校验'),
     ('broadcast', '📢', '群发指令', '批量下发指令（多行）'),
     ('type8', '🧾', '指令响应查询', '按时间查 type=8 响应'),
+    ('version', '🏷️', '设备版本号', '缓存/指令获取最新固件版本'),
     # 后续技能往这里加
 ]
 
@@ -575,6 +576,12 @@ class AnalysisPage(QWidget):
         if key == 'type8':
             from crowui.leftpages.analysis_type8 import Type8Dialog
             dlg = Type8Dialog(self.api, self.notify, self)
+            dlg.setWindowModality(Qt.WindowModality.NonModal)
+            dlg.show()
+            return
+        if key == 'version':
+            from crowui.leftpages.analysis_version import VersionDialog
+            dlg = VersionDialog(self.api, self.notify, self)
             dlg.setWindowModality(Qt.WindowModality.NonModal)
             dlg.show()
             return
